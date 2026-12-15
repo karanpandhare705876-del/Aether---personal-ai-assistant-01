@@ -1,0 +1,2866 @@
+import "dotenv/config";
+import express from "express";
+import fs from "node:fs";
+import path from "node:path";
+import { createServer as createViteServer } from "vite";
+import { type Part } from "@google/genai";
+import { getAiClient, getGeminiApiKey } from "./server/gemini.ts";
+import {
+  buildStructuredResearchReport,
+  clearSearchHistory,
+  compareAndRecommendOptions,
+  getSearchHistoryState,
+  performLiveWebSearch,
+  readPublicWebpage,
+  setSearchHistoryEnabled,
+  type WebSearchResult,
+} from "./server/webSearch.ts";
+import { buildFullGithubSourceZipBuffer } from "./server/githubExport.ts";
+import { tryDeterministicLocalUtility } from "./server/localAssistant.ts";
+import {
+  formatFriendlyAiError,
+  getOpenAiApiKey,
+  getProviderHealth,
+  runLiveSearchWithSynthesis,
+} from "./server/aiProviders.ts";
+import {
+  clearPluginLogs,
+  connectIntegration,
+  disconnectIntegration,
+  discoverProviderModels,
+  fetchExchangeReadOnlySummary,
+  getPluginLogs,
+  getIntegrationRecord,
+  type IntegrationPermissions,
+  type IntegrationProviderId,
+  listIntegrations,
+  testIntegrationConnection,
+  toggleIntegrationEnabled,
+  updateIntegrationPermissions,
+} from "./server/integrationsVault.ts";
+import {
+  detectLanguage,
+  getVoiceSystemStatus,
+  loadPersistedVoiceSettings,
+  normalizeServerVoiceId,
+  savePersistedVoiceSettings,
+  synthesizeVoiceSpeech,
+  verifyVoiceOutput,
+  type PersistedVoiceSettings,
+  type VoiceEmotion,
+  type VoiceIdentityId,
+  type VoiceLanguage,
+  type VoiceProviderId,
+} from "./server/voiceEngine.ts";
+import {
+  getLanguageDefinition,
+  listSupportedLanguages,
+  registerCustomLanguage,
+  type SupportedSpeechLocale,
+} from "./server/languageEngine.ts";
+import {
+  clearProactiveNotifications,
+  dismissProactiveNotification,
+  evaluateProactiveOpportunity,
+  getProactiveSettings,
+  getProactiveSnapshot,
+  markProactiveRead,
+  type ProactiveFriendSettings,
+  recordUserContextSnapshot,
+  startProactiveScheduler,
+  subscribeProactiveEvents,
+  updateProactiveSettings,
+} from "./server/proactiveEngine.ts";
+import {
+  discoverConnectedTools,
+  INTELLIGENCE_SUBSYSTEMS,
+  orchestrateIntelligenceTurn,
+  runCollectiveCollaboration,
+  runIsolatedExperiment,
+  type UserProfileContextInput,
+} from "./server/intelligenceCore.ts";
+import {
+  type AgentRole,
+  advanceEvolutionCycle,
+  approveAutonomousJob,
+  cancelAutonomousJob,
+  createAutonomousJob,
+  createCustomAgent,
+  createEventRule,
+  deleteAutonomousJob,
+  deleteCustomAgent,
+  deleteEventRule,
+  getEvolutionStatus,
+  getTwinMetrics,
+  listAutonomousJobs,
+  listCustomAgents,
+  listEventRules,
+  listWorkflowHistories,
+  listSpecialistAgentRoles,
+  proposeWorkflowImprovement,
+  recordTwinInteraction,
+  retryAutonomousJob,
+  rollbackWorkflowVersion,
+  startAutonomousScheduler,
+} from "./server/autonomousWorker.ts";
+import {
+  clearBrainMemories,
+  deleteBrainMemory,
+  executeAetherBrainTurn,
+  getAetherBrainStatus,
+  listBrainMemories,
+  updateBrainMemory,
+  upsertBrainMemory,
+  type BrainMemoryCategory,
+} from "./server/aetherBrain.ts";
+import {
+  evaluatePracticeExercise,
+  executeLearningWorkflowForSubject,
+  exportTrainingDatasetJsonl,
+  getUniversalLearningOverview,
+  ingestKnowledgeEntry,
+  ingestStructuredDocument,
+  registerDynamicDomainOrSkill,
+  runIsolatedCodeSandbox,
+  runTokenizerAndDatasetPrep,
+  searchUniversalKnowledge,
+} from "./server/universalLearning.ts";
+import {
+  addCommunicationTrainingExample,
+  type CommunicationLanguage,
+  type CommunicationRegister,
+  type DialogIntentClass,
+  exportCommunicationDatasetJsonl,
+  getIndependentModelOverview,
+  rollbackIndependentModel,
+  trainIndependentCommunicationModel,
+} from "./server/aetherModelCore.ts";
+import { runCommunicationEvaluationSuite } from "./server/communicationEngine.ts";
+import {
+  analyzeMatchDataset,
+  fetchPublicGamingStats,
+  parseGamingTelemetryPayload,
+} from "./server/gamingIntelligence.ts";
+import {
+  clearSecurityAuditLogs,
+  detectPromptInjection,
+  getEmergencyStopState,
+  getSecurityAuditLogs,
+  isolateUntrustedContent,
+  setEmergencyStop,
+} from "./server/safetyGuardian.ts";
+import {
+  createRateLimiter,
+  decryptBackupPayload,
+  type EncryptedBackupEnvelope,
+  encryptBackupPayload,
+  getAuthStatusSnapshot,
+  listActiveSessions,
+  loginWithCredentials,
+  registerAccount,
+  requireAuthIfEnabled,
+  revokeSessionById,
+  revokeSessionByToken,
+  setWorkspaceLockEnabled,
+} from "./server/securityAuth.ts";
+import {
+  executeControlledRepair,
+  getSelfHealingSnapshot,
+  recordSystemError,
+  runLiveTypecheckVerification,
+  runModuleHealthDiagnostics,
+} from "./server/selfHealing.ts";
+import {
+  buildUniversalCapabilityRegistry,
+  clearOfflineQueue,
+  enqueueOfflineAction,
+  listOfflineQueue,
+  markOfflineActionSynced,
+  type OfflineQueuedAction,
+} from "./server/cognitiveOs.ts";
+import {
+  createGoalPlan,
+  deleteGoalPlan,
+  executeNextGoalMilestone,
+  listGoals,
+  updateGoalMilestoneStatus,
+} from "./server/goalPlanner.ts";
+import {
+  addKnowledgeEdge,
+  deleteKnowledgeNode,
+  extractKnowledgeFromText,
+  getKnowledgeGraphSnapshot,
+  type KnowledgeEdgeRelation,
+  type KnowledgeNodeType,
+  upsertKnowledgeNode,
+} from "./server/knowledgeGraph.ts";
+import {
+  type CreationKind,
+  generateStudioProject,
+  listCreationAssets,
+} from "./server/creationStudio.ts";
+import {
+  listSimulationHistory,
+  runSimulationScenario,
+  type SimulationKind,
+} from "./server/simulationLab.ts";
+import {
+  addDecisionJournalEntry,
+  addHabit,
+  checkInHabit,
+  deleteHabit,
+  getPersonalIntelSnapshot,
+  setPersonalTrackingEnabled,
+  summarizeMeetingTranscript,
+  translateText,
+} from "./server/personalIntel.ts";
+import {
+  type AiChatProviderId,
+  type ChatMessageInput,
+  classifyRouterError,
+  compareModelsAcrossProviders,
+  executeRoutedChat,
+  listAvailableAiModels,
+  type ModelRouterPreference,
+} from "./server/modelRouter.ts";
+import {
+  createSkill,
+  deleteSkill,
+  listSkills,
+  rollbackSkillVersion,
+  runBenchmarkSuite,
+  type SkillLibraryItem,
+  updateSkillWithVersion,
+} from "./server/learningEngine.ts";
+import {
+  analyzeIdeProjectDiagnostics,
+  commitIdeProject,
+  computeLineDiff,
+  convertDataFormat,
+  createIdeFolder,
+  createIdeProject,
+  createIdeSnapshot,
+  deleteIdeFile,
+  deleteIdeProject,
+  ensureDefaultIdeProject,
+  exportIdeProjectZipBuffer,
+  generateProjectReadme,
+  getIdeGitDiff,
+  getIdeGitStatus,
+  type IdeRunMode,
+  type IdeTemplateId,
+  inspectAndroidCompanion,
+  listIdeProjects,
+  listIdeSnapshots,
+  readIdeFile,
+  rollbackIdeSnapshot,
+  runIdeCodingAgentTask,
+  runIdeCommand,
+  searchIdeFiles,
+  writeIdeFile,
+} from "./server/ideWorkspace.ts";
+
+const PORT = Number(process.env.PORT ?? 3000);
+const IS_PROD = process.env.NODE_ENV === "production";
+
+interface GroundingSource {
+  title: string;
+  uri: string;
+  source?: string;
+  publishedAt?: string;
+  reliabilityScore?: number;
+  reliabilityTier?: string;
+}
+
+function writeSse(
+  res: express.Response,
+  event: string,
+  payload: Record<string, unknown>
+): void {
+  res.write(`event: ${event}\n`);
+  res.write(`data: ${JSON.stringify(payload)}\n\n`);
+}
+
+interface SharedSessionSnapshot {
+  activeInterface: "unified" | "search" | "hologram" | "core";
+  communicationMode: "text" | "voice" | "text_voice";
+  voiceResponseMode: "auto_speak" | "text_only" | "on_request";
+  micMode: "push_to_talk" | "continuous" | "disabled";
+  paused: boolean;
+  activeConversationId: string;
+  activeMessages: Array<{
+    id: string;
+    role: "user" | "assistant";
+    content: string;
+    createdAt: number;
+  }>;
+  updatedAt: number;
+}
+
+const SHARED_SESSION_FILE = path.resolve(process.cwd(), ".aether-data", "shared-session.json");
+
+function defaultSharedSession(): SharedSessionSnapshot {
+  return {
+    activeInterface: "unified",
+    communicationMode: "text_voice",
+    voiceResponseMode: "auto_speak",
+    micMode: "push_to_talk",
+    paused: false,
+    activeConversationId: "",
+    activeMessages: [],
+    updatedAt: Date.now(),
+  };
+}
+
+function readSharedSession(): SharedSessionSnapshot {
+  try {
+    if (!fs.existsSync(SHARED_SESSION_FILE)) return defaultSharedSession();
+    const raw = JSON.parse(fs.readFileSync(SHARED_SESSION_FILE, "utf8")) as Partial<SharedSessionSnapshot>;
+    return {
+      ...defaultSharedSession(),
+      ...raw,
+      activeMessages: Array.isArray(raw.activeMessages) ? raw.activeMessages.slice(-60) : [],
+    };
+  } catch {
+    return defaultSharedSession();
+  }
+}
+
+function saveSharedSession(patch: Record<string, unknown>): SharedSessionSnapshot {
+  const cur = readSharedSession();
+  const next: SharedSessionSnapshot = { ...cur, updatedAt: Date.now() };
+
+  if (
+    patch.activeInterface === "unified" ||
+    patch.activeInterface === "search" ||
+    patch.activeInterface === "hologram" ||
+    patch.activeInterface === "core"
+  ) {
+    next.activeInterface = patch.activeInterface;
+  }
+  if (
+    patch.communicationMode === "text" ||
+    patch.communicationMode === "voice" ||
+    patch.communicationMode === "text_voice"
+  ) {
+    next.communicationMode = patch.communicationMode;
+  }
+  if (
+    patch.voiceResponseMode === "auto_speak" ||
+    patch.voiceResponseMode === "text_only" ||
+    patch.voiceResponseMode === "on_request"
+  ) {
+    next.voiceResponseMode = patch.voiceResponseMode;
+  }
+  if (
+    patch.micMode === "push_to_talk" ||
+    patch.micMode === "continuous" ||
+    patch.micMode === "disabled"
+  ) {
+    next.micMode = patch.micMode;
+  }
+  if (typeof patch.paused === "boolean") {
+    next.paused = patch.paused;
+  }
+  if (typeof patch.activeConversationId === "string") {
+    next.activeConversationId = patch.activeConversationId.trim().slice(0, 120);
+  }
+  if (Array.isArray(patch.activeMessages)) {
+    next.activeMessages = patch.activeMessages
+      .slice(-60)
+      .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === "object"))
+      .map((m, idx) => ({
+        id: typeof m.id === "string" ? m.id.slice(0, 80) : `msg-${idx}`,
+        role: m.role === "assistant" ? ("assistant" as const) : ("user" as const),
+        content: typeof m.content === "string" ? m.content.slice(0, 16000) : "",
+        createdAt: typeof m.createdAt === "number" && Number.isFinite(m.createdAt) ? m.createdAt : Date.now(),
+      }))
+      .filter((m) => m.content.length > 0);
+  }
+
+  try {
+    fs.mkdirSync(path.dirname(SHARED_SESSION_FILE), { recursive: true });
+    fs.writeFileSync(SHARED_SESSION_FILE, JSON.stringify(next, null, 2), {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+  } catch {
+    // Ignore read-only environments
+  }
+  return next;
+}
+
+async function createApp(): Promise<express.Express> {
+  const app = express();
+  app.use(express.json({ limit: "25mb" }));
+
+  // CORS support for Web, Capacitor, and Android APK companion builds
+  const extraOrigins = (process.env.ALLOWED_ORIGINS ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (
+      origin &&
+      (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
+        /^(capacitor|ionic):\/\/localhost$/i.test(origin) ||
+        extraOrigins.includes(origin))
+    ) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Vary", "Origin");
+      res.setHeader(
+        "Access-Control-Allow-Methods",
+        "GET, POST, PUT, DELETE, OPTIONS"
+      );
+      res.setHeader(
+        "Access-Control-Allow-Headers",
+        "Content-Type, Authorization"
+      );
+    }
+    if (req.method === "OPTIONS") {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
+  const apiLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 240, bucketName: "api" });
+  const authLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 25, bucketName: "auth" });
+  const execLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 45, bucketName: "exec" });
+  app.use("/api", apiLimiter);
+
+  // Health & Provider Status
+  app.get("/api/health", (_req, res) => {
+    res.json({
+      ok: true,
+      geminiConfigured: Boolean(getGeminiApiKey()),
+      runtime: "node",
+      provider: getProviderHealth(),
+      subsystems: INTELLIGENCE_SUBSYSTEMS,
+      emergencyStop: getEmergencyStopState(),
+      authRequired: getAuthStatusSnapshot().lockEnabled,
+    });
+  });
+
+  // Security Auth, RBAC Sessions, Prompt-Injection Scanner, Emergency Stop & Encrypted Backup
+  app.get("/api/auth/status", (_req, res) => {
+    res.json({ ok: true, ...getAuthStatusSnapshot() });
+  });
+
+  app.post("/api/auth/register", authLimiter, (req, res) => {
+    try {
+      const { username, password, enableLock } = req.body as {
+        username?: string;
+        password?: string;
+        enableLock?: boolean;
+      };
+      const out = registerAccount({ username: username || "", password: password || "", enableLock });
+      res.json({ ok: true, ...out, lockEnabled: getAuthStatusSnapshot().lockEnabled });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Registration failed." });
+    }
+  });
+
+  app.post("/api/auth/login", authLimiter, (req, res) => {
+    try {
+      const { username, password } = req.body as { username?: string; password?: string };
+      const out = loginWithCredentials({
+        username,
+        password: password || "",
+        userAgent: req.headers["user-agent"],
+      });
+      res.json({ ok: true, ...out });
+    } catch (err) {
+      res.status(401).json({ error: err instanceof Error ? err.message : "Login failed." });
+    }
+  });
+
+  app.post("/api/auth/logout", (req, res) => {
+    const revoked = revokeSessionByToken(req.headers.authorization);
+    res.json({ ok: true, revoked });
+  });
+
+  app.get("/api/auth/sessions", requireAuthIfEnabled, (_req, res) => {
+    res.json({ ok: true, sessions: listActiveSessions() });
+  });
+
+  app.delete("/api/auth/sessions/:id", requireAuthIfEnabled, (req, res) => {
+    const removed = revokeSessionById(req.params.id);
+    res.json({ ok: true, removed });
+  });
+
+  app.post("/api/auth/lock", requireAuthIfEnabled, (req, res) => {
+    try {
+      const { enabled } = req.body as { enabled?: boolean };
+      const lockEnabled = setWorkspaceLockEnabled(Boolean(enabled));
+      res.json({ ok: true, lockEnabled });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to toggle lock." });
+    }
+  });
+
+  app.get("/api/security/emergency-stop", (_req, res) => {
+    res.json({ ok: true, emergencyStop: getEmergencyStopState() });
+  });
+
+  app.post("/api/security/emergency-stop", requireAuthIfEnabled, (req, res) => {
+    const { active, reason } = req.body as { active?: boolean; reason?: string };
+    const state = setEmergencyStop(Boolean(active), reason);
+    res.json({ ok: true, emergencyStop: state });
+  });
+
+  app.post("/api/security/scan-prompt", (req, res) => {
+    const { text } = req.body as { text?: string };
+    res.json({ ok: true, scan: detectPromptInjection(text || "") });
+  });
+
+  app.post("/api/backup/encrypt", requireAuthIfEnabled, (req, res) => {
+    try {
+      const { payload, passphrase } = req.body as { payload?: unknown; passphrase?: string };
+      const envelope = encryptBackupPayload(payload ?? {}, passphrase || "");
+      res.json({ ok: true, envelope });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Encryption failed." });
+    }
+  });
+
+  app.post("/api/backup/decrypt", (req, res) => {
+    try {
+      const { envelope, passphrase } = req.body as {
+        envelope?: EncryptedBackupEnvelope;
+        passphrase?: string;
+      };
+      const payload = decryptBackupPayload(envelope!, passphrase || "");
+      res.json({ ok: true, payload });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Decryption failed (check passphrase)." });
+    }
+  });
+
+  // Protect sensitive mutations if Workspace Auth Lock is enabled
+  app.use(
+    [
+      "/api/integrations",
+      "/api/ide",
+      "/api/worker",
+      "/api/goals",
+      "/api/creation",
+      "/api/system/repair",
+    ],
+    (req, res, next) => {
+      if (req.method === "GET") {
+        next();
+        return;
+      }
+      requireAuthIfEnabled(req, res, next);
+    }
+  );
+
+  // Unified AERIS Voice System Status & Disk Persistence (MIKASA / HINATA / ITACHI)
+  app.get("/api/voice/status", (_req, res) => {
+    res.json({
+      ok: true,
+      ...getVoiceSystemStatus(),
+    });
+  });
+
+  app.get("/api/voice/settings", (_req, res) => {
+    res.json({
+      ok: true,
+      settings: loadPersistedVoiceSettings(),
+    });
+  });
+
+  app.put("/api/voice/settings", (req, res) => {
+    try {
+      const incoming = (req.body?.settings ?? req.body) as Partial<PersistedVoiceSettings>;
+      const saved = savePersistedVoiceSettings(incoming);
+      res.json({
+        ok: true,
+        settings: saved,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to save voice settings.";
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  // Live Web Search, Safe Webpage Reader, Option Comparison & Toggleable History Endpoints
+  app.post("/api/search", async (req, res) => {
+    try {
+      const { query, fresh = false } = req.body as {
+        query?: string;
+        fresh?: boolean;
+      };
+      if (!query || !query.trim()) {
+        res.status(400).json({ error: "Search query is required." });
+        return;
+      }
+      const data = await runLiveSearchWithSynthesis(query.trim(), {
+        fresh: Boolean(fresh),
+      });
+      res.json(data);
+    } catch (err) {
+      const info = formatFriendlyAiError(err);
+      res.status(info.status).json({ error: info.friendlyMessage });
+    }
+  });
+
+  app.post("/api/search/read", async (req, res) => {
+    try {
+      const { url } = req.body as { url?: string };
+      if (!url || !url.trim()) {
+        res.status(400).json({ error: "Public HTTP(S) URL is required." });
+        return;
+      }
+      const page = await readPublicWebpage(url.trim());
+      if (!page.ok) {
+        res.status(400).json({ ok: false, error: page.reason || "Could not read URL." });
+        return;
+      }
+      res.json({ ok: true, page });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to read webpage.";
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.post("/api/search/compare", async (req, res) => {
+    try {
+      const { query, deepRead = true, fresh = false } = req.body as {
+        query?: string;
+        deepRead?: boolean;
+        fresh?: boolean;
+      };
+      if (!query || !query.trim()) {
+        res.status(400).json({ error: "Comparison query is required." });
+        return;
+      }
+      const report = await compareAndRecommendOptions(query.trim(), {
+        deepRead: Boolean(deepRead),
+        bypassCache: Boolean(fresh),
+      });
+      res.json({ ok: true, report });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Comparison failed.";
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.get("/api/search/history", (_req, res) => {
+    res.json({ ok: true, ...getSearchHistoryState() });
+  });
+
+  app.put("/api/search/history/config", (req, res) => {
+    const { enabled } = req.body as { enabled?: boolean };
+    if (typeof enabled !== "boolean") {
+      res.status(400).json({ error: "Boolean 'enabled' is required." });
+      return;
+    }
+    res.json({ ok: true, ...setSearchHistoryEnabled(enabled) });
+  });
+
+  app.delete("/api/search/history", (_req, res) => {
+    res.json({ ok: true, ...clearSearchHistory() });
+  });
+
+  // Unified AETHER Central Brain Chat Endpoint (Understanding + Memory + Learning + Model Router + Web Search)
+  app.post("/api/chat", async (req, res) => {
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+
+    const requestAbort = new AbortController();
+    res.on("close", () => {
+      if (!res.writableEnded) {
+        requestAbort.abort();
+      }
+    });
+
+    try {
+      const {
+        messages,
+        deepThinking = false,
+        webSearch = true,
+        forceWebSearch = false,
+        memoryContext = "",
+        knowledgeContext = "",
+        customBehavior = "",
+        feedbackGuidance = "",
+        userProfile,
+        modelRouterPref,
+        forceOffline = false,
+        voiceIdentity = "mikasa",
+        activeCompanion = "aeris",
+      } = req.body as {
+        messages?: ChatMessageInput[];
+        deepThinking?: boolean;
+        webSearch?: boolean;
+        forceWebSearch?: boolean;
+        memoryContext?: string;
+        knowledgeContext?: string;
+        customBehavior?: string;
+        feedbackGuidance?: string;
+        userProfile?: UserProfileContextInput;
+        modelRouterPref?: ModelRouterPreference;
+        forceOffline?: boolean;
+        voiceIdentity?: VoiceIdentityId;
+        activeCompanion?: "aether" | "aeris";
+      };
+
+      if (!Array.isArray(messages) || messages.length === 0) {
+        writeSse(res, "error", {
+          error: "Messages array is required.",
+          errorCode: "INVALID_REQUEST",
+        });
+        res.end();
+        return;
+      }
+
+      const turnResult = await executeAetherBrainTurn({
+        messages,
+        deepThinking,
+        webSearch,
+        forceWebSearch,
+        memoryContext,
+        knowledgeContext,
+        customBehavior,
+        feedbackGuidance,
+        userProfile,
+        modelRouterPref,
+        forceOffline,
+        voiceIdentity,
+        activeCompanion,
+        signal: requestAbort.signal,
+        onState: (state) => {
+          if (!requestAbort.signal.aborted) {
+            writeSse(res, "state", { state });
+          }
+        },
+        onMeta: (meta) => {
+          if (!requestAbort.signal.aborted) {
+            writeSse(res, "meta", meta as unknown as Record<string, unknown>);
+          }
+        },
+        onGrounding: (grounding) => {
+          if (!requestAbort.signal.aborted) {
+            writeSse(res, "grounding", grounding as unknown as Record<string, unknown>);
+          }
+        },
+        onSearchError: (info) => {
+          if (!requestAbort.signal.aborted) {
+            writeSse(res, "search_error", info as unknown as Record<string, unknown>);
+          }
+        },
+        onThought: (text) => {
+          if (!requestAbort.signal.aborted) {
+            writeSse(res, "thought", { text });
+          }
+        },
+        onChunk: (text) => {
+          if (!requestAbort.signal.aborted) {
+            writeSse(res, "chunk", { text });
+          }
+        },
+      });
+
+      if (requestAbort.signal.aborted) {
+        res.end();
+        return;
+      }
+
+      if (!turnResult.ok) {
+        writeSse(res, "error", {
+          error: turnResult.error || "Failed to generate response.",
+          errorCode: turnResult.errorCode || "PROVIDER_ERROR",
+        });
+        res.end();
+        return;
+      }
+
+      writeSse(res, "done", {});
+      res.end();
+    } catch (err) {
+      if (!requestAbort.signal.aborted) {
+        const info = formatFriendlyAiError(err);
+        writeSse(res, "error", { error: info.friendlyMessage, errorCode: "PROVIDER_ERROR" });
+      }
+      res.end();
+    }
+  });
+
+  // Real Image Generation & Editing Endpoint
+  app.post("/api/images/generate", async (req, res) => {
+    try {
+      const {
+        prompt,
+        aspectRatio = "1:1",
+        sourceImageBase64,
+        sourceMimeType,
+      } = req.body as {
+        prompt?: string;
+        aspectRatio?: string;
+        sourceImageBase64?: string;
+        sourceMimeType?: string;
+      };
+
+      if (!prompt || !prompt.trim()) {
+        res.status(400).json({ error: "Image prompt is required." });
+        return;
+      }
+
+      const validAspects = ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9"];
+      const safeAspect = validAspects.includes(aspectRatio) ? aspectRatio : "1:1";
+
+      // 1. Try connected OpenAI image generation if user configured OpenAI in Integrations
+      const openAiKey = getOpenAiApiKey();
+      const openAiRec = getIntegrationRecord("openai");
+      if (
+        openAiKey &&
+        openAiRec?.connected &&
+        openAiRec.permissions.generateContent &&
+        !sourceImageBase64
+      ) {
+        const sizeMap: Record<string, string> = {
+          "1:1": "1024x1024",
+          "16:9": "1792x1024",
+          "9:16": "1024x1792",
+        };
+        const oaiResp = await fetch("https://api.openai.com/v1/images/generations", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${openAiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model: "dall-e-3",
+            prompt: prompt.trim(),
+            n: 1,
+            size: sizeMap[safeAspect] ?? "1024x1024",
+            response_format: "b64_json",
+          }),
+        });
+        if (oaiResp.ok) {
+          const oaiJson = (await oaiResp.json()) as {
+            data?: Array<{ b64_json?: string; revised_prompt?: string }>;
+          };
+          const b64 = oaiJson.data?.[0]?.b64_json;
+          if (b64) {
+            res.json({
+              dataUrl: `data:image/png;base64,${b64}`,
+              mimeType: "image/png",
+              aspectRatio: safeAspect,
+              caption: oaiJson.data?.[0]?.revised_prompt || prompt.trim(),
+            });
+            return;
+          }
+        }
+      }
+
+      // 2. Try Gemini image model (gemini-3.1-flash-lite-image) when supported by active key
+      if (!getGeminiApiKey()) {
+        res.status(400).json({
+          error:
+            "Image generation requires a connected image model (a billing-enabled Gemini key or an OpenAI integration).",
+        });
+        return;
+      }
+
+      const ai = getAiClient();
+      const parts: Part[] = [];
+      if (sourceImageBase64 && sourceMimeType) {
+        parts.push({
+          inlineData: {
+            data: sourceImageBase64,
+            mimeType: sourceMimeType,
+          },
+        });
+      }
+      parts.push({ text: prompt.trim() });
+
+      const response = await ai.models.generateContent({
+        model: "gemini-3.1-flash-lite-image",
+        contents: { parts },
+        config: {
+          imageConfig: {
+            aspectRatio: safeAspect,
+          },
+        },
+      });
+
+      let imageDataUrl = "";
+      let imageMime = "image/png";
+      let caption = "";
+
+      for (const part of response.candidates?.[0]?.content?.parts ?? []) {
+        const p = part as {
+          thought?: boolean;
+          inlineData?: { data?: string; mimeType?: string };
+          text?: string;
+        };
+        if (p.thought) continue;
+        if (p.inlineData?.data) {
+          imageMime = p.inlineData.mimeType ?? "image/png";
+          imageDataUrl = `data:${imageMime};base64,${p.inlineData.data}`;
+        } else if (p.text) {
+          caption += p.text;
+        }
+      }
+
+      if (!imageDataUrl) {
+        res.status(502).json({
+          error: "The image service responded without an image asset.",
+        });
+        return;
+      }
+
+      res.json({
+        dataUrl: imageDataUrl,
+        mimeType: imageMime,
+        aspectRatio: safeAspect,
+        caption: caption.trim() || prompt.trim(),
+      });
+    } catch (err) {
+      const info = formatFriendlyAiError(err);
+      res.status(info.status).json({
+        error: info.isQuotaOrAuth
+          ? "Image generation requires an active billing-enabled Gemini image key or a connected OpenAI integration in Plugins & Integrations."
+          : info.friendlyMessage,
+      });
+    }
+  });
+
+  // Unified AETHER & AERIS Voice Text-to-Speech Endpoints
+  app.post("/api/tts", async (req, res) => {
+    try {
+      const {
+        text,
+        voiceIdentity = "aeris",
+        voiceName,
+        provider = "auto",
+        language = "auto",
+        emotion = "adaptive",
+        speed = 1,
+        pitch,
+        customElevenLabsVoiceId,
+      } = req.body as {
+        text?: string;
+        voiceIdentity?: VoiceIdentityId | string;
+        voiceName?: string;
+        provider?: VoiceProviderId;
+        language?: VoiceLanguage;
+        emotion?: VoiceEmotion;
+        speed?: number;
+        pitch?: number;
+        customElevenLabsVoiceId?: string;
+      };
+
+      if (!text || !text.trim()) {
+        res.status(400).json({ error: "Text is required for speech playback." });
+        return;
+      }
+
+      const resolvedIdentity: VoiceIdentityId = normalizeServerVoiceId(
+        voiceName === "Charon"
+          ? "aether"
+          : voiceName === "Aoede"
+          ? "hinata"
+          : voiceIdentity
+      );
+
+      const result = await synthesizeVoiceSpeech({
+        text,
+        voiceIdentity: resolvedIdentity,
+        provider,
+        language,
+        emotion,
+        speed,
+        pitch,
+        customElevenLabsVoiceId,
+      });
+
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "TTS failed.";
+      const requestedProvider = (req.body as { provider?: string } | undefined)?.provider ?? "auto";
+      if (requestedProvider === "auto") {
+        res.json({
+          ok: false,
+          fallback: "browser-speech",
+          reason: msg,
+        });
+        return;
+      }
+      const status =
+        typeof (err as { statusCode?: number }).statusCode === "number"
+          ? (err as { statusCode: number }).statusCode
+          : 500;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  app.post("/api/tts/verify", async (req, res) => {
+    try {
+      const {
+        voiceIdentity = "aeris",
+        provider = "auto",
+        language = "auto",
+        customElevenLabsVoiceId,
+      } = req.body as {
+        voiceIdentity?: string;
+        provider?: VoiceProviderId;
+        language?: VoiceLanguage;
+        customElevenLabsVoiceId?: string;
+      };
+      const verification = await verifyVoiceOutput({
+        voiceIdentity,
+        provider,
+        language,
+        customElevenLabsVoiceId,
+      });
+      res.json(verification);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : "Voice verification failed.",
+      });
+    }
+  });
+
+  // Audio Transcription endpoint (Gemini primary + OpenAI Whisper fallback with 20+ language detection)
+  app.post("/api/transcribe", async (req, res) => {
+    try {
+      const { audioBase64, mimeType = "audio/webm", language = "auto" } = req.body as {
+        audioBase64?: string;
+        mimeType?: string;
+        language?: SupportedSpeechLocale;
+      };
+      if (!audioBase64) {
+        res.status(400).json({ error: "Audio payload is required." });
+        return;
+      }
+
+      const targetHint =
+        language && language !== "auto" ? getLanguageDefinition(language) : null;
+
+      if (getGeminiApiKey()) {
+        const ai = getAiClient();
+        const langInstruction = targetHint
+          ? `The speaker is speaking ${targetHint.name} (${targetHint.nativeName}, locale ${targetHint.speechLocale}). Transcribe accurately in the appropriate script (keep English technical terms accurate).`
+          : "Detect the spoken language automatically across English, Hindi, Hinglish, Marathi, Japanese, Korean, Chinese, Spanish, French, German, Arabic, Portuguese, Russian, Italian, Bengali, Tamil, Telugu, Gujarati, Punjabi, Urdu, or other supported languages. Return only the exact transcribed speech with proper punctuation and no commentary.";
+        const response = await ai.models.generateContent({
+          model: "gemini-3.5-transcribe",
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType,
+                  data: audioBase64,
+                },
+              },
+              {
+                text: `${langInstruction} Do not add labels, quotes, or explanations.`,
+              },
+            ],
+          },
+        });
+        const text = (response.text ?? "").trim();
+        const detectedLanguage = detectLanguage(text, "auto");
+        res.json({ text, detectedLanguage, provider: "gemini-3.5-transcribe" });
+        return;
+      }
+
+      const openAiKey = getOpenAiApiKey();
+      const openAiRec = getIntegrationRecord("openai");
+      if (openAiKey && (openAiRec ? openAiRec.connected && openAiRec.permissions.generateContent : true)) {
+        const buf = Buffer.from(audioBase64, "base64");
+        const ext = mimeType.includes("mp4") ? "mp4" : mimeType.includes("wav") ? "wav" : "webm";
+        const form = new FormData();
+        form.append("file", new Blob([buf], { type: mimeType }), `recording.${ext}`);
+        form.append("model", "whisper-1");
+        if (targetHint) {
+          const iso2 = targetHint.code === "hinglish" ? "hi" : targetHint.code.slice(0, 2);
+          if (/^[a-z]{2}$/i.test(iso2)) {
+            form.append("language", iso2.toLowerCase());
+          }
+        }
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 30000);
+        try {
+          const resp = await fetch("https://api.openai.com/v1/audio/transcriptions", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${openAiKey}` },
+            body: form,
+            signal: controller.signal,
+          });
+          if (!resp.ok) {
+            throw new Error(`OpenAI Whisper HTTP ${resp.status}`);
+          }
+          const json = (await resp.json()) as { text?: string };
+          const text = (json.text ?? "").trim();
+          const detectedLanguage = detectLanguage(text, "auto");
+          res.json({ text, detectedLanguage, provider: "whisper-1" });
+          return;
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      res.status(400).json({
+        error:
+          "Audio transcription requires an active Gemini server key or connected OpenAI API integration, or use live browser speech recognition.",
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Transcription failed.";
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  // Unified Conversation Session Sync API (Core Orb <-> Hologram <-> Search Bar)
+  app.get("/api/conversation/session", (_req, res) => {
+    res.json({ ok: true, session: readSharedSession() });
+  });
+
+  app.put("/api/conversation/session", (req, res) => {
+    try {
+      const incoming = (req.body?.session ?? req.body) as Record<string, unknown>;
+      if (!incoming || typeof incoming !== "object") {
+        res.status(400).json({ error: "Session payload object is required." });
+        return;
+      }
+      const session = saveSharedSession(incoming);
+      res.json({ ok: true, session });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to save session." });
+    }
+  });
+
+  // Multilingual Expandable Registry API
+  app.get("/api/languages", (_req, res) => {
+    res.json({ ok: true, languages: listSupportedLanguages() });
+  });
+
+  app.post("/api/languages", (req, res) => {
+    try {
+      const body = req.body as {
+        code?: string;
+        name?: string;
+        nativeName?: string;
+        speechLocale?: string;
+        scriptFamily?: string;
+        greetingReply?: string;
+        switchConfirmation?: string;
+      };
+      const language = registerCustomLanguage({
+        code: body.code || "",
+        name: body.name || "",
+        nativeName: body.nativeName,
+        speechLocale: body.speechLocale,
+        scriptFamily: body.scriptFamily,
+        greetingReply: body.greetingReply,
+        switchConfirmation: body.switchConfirmation,
+      });
+      res.json({ ok: true, language });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to register language." });
+    }
+  });
+
+  // Proactive AI Friend & Notification Engine API (12 Controls + Real SSE Push + Context Sync)
+  app.get("/api/proactive/settings", (_req, res) => {
+    res.json({ ok: true, settings: getProactiveSettings() });
+  });
+
+  app.put("/api/proactive/settings", (req, res) => {
+    try {
+      const patch = (req.body?.settings ?? req.body) as Partial<ProactiveFriendSettings>;
+      if (!patch || typeof patch !== "object") {
+        res.status(400).json({ error: "Settings object is required." });
+        return;
+      }
+      const settings = updateProactiveSettings(patch);
+      res.json({ ok: true, settings });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to update proactive settings." });
+    }
+  });
+
+  app.get("/api/proactive/notifications", (_req, res) => {
+    const snap = getProactiveSnapshot();
+    res.json({
+      ok: true,
+      ...snap,
+      environmentCapabilities: {
+        backendScheduler: true,
+        liveSsePush: true,
+        serviceWorkerFile: "/sw.js",
+      },
+    });
+  });
+
+  app.post("/api/proactive/context", (req, res) => {
+    try {
+      const body = req.body as {
+        lastInteractionAt?: number;
+        preferredLanguage?: string;
+        lastTopic?: string;
+        unfinishedProjects?: Array<{ id: string; name: string; progressNote?: string; updatedAt?: number }>;
+        pendingTasks?: Array<{ id: string; title: string; dueAt?: number }>;
+        learningGoals?: Array<{ topic: string; level?: "beginner" | "intermediate" | "advanced" }>;
+        resetIgnoredBackoff?: boolean;
+      };
+      const context = recordUserContextSnapshot({
+        lastInteractionAt: body.lastInteractionAt,
+        preferredLanguage: body.preferredLanguage,
+        lastTopic: body.lastTopic,
+        unfinishedProjects: body.unfinishedProjects,
+        pendingTasks: body.pendingTasks,
+        learningGoals: body.learningGoals,
+        resetIgnoredBackoff: body.resetIgnoredBackoff,
+      });
+      res.json({ ok: true, context });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to sync context." });
+    }
+  });
+
+  app.post("/api/proactive/evaluate", (req, res) => {
+    try {
+      const body = (req.body || {}) as {
+        ignoreTimers?: boolean;
+        nowMs?: number;
+      };
+      const outcome = evaluateProactiveOpportunity({
+        ignoreTimers: Boolean(body.ignoreTimers),
+        nowMs: typeof body.nowMs === "number" && Number.isFinite(body.nowMs) ? body.nowMs : undefined,
+        triggerSource: "manual_evaluate",
+      });
+      res.json({ ok: true, ...outcome });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "Proactive evaluation failed." });
+    }
+  });
+
+  app.post("/api/proactive/notifications/:id/read", (req, res) => {
+    const found = markProactiveRead(req.params.id);
+    if (!found) {
+      res.status(404).json({ error: "Notification not found." });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post("/api/proactive/notifications/:id/dismiss", (req, res) => {
+    const found = dismissProactiveNotification(req.params.id);
+    if (!found) {
+      res.status(404).json({ error: "Notification not found." });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.delete("/api/proactive/notifications", (_req, res) => {
+    clearProactiveNotifications();
+    res.json({ ok: true });
+  });
+
+  app.get("/api/proactive/stream", (req, res) => {
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+
+    const snap = getProactiveSnapshot();
+    writeSse(res, "proactive_snapshot", {
+      settings: snap.settings,
+      notifications: snap.notifications,
+      unreadCount: snap.unreadCount,
+      lastCheckReason: snap.lastCheckReason,
+      welcomeBack: snap.welcomeBack,
+    });
+
+    const unsubscribe = subscribeProactiveEvents((event, payload) => {
+      if (!res.writableEnded) {
+        writeSse(res, event, payload);
+      }
+    });
+
+    const heartbeat = setInterval(() => {
+      if (!res.writableEnded) {
+        res.write(": heartbeat\n\n");
+      }
+    }, 25_000);
+
+    req.on("close", () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+    });
+  });
+
+  // Plugins & Integrations Secure Vault API
+  app.get("/api/integrations", (_req, res) => {
+    res.json({ integrations: listIntegrations() });
+  });
+
+  app.post("/api/integrations/connect", (req, res) => {
+    try {
+      const { id, apiKey, apiSecret, endpointUrl, modelName, permissions } =
+        req.body as {
+          id?: IntegrationProviderId;
+          apiKey?: string;
+          apiSecret?: string;
+          endpointUrl?: string;
+          modelName?: string;
+          permissions?: Partial<IntegrationPermissions>;
+        };
+      if (!id) {
+        res.status(400).json({ error: "Integration id is required." });
+        return;
+      }
+      const item = connectIntegration({
+        id,
+        apiKey,
+        apiSecret,
+        endpointUrl,
+        modelName,
+        permissions,
+      });
+      res.json({ integration: item });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to connect integration.";
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  app.post("/api/integrations/permissions", (req, res) => {
+    try {
+      const { id, permissions, modelName } = req.body as {
+        id?: IntegrationProviderId;
+        permissions?: Partial<IntegrationPermissions>;
+        modelName?: string;
+      };
+      if (!id || !permissions) {
+        res.status(400).json({ error: "Integration id and permissions are required." });
+        return;
+      }
+      const item = updateIntegrationPermissions(id, permissions, modelName);
+      res.json({ integration: item });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to update permissions.";
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  app.post("/api/integrations/disconnect", (req, res) => {
+    try {
+      const { id } = req.body as { id?: IntegrationProviderId };
+      if (!id) {
+        res.status(400).json({ error: "Integration id is required." });
+        return;
+      }
+      const item = disconnectIntegration(id);
+      res.json({ integration: item });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to disconnect.";
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  app.post("/api/integrations/test", async (req, res) => {
+    try {
+      const { id } = req.body as { id?: IntegrationProviderId };
+      if (!id) {
+        res.status(400).json({ error: "Integration id is required." });
+        return;
+      }
+      const item = await testIntegrationConnection(id);
+      res.json({
+        ok: item.lastTestStatus === "ok",
+        message: item.lastTestMessage,
+        integration: item,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Connection test failed.";
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  app.post("/api/integrations/toggle", (req, res) => {
+    try {
+      const { id, enabled } = req.body as {
+        id?: IntegrationProviderId;
+        enabled?: boolean;
+      };
+      if (!id || typeof enabled !== "boolean") {
+        res.status(400).json({ error: "Integration id and enabled boolean are required." });
+        return;
+      }
+      const item = toggleIntegrationEnabled(id, enabled);
+      res.json({ integration: item });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Toggle failed.";
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  app.post("/api/integrations/delete", (req, res) => {
+    try {
+      const { id } = req.body as { id?: IntegrationProviderId };
+      if (!id) {
+        res.status(400).json({ error: "Integration id is required." });
+        return;
+      }
+      const item = disconnectIntegration(id);
+      res.json({ integration: item });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Delete failed.";
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  // Model Router & Live Model Discovery Endpoints
+  app.get("/api/models/router", (_req, res) => {
+    res.json({ models: listAvailableAiModels() });
+  });
+
+  app.get("/api/models/list/:id", async (req, res) => {
+    try {
+      const id = req.params.id as IntegrationProviderId;
+      const result = await discoverProviderModels(id);
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to list models.";
+      res.status(400).json({ error: msg, models: [], live: false });
+    }
+  });
+
+  app.post("/api/models/compare", async (req, res) => {
+    try {
+      const { prompt, providers } = req.body as {
+        prompt?: string;
+        providers?: AiChatProviderId[];
+      };
+      if (!prompt || !prompt.trim()) {
+        res.status(400).json({ error: "Prompt is required to compare models." });
+        return;
+      }
+      const results = await compareModelsAcrossProviders({
+        prompt: prompt.trim(),
+        providers: Array.isArray(providers) ? providers : undefined,
+      });
+      res.json({ ok: true, results });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Model comparison failed.";
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  // Plugin Audit Logs & Read-Only Exchange Data Endpoints
+  app.get("/api/plugins/logs", (_req, res) => {
+    res.json({ logs: getPluginLogs() });
+  });
+
+  app.delete("/api/plugins/logs", (_req, res) => {
+    clearPluginLogs();
+    res.json({ ok: true });
+  });
+
+  app.get("/api/plugins/exchange/:id/summary", async (req, res) => {
+    try {
+      const id = req.params.id;
+      if (id !== "binance" && id !== "coinex") {
+        res.status(400).json({ error: "Unsupported exchange." });
+        return;
+      }
+      const symbol = String(req.query.symbol ?? "BTCUSDT");
+      const summary = await fetchExchangeReadOnlySummary(id, symbol);
+      res.json(summary);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Exchange read failed.";
+      res.status(403).json({ error: msg });
+    }
+  });
+
+  // Intelligence Overview, Collective Multi-Agent, Deep Research & Experimentation Lab
+  app.get("/api/intelligence/overview", (_req, res) => {
+    res.json({
+      ok: true,
+      subsystems: INTELLIGENCE_SUBSYSTEMS,
+      tools: discoverConnectedTools(),
+      twin: getTwinMetrics(),
+      securityLogs: getSecurityAuditLogs().slice(0, 40),
+      jobs: listAutonomousJobs(),
+      workflowHistories: listWorkflowHistories(),
+      provider: getProviderHealth(),
+    });
+  });
+
+  app.post("/api/intelligence/collaborate", async (req, res) => {
+    try {
+      const { prompt, companion, webSearch = true, modelRouterPref } = req.body as {
+        prompt?: string;
+        companion?: "aether" | "aeris";
+        webSearch?: boolean;
+        modelRouterPref?: ModelRouterPreference;
+      };
+      if (!prompt || !prompt.trim()) {
+        res.status(400).json({ error: "Prompt is required for collective collaboration." });
+        return;
+      }
+      const result = await runCollectiveCollaboration({
+        prompt: prompt.trim(),
+        companion: companion === "aeris" ? "aeris" : "aether",
+        webSearch: Boolean(webSearch),
+        modelRouterPref,
+      });
+      res.json({ ok: true, result });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Collective collaboration failed.";
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.post("/api/intelligence/research", async (req, res) => {
+    try {
+      const { query, fresh = false, deepRead = true } = req.body as {
+        query?: string;
+        fresh?: boolean;
+        deepRead?: boolean;
+      };
+      if (!query || !query.trim()) {
+        res.status(400).json({ error: "Research query is required." });
+        return;
+      }
+      const searchRes = await performLiveWebSearch(query.trim(), {
+        bypassCache: Boolean(fresh),
+        readTopPages: Boolean(deepRead),
+      });
+      const report = buildStructuredResearchReport(searchRes);
+      res.json({ ok: true, report, cacheHit: searchRes.cacheHit });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Deep research failed.";
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.post("/api/intelligence/experiment", async (req, res) => {
+    try {
+      const { prompt, variants, modelRouterPref } = req.body as {
+        prompt?: string;
+        variants?: Array<{ label: string; strategyPrompt: string }>;
+        modelRouterPref?: ModelRouterPreference;
+      };
+      if (!prompt || !prompt.trim() || !Array.isArray(variants) || variants.length === 0) {
+        res.status(400).json({ error: "Prompt and at least one strategy variant are required." });
+        return;
+      }
+      const safeVariants = variants
+        .slice(0, 3)
+        .map((v, idx) => ({
+          label: String(v?.label || `Variant ${idx + 1}`).slice(0, 48),
+          strategyPrompt: String(v?.strategyPrompt || "Answer clearly.").slice(0, 600),
+        }));
+      const result = await runIsolatedExperiment({
+        prompt: prompt.trim(),
+        variants: safeVariants,
+        modelRouterPref,
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Experiment run failed.";
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  // Autonomous Worker & Scheduler Queue API + Dynamic Custom Agents + Event Rules
+  app.get("/api/worker/jobs", (_req, res) => {
+    res.json({
+      jobs: listAutonomousJobs(),
+      customAgents: listCustomAgents(),
+      eventRules: listEventRules(),
+    });
+  });
+
+  app.post("/api/worker/jobs", (req, res) => {
+    try {
+      const { goal, companion, agentRole, priority, dependsOnJobId, mode, intervalMinutes, runImmediately } = req.body as {
+        goal?: string;
+        companion?: "aether" | "aeris";
+        agentRole?: AgentRole | string;
+        priority?: "low" | "medium" | "high" | "critical";
+        dependsOnJobId?: string;
+        mode?: "goal" | "interval" | "research";
+        intervalMinutes?: number;
+        runImmediately?: boolean;
+      };
+      if (!goal || !goal.trim()) {
+        res.status(400).json({ error: "Goal is required." });
+        return;
+      }
+      const job = createAutonomousJob({
+        goal: goal.trim(),
+        companion: companion === "aether" ? "aether" : "aeris",
+        agentRole,
+        priority,
+        dependsOnJobId,
+        mode: mode === "interval" || mode === "research" ? mode : "goal",
+        intervalMinutes: typeof intervalMinutes === "number" ? intervalMinutes : undefined,
+        runImmediately: runImmediately !== false,
+      });
+      res.json({ ok: true, job });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to create job.";
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  app.get("/api/worker/agents", (_req, res) => {
+    res.json({ ok: true, agents: listCustomAgents() });
+  });
+
+  app.post("/api/worker/agents", (req, res) => {
+    try {
+      const { name, roleTitle, focusArea, systemDirective, priority } = req.body as {
+        name?: string;
+        roleTitle?: string;
+        focusArea?: string;
+        systemDirective?: string;
+        priority?: "low" | "medium" | "high";
+      };
+      const agent = createCustomAgent({
+        name: name || "",
+        roleTitle: roleTitle || "",
+        focusArea: focusArea || "",
+        systemDirective: systemDirective || "",
+        priority,
+      });
+      res.json({ ok: true, agent });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to create agent." });
+    }
+  });
+
+  app.delete("/api/worker/agents/:id", (req, res) => {
+    deleteCustomAgent(req.params.id);
+    res.json({ ok: true });
+  });
+
+  app.get("/api/worker/rules", (_req, res) => {
+    res.json({ ok: true, rules: listEventRules() });
+  });
+
+  app.post("/api/worker/rules", (req, res) => {
+    try {
+      const { name, eventType, goalTemplate, agentRole } = req.body as {
+        name?: string;
+        eventType?: "job_completed" | "research_finished" | "security_alert" | "manual_trigger";
+        goalTemplate?: string;
+        agentRole?: string;
+      };
+      const rule = createEventRule({
+        name: name || "",
+        eventType: eventType || "manual_trigger",
+        goalTemplate: goalTemplate || "",
+        agentRole,
+      });
+      res.json({ ok: true, rule });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to create event rule." });
+    }
+  });
+
+  app.delete("/api/worker/rules/:id", (req, res) => {
+    deleteEventRule(req.params.id);
+    res.json({ ok: true });
+  });
+
+  // 24/7 Continuous Evolution Cycle API
+  app.get("/api/evolution/status", (_req, res) => {
+    res.json({ ok: true, evolution: getEvolutionStatus() });
+  });
+
+  app.post("/api/evolution/cycle", (_req, res) => {
+    res.json({ ok: true, evolution: advanceEvolutionCycle() });
+  });
+
+  // Gaming Data Intelligence API (Authorized Public Stats + CSV/JSON Telemetry Analysis)
+  app.post("/api/gaming/analyze", (req, res) => {
+    try {
+      const { datasetText, sourceLabel } = req.body as {
+        datasetText?: string;
+        sourceLabel?: string;
+      };
+      if (!datasetText || !datasetText.trim()) {
+        res.status(400).json({ error: "Match telemetry JSON or CSV text is required." });
+        return;
+      }
+      const parsed = parseGamingTelemetryPayload(datasetText);
+      const report = analyzeMatchDataset(parsed, sourceLabel || "Uploaded Match Dataset");
+      res.json({ ok: true, report });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to analyze dataset." });
+    }
+  });
+
+  app.post("/api/gaming/fetch-public", async (req, res) => {
+    try {
+      const { platform, handleOrId } = req.body as {
+        platform?: "chess_com" | "opendota";
+        handleOrId?: string;
+      };
+      if (platform !== "chess_com" && platform !== "opendota") {
+        res.status(400).json({ error: "Platform must be 'chess_com' or 'opendota'." });
+        return;
+      }
+      if (!handleOrId || !handleOrId.trim()) {
+        res.status(400).json({ error: "Player handle or numeric Steam32 ID is required." });
+        return;
+      }
+      const stats = await fetchPublicGamingStats({ platform, handleOrId });
+      res.json({ ok: true, stats });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Public stats lookup failed." });
+    }
+  });
+
+  app.post("/api/worker/jobs/:id/approve", async (req, res) => {
+    try {
+      const job = await approveAutonomousJob(req.params.id);
+      res.json({ ok: true, job });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Approval failed.";
+      res.status(404).json({ error: msg });
+    }
+  });
+
+  app.post("/api/worker/jobs/:id/retry", (req, res) => {
+    try {
+      const job = retryAutonomousJob(req.params.id);
+      res.json({ ok: true, job });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Retry failed.";
+      res.status(404).json({ error: msg });
+    }
+  });
+
+  app.post("/api/worker/jobs/:id/cancel", (req, res) => {
+    try {
+      const job = cancelAutonomousJob(req.params.id);
+      res.json({ ok: true, job });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Cancel failed.";
+      res.status(404).json({ error: msg });
+    }
+  });
+
+  app.delete("/api/worker/jobs/:id", (req, res) => {
+    deleteAutonomousJob(req.params.id);
+    res.json({ ok: true });
+  });
+
+  // Self-Improving Workflow Engine & Safe Version Rollback
+  app.get("/api/workflows/versions", (_req, res) => {
+    res.json({ histories: listWorkflowHistories() });
+  });
+
+  app.post("/api/workflows/improve", async (req, res) => {
+    try {
+      const { workflowId, name, currentPrompt, feedbackContext } = req.body as {
+        workflowId?: string;
+        name?: string;
+        currentPrompt?: string;
+        feedbackContext?: string;
+      };
+      if (!workflowId || !currentPrompt) {
+        res.status(400).json({ error: "workflowId and currentPrompt are required." });
+        return;
+      }
+      const outcome = await proposeWorkflowImprovement({
+        workflowId,
+        name: name || "Workflow",
+        currentPrompt,
+        feedbackContext,
+      });
+      res.json({ ok: true, ...outcome });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Improvement analysis failed.";
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.post("/api/workflows/rollback", (req, res) => {
+    try {
+      const { workflowId, version } = req.body as {
+        workflowId?: string;
+        version?: number;
+      };
+      if (!workflowId || typeof version !== "number") {
+        res.status(400).json({ error: "workflowId and version are required." });
+        return;
+      }
+      const history = rollbackWorkflowVersion(workflowId, version);
+      res.json({ ok: true, history });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Rollback failed.";
+      res.status(404).json({ error: msg });
+    }
+  });
+
+  // Security Guardian Audit Logs
+  app.get("/api/security/logs", (_req, res) => {
+    res.json({ logs: getSecurityAuditLogs() });
+  });
+
+  app.delete("/api/security/logs", (_req, res) => {
+    clearSecurityAuditLogs();
+    res.json({ ok: true });
+  });
+
+  // Controlled Learning Engine: Skill Library & Benchmark Runner
+  app.get("/api/learning/skills", (_req, res) => {
+    res.json({ ok: true, skills: listSkills() });
+  });
+
+  app.post("/api/learning/skills", (req, res) => {
+    try {
+      const { name, category, description, content } = req.body as {
+        name?: string;
+        category?: SkillLibraryItem["category"];
+        description?: string;
+        content?: string;
+      };
+      const skill = createSkill({
+        name: name || "",
+        category: category || "prompt",
+        description: description || "",
+        content: content || "",
+      });
+      res.json({ ok: true, skill });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to create skill." });
+    }
+  });
+
+  app.put("/api/learning/skills/:id", (req, res) => {
+    try {
+      const { content, description, note } = req.body as {
+        content?: string;
+        description?: string;
+        note?: string;
+      };
+      const skill = updateSkillWithVersion({
+        id: req.params.id,
+        content: content || "",
+        description,
+        note,
+      });
+      res.json({ ok: true, skill });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to update skill." });
+    }
+  });
+
+  app.post("/api/learning/skills/:id/rollback", (req, res) => {
+    try {
+      const { version } = req.body as { version?: number };
+      if (typeof version !== "number") {
+        res.status(400).json({ error: "Numeric version is required." });
+        return;
+      }
+      const skill = rollbackSkillVersion(req.params.id, version);
+      res.json({ ok: true, skill });
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : "Skill rollback failed." });
+    }
+  });
+
+  app.delete("/api/learning/skills/:id", (req, res) => {
+    deleteSkill(req.params.id);
+    res.json({ ok: true });
+  });
+
+  app.post("/api/learning/benchmark", async (_req, res) => {
+    try {
+      const report = await runBenchmarkSuite();
+      res.json({ ok: true, report });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "Benchmark failed." });
+    }
+  });
+
+  // Live System Health Diagnostics
+  app.get("/api/system/health", (_req, res) => {
+    const provider = getProviderHealth();
+    const voice = getVoiceSystemStatus();
+    const ideProjects = listIdeProjects();
+    const mem = process.memoryUsage();
+    res.json({
+      ok: true,
+      timestamp: Date.now(),
+      uptimeSec: Math.round(process.uptime()),
+      memoryRssMb: Math.round(mem.rss / (1024 * 1024)),
+      heapUsedMb: Math.round(mem.heapUsed / (1024 * 1024)),
+      providerOnline: provider.online,
+      configuredProviders: provider.configuredProviders,
+      voiceProvidersOnline: voice.providers.filter((p) => p.available).map((p) => p.provider),
+      ideWorkspaceCount: ideProjects.length,
+      skillsCount: listSkills().length,
+      workerJobCount: listAutonomousJobs().length,
+      securityEventCount: getSecurityAuditLogs().length,
+    });
+  });
+
+  // MASTER IDE 1.0 Sandboxed Workspace API (Strictly Confined to .aether-projects/)
+  app.get("/api/ide/projects", (_req, res) => {
+    try {
+      res.json({ ok: true, projects: listIdeProjects() });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "Failed to list projects." });
+    }
+  });
+
+  app.post("/api/ide/projects", (req, res) => {
+    try {
+      const { id, template } = req.body as { id?: string; template?: IdeTemplateId };
+      const project = createIdeProject({ id: id || "", template });
+      res.json({ ok: true, project });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to create project." });
+    }
+  });
+
+  app.delete("/api/ide/projects/:id", (req, res) => {
+    try {
+      deleteIdeProject(req.params.id);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : "Failed to delete project." });
+    }
+  });
+
+  app.get("/api/ide/projects/:id/files", (req, res) => {
+    try {
+      const filePath = String(req.query.path || "");
+      const file = readIdeFile(req.params.id, filePath);
+      res.json({ ok: true, file });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to read file.";
+      res.status(msg.includes("not found") ? 404 : 400).json({ error: msg });
+    }
+  });
+
+  app.put("/api/ide/projects/:id/files", (req, res) => {
+    try {
+      const { path: relPath, content, type } = req.body as {
+        path?: string;
+        content?: string;
+        type?: "file" | "folder";
+      };
+      if (type === "folder") {
+        createIdeFolder(req.params.id, relPath || "");
+        res.json({ ok: true });
+        return;
+      }
+      const node = writeIdeFile(req.params.id, relPath || "", content ?? "");
+      res.json({ ok: true, file: node });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to write file." });
+    }
+  });
+
+  app.delete("/api/ide/projects/:id/files", (req, res) => {
+    try {
+      const filePath = String(req.query.path || "");
+      deleteIdeFile(req.params.id, filePath);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to delete file." });
+    }
+  });
+
+  app.get("/api/ide/projects/:id/snapshots", (req, res) => {
+    try {
+      res.json({ ok: true, snapshots: listIdeSnapshots(req.params.id) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to list snapshots." });
+    }
+  });
+
+  app.post("/api/ide/projects/:id/snapshots", (req, res) => {
+    try {
+      const { label } = req.body as { label?: string };
+      const snapshot = createIdeSnapshot(req.params.id, label);
+      res.json({ ok: true, snapshot: { id: snapshot.id, label: snapshot.label, createdAt: snapshot.createdAt } });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to create snapshot." });
+    }
+  });
+
+  app.post("/api/ide/projects/:id/rollback", (req, res) => {
+    try {
+      const { snapshotId } = req.body as { snapshotId?: string };
+      if (!snapshotId) {
+        res.status(400).json({ error: "snapshotId is required." });
+        return;
+      }
+      const project = rollbackIdeSnapshot(req.params.id, snapshotId);
+      res.json({ ok: true, project });
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : "Rollback failed." });
+    }
+  });
+
+  app.get("/api/ide/projects/:id/export.zip", async (req, res) => {
+    try {
+      const zipBuf = await exportIdeProjectZipBuffer(req.params.id);
+      const safeName = req.params.id.replace(/[^a-zA-Z0-9_-]/g, "");
+      res.setHeader("Content-Type", "application/zip");
+      res.setHeader("Content-Disposition", `attachment; filename="${safeName}.zip"`);
+      res.send(zipBuf);
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : "ZIP export failed." });
+    }
+  });
+
+  app.post("/api/ide/projects/:id/docs", (req, res) => {
+    try {
+      const doc = generateProjectReadme(req.params.id);
+      res.json({ ok: true, doc });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Doc generation failed." });
+    }
+  });
+
+  app.get("/api/ide/projects/:id/git/status", async (req, res) => {
+    try {
+      const status = await getIdeGitStatus(req.params.id);
+      res.json({ ok: true, status });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Git status failed." });
+    }
+  });
+
+  app.get("/api/ide/projects/:id/git/diff", async (req, res) => {
+    try {
+      const diff = await getIdeGitDiff(req.params.id);
+      res.json({ ok: true, diff });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Git diff failed." });
+    }
+  });
+
+  app.post("/api/ide/projects/:id/git/commit", async (req, res) => {
+    try {
+      const { message } = req.body as { message?: string };
+      const outcome = await commitIdeProject(req.params.id, message || "");
+      res.json({ ok: true, ...outcome });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Git commit failed." });
+    }
+  });
+
+  app.post("/api/ide/projects/:id/run", async (req, res) => {
+    try {
+      const { mode, entryFile } = req.body as { mode?: IdeRunMode; entryFile?: string };
+      const allowedModes: IdeRunMode[] = ["node", "tsx", "python", "diagnostics", "test"];
+      if (!mode || !allowedModes.includes(mode)) {
+        res.status(400).json({ error: "Unsupported sandbox execution mode." });
+        return;
+      }
+      const result = await runIdeCommand(req.params.id, { mode, entryFile });
+      res.json({ ok: true, result });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Sandbox execution failed." });
+    }
+  });
+
+  app.get("/api/ide/projects/:id/analyze", (req, res) => {
+    try {
+      const analysis = analyzeIdeProjectDiagnostics(req.params.id);
+      res.json({ ok: true, analysis });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Workspace analysis failed." });
+    }
+  });
+
+  app.get("/api/ide/android-companion", async (_req, res) => {
+    try {
+      const report = await inspectAndroidCompanion();
+      res.json({ ok: true, ...report });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "Inspection failed." });
+    }
+  });
+
+  // Universal Learning, Knowledge DB, Tokenizer, Sandbox & Practice Evaluator
+  app.get("/api/learning/universal/overview", (_req, res) => {
+    res.json({ ok: true, ...getUniversalLearningOverview() });
+  });
+
+  app.get("/api/learning/universal/knowledge/search", (req, res) => {
+    const q = String(req.query.q || "").trim();
+    const limit = Math.min(20, Math.max(1, Number(req.query.limit) || 6));
+    res.json({ ok: true, query: q, hits: searchUniversalKnowledge(q, limit) });
+  });
+
+  app.post("/api/learning/universal/knowledge", (req, res) => {
+    try {
+      const body = req.body as {
+        title?: string;
+        domain?: string;
+        sourceKind?: "book" | "paper" | "documentation" | "course" | "dataset" | "web" | "code" | "experiment";
+        level?: "basic" | "intermediate" | "advanced";
+        content?: string;
+        citation?: string;
+        sourceUrl?: string;
+        tags?: string[];
+        verified?: boolean;
+      };
+      const outcome = ingestKnowledgeEntry({
+        title: body.title || "",
+        domain: body.domain || "General Knowledge",
+        sourceKind: body.sourceKind,
+        level: body.level,
+        content: body.content || "",
+        citation: body.citation,
+        sourceUrl: body.sourceUrl,
+        tags: Array.isArray(body.tags) ? body.tags : undefined,
+        verified: Boolean(body.verified),
+      });
+      res.json({ ok: true, ...outcome });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to store knowledge entry." });
+    }
+  });
+
+  app.post("/api/learning/universal/domains", (req, res) => {
+    try {
+      const body = req.body as {
+        category?: string;
+        name?: string;
+        skills?: string[];
+        targetLevel?: "basic" | "intermediate" | "advanced";
+        disclaimer?: string;
+      };
+      const domain = registerDynamicDomainOrSkill({
+        category: body.category,
+        name: body.name || "",
+        skills: Array.isArray(body.skills) ? body.skills : [],
+        targetLevel: body.targetLevel,
+        disclaimer: body.disclaimer,
+      });
+      res.json({ ok: true, domain });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to register domain." });
+    }
+  });
+
+  app.post("/api/learning/universal/tokenize", (req, res) => {
+    try {
+      const { customText } = req.body as { customText?: string };
+      const report = runTokenizerAndDatasetPrep(customText);
+      res.json({ ok: true, report });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "Tokenization failed." });
+    }
+  });
+
+  app.post("/api/learning/universal/sandbox", (req, res) => {
+    try {
+      const { code } = req.body as { code?: string };
+      if (!code || typeof code !== "string") {
+        res.status(400).json({ error: "JavaScript code string is required." });
+        return;
+      }
+      const result = runIsolatedCodeSandbox(code);
+      res.json({ ok: true, result });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Sandbox execution failed." });
+    }
+  });
+
+  app.get("/api/learning/universal/dataset.jsonl", (req, res) => {
+    const modeParam = String(req.query.mode || "all").toLowerCase();
+    const mode =
+      modeParam === "sft" || modeParam === "reasoning" ? modeParam : "all";
+    const jsonl = exportTrainingDatasetJsonl(mode);
+    res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="aether-universal-${mode}.jsonl"`
+    );
+    res.send(jsonl);
+  });
+
+  app.post("/api/learning/universal/ingest-file", async (req, res) => {
+    try {
+      const body = req.body as {
+        filename?: string;
+        contentText?: string;
+        base64Data?: string;
+        domain?: string;
+        citation?: string;
+        license?: string;
+      };
+      if (!body.filename) {
+        res.status(400).json({ error: "Filename is required." });
+        return;
+      }
+      const summary = await ingestStructuredDocument({
+        filename: body.filename,
+        contentText: body.contentText,
+        base64Data: body.base64Data,
+        domain: body.domain,
+        citation: body.citation,
+        license: body.license,
+      });
+      res.json({ ok: true, summary });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Structured file ingestion failed.",
+      });
+    }
+  });
+
+  // Independent AETHER Model, BPE Tokenizer, Communication Training & 12-Scenario Evaluation APIs
+  app.get("/api/aether/model/overview", (_req, res) => {
+    res.json({ ok: true, ...getIndependentModelOverview() });
+  });
+
+  app.post("/api/aether/model/train", (req, res) => {
+    try {
+      const { epochs, learningRate, note } = req.body as {
+        epochs?: number;
+        learningRate?: number;
+        note?: string;
+      };
+      const checkpoint = trainIndependentCommunicationModel({
+        epochs,
+        learningRate,
+        note,
+      });
+      res.json({ ok: true, checkpoint: { version: checkpoint.version, metrics: checkpoint.metrics, note: checkpoint.note } });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Independent model training failed.",
+      });
+    }
+  });
+
+  app.post("/api/aether/model/rollback", (req, res) => {
+    try {
+      const { version } = req.body as { version?: number };
+      if (!Number.isFinite(Number(version))) {
+        res.status(400).json({ error: "Numeric checkpoint version is required." });
+        return;
+      }
+      const checkpoint = rollbackIndependentModel(Number(version));
+      res.json({ ok: true, activeVersion: checkpoint.version, metrics: checkpoint.metrics });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Checkpoint rollback failed.",
+      });
+    }
+  });
+
+  app.post("/api/aether/communication/add-example", (req, res) => {
+    try {
+      const body = req.body as {
+        language?: CommunicationLanguage;
+        register?: CommunicationRegister;
+        intent?: DialogIntentClass;
+        prompt?: string;
+        idealResponse?: string;
+        rejectedRoboticResponse?: string;
+        tags?: string[];
+      };
+      const outcome = addCommunicationTrainingExample({
+        language: body.language || "en",
+        register: body.register || "casual_friendly",
+        intent: body.intent || "explanation_request",
+        prompt: body.prompt || "",
+        idealResponse: body.idealResponse || "",
+        rejectedRoboticResponse: body.rejectedRoboticResponse,
+        tags: body.tags,
+      });
+      res.json({ ok: true, ...outcome });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Failed to add communication example.",
+      });
+    }
+  });
+
+  app.get("/api/aether/communication/dataset.jsonl", (req, res) => {
+    const formatParam = String(req.query.format || "all").toLowerCase();
+    const format =
+      formatParam === "sft" || formatParam === "dpo" ? formatParam : "all";
+    const jsonl = exportCommunicationDatasetJsonl(format);
+    res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="aether-communication-${format}.jsonl"`
+    );
+    res.send(jsonl);
+  });
+
+  app.post("/api/aether/communication/evaluate", (_req, res) => {
+    try {
+      const report = runCommunicationEvaluationSuite();
+      res.json({ ok: true, report });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Communication evaluation failed.",
+      });
+    }
+  });
+
+  app.get("/api/system/export-github.zip", async (_req, res) => {
+    try {
+      const { buffer } = await buildFullGithubSourceZipBuffer();
+      res.setHeader("Content-Type", "application/zip");
+      res.setHeader(
+        "Content-Disposition",
+        'attachment; filename="aether-github-source.zip"'
+      );
+      res.send(buffer);
+    } catch (err) {
+      res.status(500).json({
+        error:
+          err instanceof Error ? err.message : "Failed to package GitHub source ZIP.",
+      });
+    }
+  });
+
+  app.post("/api/learning/universal/evaluate", (req, res) => {
+    try {
+      const body = req.body as {
+        domain?: string;
+        exerciseType?: "algorithm_sandbox" | "math_verification" | "knowledge_recall";
+        submission?: string;
+      };
+      const exerciseType =
+        body.exerciseType === "algorithm_sandbox" ||
+        body.exerciseType === "math_verification" ||
+        body.exerciseType === "knowledge_recall"
+          ? body.exerciseType
+          : "knowledge_recall";
+      const evaluation = evaluatePracticeExercise({
+        domain: body.domain || "Technology & Computing",
+        exerciseType,
+        submission: body.submission || "",
+      });
+      res.json({ ok: true, evaluation });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Practice evaluation failed." });
+    }
+  });
+
+  // AETHER Central Brain Status, Persistent Memory & Autonomous Learning Endpoints
+  app.get("/api/brain/status", (_req, res) => {
+    res.json({
+      ok: true,
+      provider: getProviderHealth(),
+      ...getAetherBrainStatus(),
+    });
+  });
+
+  app.get("/api/brain/memory", (req, res) => {
+    const rawCat = typeof req.query.category === "string" ? req.query.category : undefined;
+    const validCats: BrainMemoryCategory[] = [
+      "conversation",
+      "preference",
+      "project",
+      "learned_knowledge",
+      "task_history",
+      "instruction",
+    ];
+    const category = validCats.includes(rawCat as BrainMemoryCategory)
+      ? (rawCat as BrainMemoryCategory)
+      : undefined;
+    res.json({ ok: true, memories: listBrainMemories(category) });
+  });
+
+  app.post("/api/brain/memory", (req, res) => {
+    try {
+      const body = req.body as {
+        category?: BrainMemoryCategory;
+        content?: string;
+        tags?: string[];
+        verified?: boolean;
+      };
+      const result = upsertBrainMemory({
+        category: body.category || "preference",
+        content: body.content || "",
+        tags: body.tags,
+        source: "user",
+        verified: body.verified ?? true,
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to save memory." });
+    }
+  });
+
+  app.patch("/api/brain/memory/:id", (req, res) => {
+    try {
+      const body = req.body as {
+        content?: string;
+        category?: BrainMemoryCategory;
+        tags?: string[];
+      };
+      const item = updateBrainMemory(req.params.id, body);
+      res.json({ ok: true, item });
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : "Memory update failed." });
+    }
+  });
+
+  app.delete("/api/brain/memory/:id", (req, res) => {
+    const deleted = deleteBrainMemory(req.params.id);
+    if (!deleted) {
+      res.status(404).json({ error: "Brain memory entry not found." });
+      return;
+    }
+    res.json({ ok: true, deleted: true });
+  });
+
+  app.delete("/api/brain/memory", (req, res) => {
+    const rawCat = typeof req.query.category === "string" ? req.query.category : undefined;
+    const cleared = clearBrainMemories(rawCat as BrainMemoryCategory | undefined);
+    res.json({ ok: true, cleared });
+  });
+
+  app.post("/api/brain/learn", async (req, res) => {
+    try {
+      const body = req.body as { subject?: string; performWebLookup?: boolean };
+      const outcome = await executeLearningWorkflowForSubject({
+        subject: body.subject || "",
+        performWebLookup: body.performWebLookup !== false,
+      });
+      upsertBrainMemory({
+        category: "learned_knowledge",
+        content: `Learned ${outcome.subject}: ${outcome.ingestedTitles.slice(0, 2).join("; ")}. Recall score ${outcome.recallEvaluation.score}% (verified=${outcome.verified}).`,
+        tags: [outcome.subject.toLowerCase(), "learned", "verified"],
+        source: "aether_learning",
+        confidence: outcome.verified ? 0.96 : 0.72,
+        verified: outcome.verified,
+      });
+      res.json({ ok: true, outcome });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Autonomous learning failed.",
+      });
+    }
+  });
+
+  // AETHER Cognitive OS Registry, Offline Queue & Self-Healing Diagnostics
+  app.get("/api/cognitive-os/registry", async (_req, res) => {
+    try {
+      const registry = await buildUniversalCapabilityRegistry();
+      res.json({ ok: true, ...registry });
+    } catch (err) {
+      recordSystemError({ module: "CognitiveOS", message: err instanceof Error ? err.message : "Registry failed" });
+      res.status(500).json({ error: err instanceof Error ? err.message : "Failed to load capability registry." });
+    }
+  });
+
+  app.get("/api/offline/queue", (_req, res) => {
+    res.json({ ok: true, queue: listOfflineQueue() });
+  });
+
+  app.post("/api/offline/queue", (req, res) => {
+    try {
+      const { kind, payload } = req.body as { kind?: OfflineQueuedAction["kind"]; payload?: string };
+      const item = enqueueOfflineAction({ kind: kind || "chat_prompt", payload: payload || "" });
+      res.json({ ok: true, item });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to enqueue offline action." });
+    }
+  });
+
+  app.post("/api/offline/queue/sync", async (_req, res) => {
+    const queue = listOfflineQueue();
+    let syncedCount = 0;
+    for (const item of queue) {
+      if (item.status !== "queued") continue;
+      if (item.kind === "research_query") {
+        const search = await performLiveWebSearch(item.payload);
+        markOfflineActionSynced(item.id, `Synced search (${search.results.length} results)`);
+      } else if (item.kind === "agent_goal") {
+        const job = createAutonomousJob({ goal: item.payload, runImmediately: true });
+        markOfflineActionSynced(item.id, `Dispatched job ${job.id}`);
+      } else {
+        markOfflineActionSynced(item.id, "Marked synced with active session.");
+      }
+      syncedCount += 1;
+    }
+    res.json({ ok: true, syncedCount, queue: listOfflineQueue() });
+  });
+
+  app.delete("/api/offline/queue", (_req, res) => {
+    clearOfflineQueue();
+    res.json({ ok: true });
+  });
+
+  app.get("/api/system/diagnostics", (_req, res) => {
+    res.json({
+      ok: true,
+      diagnostics: runModuleHealthDiagnostics(),
+      selfHealing: getSelfHealingSnapshot(),
+    });
+  });
+
+  app.post("/api/system/repair", async (req, res) => {
+    try {
+      const { action, targetFile, approved } = req.body as {
+        action?: "requeue_stalled_jobs" | "resolve_errors" | "run_ide_diagnostics" | "reset_corrupted_json";
+        targetFile?: string;
+        approved?: boolean;
+      };
+      if (!action) {
+        res.status(400).json({ error: "Repair action is required." });
+        return;
+      }
+      const repair = await executeControlledRepair({ action, targetFile, approved });
+      res.json({ ok: true, repair });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Controlled repair failed." });
+    }
+  });
+
+  app.post("/api/system/verify", execLimiter, async (_req, res) => {
+    const summary = await runLiveTypecheckVerification();
+    res.json({ ok: summary.ok, summary });
+  });
+
+  // 12 Specialist Agent Roles
+  app.get("/api/worker/roles", (_req, res) => {
+    res.json({ ok: true, roles: listSpecialistAgentRoles() });
+  });
+
+  // Goal & Workflow Intelligence Engine
+  app.get("/api/goals", (_req, res) => {
+    res.json({ ok: true, goals: listGoals() });
+  });
+
+  app.post("/api/goals", async (req, res) => {
+    try {
+      const body = req.body as {
+        title?: string;
+        description?: string;
+        priority?: "low" | "medium" | "high" | "critical";
+        deadlineIso?: string;
+        customMilestones?: Array<{ title: string; agentRole?: string }>;
+      };
+      const goal = await createGoalPlan({
+        title: body.title || "",
+        description: body.description,
+        priority: body.priority,
+        deadlineIso: body.deadlineIso,
+        customMilestones: body.customMilestones,
+      });
+      res.json({ ok: true, goal });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to create goal plan." });
+    }
+  });
+
+  app.patch("/api/goals/:id/milestones/:msId", (req, res) => {
+    try {
+      const { status, verificationNote } = req.body as {
+        status?: "pending" | "in_progress" | "completed" | "blocked";
+        verificationNote?: string;
+      };
+      const goal = updateGoalMilestoneStatus({
+        goalId: req.params.id,
+        milestoneId: req.params.msId,
+        status: status || "completed",
+        verificationNote,
+      });
+      res.json({ ok: true, goal });
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : "Milestone update failed." });
+    }
+  });
+
+  app.post("/api/goals/:id/execute", (req, res) => {
+    try {
+      const outcome = executeNextGoalMilestone(req.params.id);
+      res.json({ ok: true, ...outcome });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Goal milestone execution failed." });
+    }
+  });
+
+  app.delete("/api/goals/:id", (req, res) => {
+    deleteGoalPlan(req.params.id);
+    res.json({ ok: true });
+  });
+
+  // MASTER IDE Coding Agent & Unified File Tools (Search, Diff, Format Converter)
+  app.post("/api/ide/projects/:id/agent", execLimiter, async (req, res) => {
+    try {
+      const { instruction } = req.body as { instruction?: string };
+      const result = await runIdeCodingAgentTask({
+        projectId: req.params.id,
+        instruction: instruction || "",
+      });
+      res.json({ ok: true, result });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Coding agent run failed." });
+    }
+  });
+
+  app.get("/api/ide/search", (req, res) => {
+    try {
+      const q = String(req.query.q || "");
+      const projectId = req.query.projectId ? String(req.query.projectId) : undefined;
+      res.json({ ok: true, matches: searchIdeFiles(q, projectId) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "File search failed." });
+    }
+  });
+
+  app.post("/api/ide/convert", (req, res) => {
+    try {
+      const { input, fromFormat, toFormat } = req.body as {
+        input?: string;
+        fromFormat?: "json" | "csv";
+        toFormat?: "json" | "csv" | "markdown";
+      };
+      const output = convertDataFormat(input || "", fromFormat || "json", toFormat || "csv");
+      res.json({ ok: true, output });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Data conversion failed." });
+    }
+  });
+
+  app.post("/api/ide/diff", (req, res) => {
+    const { oldText, newText } = req.body as { oldText?: string; newText?: string };
+    res.json({ ok: true, diff: computeLineDiff(oldText || "", newText || "") });
+  });
+
+  // Universal Knowledge Graph
+  app.get("/api/knowledge-graph", (req, res) => {
+    const q = req.query.q ? String(req.query.q) : undefined;
+    res.json({ ok: true, ...getKnowledgeGraphSnapshot(q) });
+  });
+
+  app.post("/api/knowledge-graph/node", (req, res) => {
+    try {
+      const body = req.body as {
+        label?: string;
+        type?: KnowledgeNodeType;
+        summary?: string;
+        provenance?: string;
+        reliabilityScore?: number;
+        tags?: string[];
+      };
+      const node = upsertKnowledgeNode({
+        label: body.label || "",
+        type: body.type,
+        summary: body.summary,
+        provenance: body.provenance,
+        reliabilityScore: body.reliabilityScore,
+        tags: body.tags,
+      });
+      res.json({ ok: true, node });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to save node." });
+    }
+  });
+
+  app.post("/api/knowledge-graph/edge", (req, res) => {
+    try {
+      const body = req.body as {
+        sourceId?: string;
+        sourceLabel?: string;
+        targetId?: string;
+        targetLabel?: string;
+        relation?: KnowledgeEdgeRelation;
+        evidence?: string;
+        confidence?: number;
+      };
+      const edge = addKnowledgeEdge({
+        sourceId: body.sourceId,
+        sourceLabel: body.sourceLabel,
+        targetId: body.targetId,
+        targetLabel: body.targetLabel,
+        relation: body.relation || "supports",
+        evidence: body.evidence,
+        confidence: body.confidence,
+      });
+      res.json({ ok: true, edge });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to add edge." });
+    }
+  });
+
+  app.post("/api/knowledge-graph/extract", (req, res) => {
+    try {
+      const { text, provenance, type } = req.body as {
+        text?: string;
+        provenance?: string;
+        type?: KnowledgeNodeType;
+      };
+      const outcome = extractKnowledgeFromText({ text: text || "", provenance, type });
+      res.json({ ok: true, ...outcome });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Extraction failed." });
+    }
+  });
+
+  app.delete("/api/knowledge-graph/node/:id", (req, res) => {
+    deleteKnowledgeNode(req.params.id);
+    res.json({ ok: true });
+  });
+
+  // Universal Creation Studio (Websites, Apps, Games, 3D Scenes, Logos, Stories)
+  app.get("/api/creation/assets", (_req, res) => {
+    res.json({ ok: true, assets: listCreationAssets() });
+  });
+
+  app.post("/api/creation/generate", (req, res) => {
+    try {
+      const { title, kind, prompt, accentHex } = req.body as {
+        title?: string;
+        kind?: CreationKind;
+        prompt?: string;
+        accentHex?: string;
+      };
+      const asset = generateStudioProject({
+        title: title || "",
+        kind: kind || "website",
+        prompt,
+        accentHex,
+      });
+      res.json({ ok: true, asset });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Creation studio failed." });
+    }
+  });
+
+  // Simulation & Innovation Lab ([SIMULATED] Scenarios)
+  app.get("/api/simulations/history", (_req, res) => {
+    res.json({ ok: true, history: listSimulationHistory() });
+  });
+
+  app.post("/api/simulations/run", (req, res) => {
+    try {
+      const { kind, title, inputs } = req.body as {
+        kind?: SimulationKind;
+        title?: string;
+        inputs?: Record<string, number>;
+      };
+      const result = runSimulationScenario({
+        kind: kind || "physics_projectile",
+        title,
+        inputs,
+      });
+      res.json({ ok: true, result });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Simulation run failed." });
+    }
+  });
+
+  // Personal & Communication Intelligence (Opt-in Habits, Decision Journal, Meetings, Translation)
+  app.get("/api/personal/overview", (_req, res) => {
+    res.json({ ok: true, ...getPersonalIntelSnapshot() });
+  });
+
+  app.put("/api/personal/tracking", (req, res) => {
+    const { enabled } = req.body as { enabled?: boolean };
+    res.json({ ok: true, ...setPersonalTrackingEnabled(Boolean(enabled)) });
+  });
+
+  app.post("/api/personal/habits", (req, res) => {
+    try {
+      const { name, cadence } = req.body as { name?: string; cadence?: "daily" | "weekly" };
+      const habit = addHabit(name || "", cadence || "daily");
+      res.json({ ok: true, habit });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to add habit." });
+    }
+  });
+
+  app.post("/api/personal/habits/:id/checkin", (req, res) => {
+    try {
+      const habit = checkInHabit(req.params.id);
+      res.json({ ok: true, habit });
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : "Check-in failed." });
+    }
+  });
+
+  app.delete("/api/personal/habits/:id", (req, res) => {
+    deleteHabit(req.params.id);
+    res.json({ ok: true });
+  });
+
+  app.post("/api/personal/decisions", (req, res) => {
+    try {
+      const body = req.body as {
+        title?: string;
+        optionsConsidered?: string;
+        chosenOption?: string;
+        expectedOutcome?: string;
+      };
+      const entry = addDecisionJournalEntry({
+        title: body.title || "",
+        optionsConsidered: body.optionsConsidered || "",
+        chosenOption: body.chosenOption || "",
+        expectedOutcome: body.expectedOutcome || "",
+      });
+      res.json({ ok: true, entry });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to record decision." });
+    }
+  });
+
+  app.post("/api/personal/meetings/summarize", async (req, res) => {
+    try {
+      const { title, transcript } = req.body as { title?: string; transcript?: string };
+      const meeting = await summarizeMeetingTranscript({ title, transcript: transcript || "" });
+      res.json({ ok: true, meeting });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Meeting summary failed." });
+    }
+  });
+
+  app.post("/api/personal/translate", async (req, res) => {
+    try {
+      const { text, targetLanguage } = req.body as { text?: string; targetLanguage?: string };
+      const out = await translateText({ text: text || "", targetLanguage: targetLanguage || "English" });
+      res.json({ ok: true, ...out });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Translation failed." });
+    }
+  });
+
+  ensureDefaultIdeProject();
+  startAutonomousScheduler();
+  startProactiveScheduler();
+
+  if (IS_PROD) {
+    const distDir = path.resolve(process.cwd(), "dist");
+    app.use(express.static(distDir));
+    app.get("/{*splat}", (_req, res) => {
+      res.sendFile(path.join(distDir, "index.html"));
+    });
+  } else {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: "spa",
+    });
+    app.use(vite.middlewares);
+  }
+
+  return app;
+}
+
+createApp().then((app) => {
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log(`AETHER server running on http://0.0.0.0:${PORT}`);
+  });
+});

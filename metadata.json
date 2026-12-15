@@ -1,0 +1,6 @@
+{
+  "name": "AETHER – Personal AI Assistant",
+  "description": "Personal AI Operating System with AETHER energy core, unified AETHER & AERIS intelligence, web-grounded chat, hands-free voice, and multimodal input.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

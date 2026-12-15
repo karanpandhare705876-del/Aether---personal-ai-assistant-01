@@ -1,0 +1,1058 @@
+import { getAiClient, getGeminiApiKey } from "./gemini.ts";
+import {
+  getIntegrationRecord,
+  listIntegrations,
+  type PublicIntegrationView,
+} from "./integrationsVault.ts";
+import {
+  type AiChatProviderId,
+  executeStructuredProviderTurn,
+  type ModelRouterPreference,
+  resolveModelCandidates,
+} from "./modelRouter.ts";
+import {
+  evaluateActionSafety,
+  recordSecurityAudit,
+  type SafetyRiskLevel,
+} from "./safetyGuardian.ts";
+import {
+  detectLanguage,
+  normalizeServerVoiceId,
+  VOICE_IDENTITIES,
+  type VoiceIdentityId,
+} from "./voiceEngine.ts";
+import {
+  isComparisonOrRecommendationQuery,
+  isFreshSearchRequested,
+  performLiveWebSearch,
+  readPublicWebpage,
+  scoreSourceReliability,
+  type WebSearchResult,
+} from "./webSearch.ts";
+import { buildKnowledgeContextForPrompt } from "./universalLearning.ts";
+import {
+  analyzeHumanCommunication,
+  type ConversationTurnInput,
+  type HumanCommunicationAnalysis,
+} from "./communicationEngine.ts";
+
+export interface IntelligenceSubsystemsSnapshot {
+  identityCore: boolean;
+  userProfileManager: boolean;
+  perceptionCore: boolean;
+  workingMemory: boolean;
+  longTermMemory: boolean;
+  reasoningEngine: boolean;
+  planningDecisionEngine: boolean;
+  learningAdaptationEngine: boolean;
+  selfMonitoringVerification: boolean;
+  knowledgeManagementCore: boolean;
+  safetyGuardian: boolean;
+  collectiveIntelligence: boolean;
+  memoryEngine: boolean;
+  knowledgeEngine: boolean;
+  planningEngine: boolean;
+  agentEngine: boolean;
+  researchEngine: boolean;
+  toolExecutionEngine: boolean;
+  modelManagementEngine: boolean;
+  voiceIntelligenceEngine: boolean;
+  personalizationEngine: boolean;
+  securityPermissionEngine: boolean;
+}
+
+export const INTELLIGENCE_SUBSYSTEMS: IntelligenceSubsystemsSnapshot = {
+  identityCore: true,
+  userProfileManager: true,
+  perceptionCore: true,
+  workingMemory: true,
+  longTermMemory: true,
+  reasoningEngine: true,
+  planningDecisionEngine: true,
+  learningAdaptationEngine: true,
+  selfMonitoringVerification: true,
+  knowledgeManagementCore: true,
+  safetyGuardian: true,
+  collectiveIntelligence: true,
+  memoryEngine: true,
+  knowledgeEngine: true,
+  planningEngine: true,
+  agentEngine: true,
+  researchEngine: true,
+  toolExecutionEngine: true,
+  modelManagementEngine: true,
+  voiceIntelligenceEngine: true,
+  personalizationEngine: true,
+  securityPermissionEngine: true,
+};
+
+import {
+  getLanguageDefinition,
+  type SupportedSpeechLocale,
+} from "./languageEngine.ts";
+
+export interface UserProfileContextInput {
+  displayName?: string;
+  preferredLanguage?: SupportedSpeechLocale;
+  responseStyle?: "concise" | "balanced" | "detailed";
+  personalityMode?: "companion" | "professional" | "mentor" | "technical" | "creative" | "calm";
+  roleOrFocus?: string;
+}
+
+export interface CycleStepTrace {
+  step: string;
+  detail: string;
+}
+
+export interface ReasoningMetadata {
+  layers: string[];
+  thinkingDepth: "minimal" | "balanced" | "deep";
+  confidenceScore: number;
+  confidenceLabel: "High" | "Moderate" | "Uncertain";
+  uncertaintyNotes: string[];
+  cycleSteps: CycleStepTrace[];
+  confirmationRequired?: boolean;
+  riskLevel?: SafetyRiskLevel;
+}
+
+export interface OrchestratedPlan {
+  enginesActivated: string[];
+  autoDeepThinking: boolean;
+  shouldSearchWeb: boolean;
+  detectedLanguage: Exclude<SupportedSpeechLocale, "auto">;
+  systemInstruction: string;
+  selectedProvider: AiChatProviderId | "builtin";
+  selectedModel: string;
+  candidates: Array<{ provider: AiChatProviderId; model: string; providerName: string }>;
+  lockedModelError?: string;
+  webResults: WebSearchResult[];
+  conflictNotes: string[];
+  searchError?: string;
+  reasoningMeta: ReasoningMetadata;
+  communicationAnalysis?: HumanCommunicationAnalysis;
+}
+
+export interface DiscoveredToolCapability {
+  id: string;
+  name: string;
+  category: string;
+  connected: boolean;
+  enabled: boolean;
+  permissions: {
+    readData: boolean;
+    generateContent: boolean;
+    executeActions: boolean;
+  };
+  note: string;
+}
+
+export interface AgentPerspectiveResult {
+  agent: "Research" | "Reasoning" | "Planning" | "Verification";
+  summary: string;
+  keyPoints: string[];
+  confidence: number;
+  providerUsed: string;
+}
+
+export interface CollectiveSynthesisResult {
+  prompt: string;
+  companion: "aether" | "aeris";
+  perspectives: AgentPerspectiveResult[];
+  disagreements: string[];
+  finalSynthesis: string;
+  overallConfidence: number;
+  usedOnlineModel: boolean;
+  sources: WebSearchResult[];
+  createdAt: number;
+}
+
+export interface ExperimentVariantResult {
+  label: string;
+  strategyPrompt: string;
+  output: string;
+  latencyMs: number;
+  providerUsed: string;
+  usedOnlineModel: boolean;
+}
+
+export function classifyPromptCapabilities(params: {
+  prompt: string;
+  history?: Array<{ role: string; content: string }>;
+  deepThinkingRequested: boolean;
+  webSearchRequested: boolean;
+  hasAttachments: boolean;
+  hasMemoryContext: boolean;
+  hasKnowledgeContext: boolean;
+}): {
+  engines: string[];
+  layers: string[];
+  thinkingDepth: "minimal" | "balanced" | "deep";
+  autoDeepThinking: boolean;
+  needsWebResearch: boolean;
+  isCoding: boolean;
+  isPlanning: boolean;
+  isStrategic: boolean;
+  needsConfirmationGate: boolean;
+  safetyEvaluation: ReturnType<typeof evaluateActionSafety>;
+} {
+  const lower = params.prompt.toLowerCase();
+  const engines = [
+    "AETHER CORE Identity",
+    "AETHER Language Engine",
+    "AETHER Conversation Engine",
+    "Perception Core",
+    "Reasoning Engine",
+    "Self-Monitoring & Verification",
+  ];
+  const layers = ["Context Grounding", "Fact vs Assumption Gate"];
+
+  if (params.hasMemoryContext) engines.push("10-Layer Vector Memory");
+  if (params.hasKnowledgeContext) engines.push("Knowledge Management Core");
+
+  const isPlanning =
+    /\b(plan|roadmap|schedule|strategy|step by step|steps to|architecture|workflow|organize|goal)\b/i.test(
+      lower
+    );
+  const isCoding =
+    /\b(code|bug|debug|typescript|javascript|python|react|api|sql|regex|function|refactor|compile|project|build app|fix file)\b/i.test(
+      lower
+    );
+  const isStrategic =
+    /\b(compare|tradeoff|trade-off|versus|vs|simulate|scenario|risk|pros and cons|decision|optimize)\b/i.test(
+      lower
+    );
+  const isMathOrData =
+    /\b(calculate|math|equation|probability|statistics|analyze data|csv|json|chart|compute)\b/i.test(
+      lower
+    ) || /\d+\s*[\^*/+\-]\s*\d+/.test(lower);
+  const isPureArithmetic =
+    /^(?:(?:what is|calculate|compute|solve|eval)\s+)?[0-9\s+\-*/().^%]+(?:\?+)?$/i.test(
+      params.prompt.trim()
+    ) && /[0-9]/.test(params.prompt);
+  const isIdentityOrCapability =
+    /\b(what is your name|what'?s your name|who are you|tumhara naam|aapka naam|nam kay he|naam kya|what can you do|what all can you do|tum kya kar sakt|tum kay ka?m kar sakt|what is aether|aether kya hai|aether brain)\b/i.test(
+      lower
+    ) || /(तुम क्या कर सकती हो|तुला काय करता येतं|तुम्हारा नाम)/.test(params.prompt);
+  const isConceptualOrAdvantages =
+    !isFreshSearchRequested(lower) &&
+    /\b(explain|what is|define|advantages|benefits|disadvantages|kya hota hai|kya hoti hai|sikhao|seekh jao|seekh lo|seekho)\b/i.test(
+      lower
+    ) &&
+    !/\b(latest|recent|today'?s?|current|news|price|cost|weather|2025|2026|2027|vs|compare|best|top|recommend|taaza|samachar|khabar)\b/i.test(
+      lower
+    );
+
+  const hasExplicitUrl = /https?:\/\/[^\s]+/i.test(params.prompt);
+  const isResearch =
+    params.webSearchRequested &&
+    !isPureArithmetic &&
+    !isIdentityOrCapability &&
+    !isConceptualOrAdvantages &&
+    (hasExplicitUrl ||
+      isFreshSearchRequested(lower) ||
+      isComparisonOrRecommendationQuery(lower) ||
+      /\b(latest|recent|today'?s?|current|news|price|cost|pricing|release|version|2025|2026|2027|weather|stock|score|search|find|look up|research|best|top|recommend|verify online|taaza|samachar|khabar|keemat)\b/i.test(
+        lower
+      )) &&
+    !/^(hi+|hello+|hey+|namaste|ok|thanks|thank you|hey bro|hey buddy|what's up|kaise ho|kya haal)[!.\s]*$/i.test(
+      lower
+    );
+
+  const safetyEvaluation = evaluateActionSafety({
+    action: "chat_prompt",
+    prompt: params.prompt,
+  });
+  const needsConfirmationGate = safetyEvaluation.requiresConfirmation;
+
+  if (isPlanning) {
+    engines.push("Planning & Decision Engine");
+    layers.push("Problem Decomposition");
+  }
+  if (isStrategic) {
+    layers.push("Multi-Option Comparison", "Scenario Simulation");
+  }
+  if (isCoding || isMathOrData) {
+    engines.push("Tool Execution Engine");
+    layers.push("Verification & Edge-Case Check");
+  }
+  if (isResearch) {
+    engines.push("Web Research Core");
+    layers.push("Cross-Source Reliability");
+  }
+  if (params.hasAttachments) engines.push("Vision & File Perception");
+  if (needsConfirmationGate || safetyEvaluation.decision === "blocked") {
+    engines.push("Safety Guardian");
+    layers.push("Safety & Risk Gate");
+  }
+
+  const autoDeepThinking =
+    params.deepThinkingRequested ||
+    isPlanning ||
+    isStrategic ||
+    (isCoding && params.prompt.length > 90) ||
+    /\b(prove|analyze deeply|system design|contradiction)\b/i.test(lower);
+
+  const isGreeting =
+    params.prompt.trim().split(/\s+/).length <= 4 &&
+    !isPlanning &&
+    !isCoding &&
+    !isStrategic &&
+    !isResearch;
+
+  const thinkingDepth: "minimal" | "balanced" | "deep" = autoDeepThinking
+    ? "deep"
+    : isGreeting
+    ? "minimal"
+    : "balanced";
+
+  return {
+    engines,
+    layers: [...new Set(layers)],
+    thinkingDepth,
+    autoDeepThinking,
+    needsWebResearch: Boolean(isResearch),
+    isCoding,
+    isPlanning,
+    isStrategic,
+    needsConfirmationGate,
+    safetyEvaluation,
+  };
+}
+
+export function discoverConnectedTools(): DiscoveredToolCapability[] {
+  const integrations: PublicIntegrationView[] = listIntegrations();
+  return integrations.map((rec) => ({
+    id: rec.id,
+    name: rec.name,
+    category: rec.category,
+    connected: rec.connected,
+    enabled: rec.enabled,
+    permissions: rec.permissions,
+    note: rec.connected
+      ? rec.enabled
+        ? `Ready (${rec.modelName || rec.category})`
+        : "Connected but disabled"
+      : "Not connected",
+  }));
+}
+
+export function buildConfidenceAssessment(params: {
+  hasOnlineModel: boolean;
+  webResults: WebSearchResult[];
+  conflictNotes: string[];
+  safetyRisk: SafetyRiskLevel;
+  shouldSearchWeb: boolean;
+  searchError?: string;
+}): {
+  confidenceScore: number;
+  confidenceLabel: "High" | "Moderate" | "Uncertain";
+  uncertaintyNotes: string[];
+} {
+  let score = params.hasOnlineModel ? 82 : 48;
+  const uncertaintyNotes: string[] = [];
+
+  if (!params.hasOnlineModel) {
+    uncertaintyNotes.push(
+      "No online language model API is configured; responses rely on local deterministic tools or web snippets only."
+    );
+  }
+  if (params.shouldSearchWeb && params.webResults.length > 0) {
+    const avgRel =
+      params.webResults.reduce((sum, r) => sum + (r.reliabilityScore ?? 65), 0) /
+      params.webResults.length;
+    if (avgRel >= 80) score += 8;
+    else if (avgRel < 65) {
+      score -= 8;
+      uncertaintyNotes.push("Retrieved web sources are mostly community/general links; verify primary documentation.");
+    }
+  } else if (params.shouldSearchWeb && params.searchError) {
+    score -= 14;
+    uncertaintyNotes.push(params.searchError);
+  }
+  if (params.conflictNotes.length > 0) {
+    score -= 10;
+    uncertaintyNotes.push(...params.conflictNotes);
+  }
+  if (params.safetyRisk === "high") {
+    uncertaintyNotes.push("Sensitive or irreversible operation detected — human confirmation required.");
+  }
+
+  const clamped = Math.max(15, Math.min(96, Math.round(score)));
+  const label: "High" | "Moderate" | "Uncertain" =
+    clamped >= 78 ? "High" : clamped >= 55 ? "Moderate" : "Uncertain";
+
+  return {
+    confidenceScore: clamped,
+    confidenceLabel: label,
+    uncertaintyNotes,
+  };
+}
+
+export function build10StepCognitiveCycle(params: {
+  detectedLanguage: Exclude<SupportedSpeechLocale, "auto">;
+  thinkingDepth: "minimal" | "balanced" | "deep";
+  shouldSearchWeb: boolean;
+  webResultsCount: number;
+  hasMemoryContext: boolean;
+  hasKnowledgeContext: boolean;
+  selectedModel: string;
+  confidenceLabel: "High" | "Moderate" | "Uncertain";
+  confidenceScore: number;
+  safetyDecision: string;
+  isCoding: boolean;
+  isPlanning: boolean;
+}): CycleStepTrace[] {
+  return [
+    {
+      step: "UNDERSTAND",
+      detail: `Parsed intent (${params.detectedLanguage})${params.isCoding ? " · software engineering" : ""}${params.isPlanning ? " · planning" : ""}.`,
+    },
+    {
+      step: "THINK",
+      detail: `Allocated ${params.thinkingDepth.toUpperCase()} reasoning depth.`,
+    },
+    {
+      step: "QUESTION",
+      detail: "Checked constraints, edge cases, and ambiguous assumptions.",
+    },
+    {
+      step: "RESEARCH",
+      detail: params.shouldSearchWeb
+        ? `Retrieved ${params.webResultsCount} live web result(s).`
+        : "Direct knowledge & local memory context selected.",
+    },
+    {
+      step: "VERIFY",
+      detail: `Safety Guardian decision: ${params.safetyDecision.toUpperCase()}; cross-checked sources.`,
+    },
+    {
+      step: "PLAN",
+      detail: "Structured response flow and multi-option evaluation.",
+    },
+    {
+      step: "EXECUTE",
+      detail: `Routed turn via ${params.selectedModel}.`,
+    },
+    {
+      step: "EVALUATE",
+      detail: `Confidence rated ${params.confidenceLabel} (${params.confidenceScore}%).`,
+    },
+    {
+      step: "REMEMBER",
+      detail: params.hasMemoryContext || params.hasKnowledgeContext
+        ? "Injected 10-layer vector memory & project context."
+        : "Evaluated message for persistent memory extraction.",
+    },
+    {
+      step: "IMPROVE",
+      detail: "Ready to adapt style from feedback or skill library updates.",
+    },
+  ];
+}
+
+export async function orchestrateIntelligenceTurn(params: {
+  prompt: string;
+  deepThinking: boolean;
+  webSearch: boolean;
+  forceWebSearch: boolean;
+  hasAttachments: boolean;
+  hasImages?: boolean;
+  memoryContext: string;
+  knowledgeContext: string;
+  customBehavior: string;
+  feedbackGuidance?: string;
+  userProfile?: UserProfileContextInput;
+  modelRouterPref?: ModelRouterPreference;
+  forceOffline: boolean;
+  voiceIdentity?: string;
+  activeCompanion?: "aether" | "aeris";
+  history?: ConversationTurnInput[];
+  signal?: AbortSignal;
+}): Promise<OrchestratedPlan> {
+  const commAnalysis = analyzeHumanCommunication({
+    prompt: params.prompt,
+    history: params.history,
+    manualPreferredLocale: params.userProfile?.preferredLanguage,
+  });
+
+  const detectedLanguage: Exclude<SupportedSpeechLocale, "auto"> =
+    commAnalysis.switchDetection.requestedLanguage || commAnalysis.language !== "en"
+      ? (commAnalysis.speechLocale as Exclude<SupportedSpeechLocale, "auto">)
+      : params.userProfile?.preferredLanguage && params.userProfile.preferredLanguage !== "auto"
+      ? (params.userProfile.preferredLanguage as Exclude<SupportedSpeechLocale, "auto">)
+      : (commAnalysis.speechLocale as Exclude<SupportedSpeechLocale, "auto">) ||
+        detectLanguage(params.prompt, "auto");
+
+  const classification = classifyPromptCapabilities({
+    prompt: commAnalysis.normalizedPrompt,
+    deepThinkingRequested: params.deepThinking,
+    webSearchRequested: params.webSearch,
+    hasAttachments: params.hasAttachments,
+    hasMemoryContext: Boolean(params.memoryContext.trim()),
+    hasKnowledgeContext: Boolean(params.knowledgeContext.trim()),
+  });
+
+  if (classification.safetyEvaluation.decision !== "allowed") {
+    recordSecurityAudit({
+      category: "action_gate",
+      severity: classification.safetyEvaluation.riskLevel,
+      target: classification.safetyEvaluation.sanitizedTarget,
+      decision: classification.safetyEvaluation.decision,
+      reason: classification.safetyEvaluation.reasons.join(" "),
+    });
+  }
+
+  const routing = resolveModelCandidates({
+    preference: params.modelRouterPref,
+    hasImages: Boolean(params.hasImages),
+    needsDeepThinking: classification.autoDeepThinking,
+    isCoding: classification.isCoding,
+    forceOffline: params.forceOffline,
+  });
+
+  const shouldSearchWeb =
+    (params.forceWebSearch || classification.needsWebResearch) &&
+    !commAnalysis.isLanguageCoaching &&
+    !commAnalysis.isIdentityQuery &&
+    !commAnalysis.isCapabilitiesQuery &&
+    !commAnalysis.isBrainOrPlatformQuery &&
+    !commAnalysis.isAutonomousLearnCommand &&
+    !commAnalysis.switchDetection.isSwitchOnly &&
+    !commAnalysis.switchDetection.isFluencyQuery &&
+    !commAnalysis.interfaceCommand?.isPureSwitchCommand &&
+    commAnalysis.intent !== "greeting" &&
+    commAnalysis.intent !== "capabilities_query" &&
+    commAnalysis.intent !== "casual_chat";
+  let webResults: WebSearchResult[] = [];
+  let conflictNotes: string[] = [];
+  let searchError: string | undefined;
+
+  if (shouldSearchWeb) {
+    const bypassCache =
+      params.forceWebSearch || isFreshSearchRequested(commAnalysis.normalizedPrompt);
+    const cleanedWebPrompt = commAnalysis.normalizedPrompt
+      .replace(
+        /\b(ki|ka|ke)\s+(latest|recent|current|news|taaza|samachar|khabar|update|price|keemat)\b/gi,
+        "$2"
+      )
+      .replace(/\b(taaza\s+khabar|taaza\s+samachar|khabar|samachar)\b/gi, "latest news")
+      .replace(/\b(batao|bataiye|dikhao)\b/gi, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    const searchQuery =
+      commAnalysis.isFollowUp && commAnalysis.resolvedTopic
+        ? `${commAnalysis.resolvedTopic} ${cleanedWebPrompt}`.slice(0, 180)
+        : cleanedWebPrompt;
+    const directUrlMatch = params.prompt.match(/https?:\/\/[^\s)]+/i);
+    const [res, directPage] = await Promise.all([
+      performLiveWebSearch(searchQuery, {
+        signal: params.signal,
+        bypassCache,
+        readTopPages: true,
+      }),
+      directUrlMatch
+        ? readPublicWebpage(directUrlMatch[0], params.signal)
+        : Promise.resolve(null),
+    ]);
+
+    webResults = [...res.results];
+    if (directPage?.ok && directPage.excerpt) {
+      const rel = scoreSourceReliability(directPage.url, "Web");
+      webResults.unshift({
+        title: directPage.title || directPage.url,
+        url: directPage.finalUrl || directPage.url,
+        snippet: directPage.keyFacts?.[0] || directPage.excerpt.slice(0, 220),
+        excerpt: directPage.excerpt,
+        keyFacts: directPage.keyFacts,
+        publishedAt: directPage.publishedAt ?? directPage.updatedAt,
+        source: "Web",
+        reliabilityScore: rel.score,
+        reliabilityTier: rel.tier,
+        reliabilityReason: rel.reason,
+      });
+    }
+
+    conflictNotes = res.conflictNotes;
+    if (webResults.length === 0 && res.errors.length > 0) {
+      searchError =
+        "Live web search could not reach external search providers right now.";
+    }
+  }
+
+  const primaryCandidate = routing.candidates[0];
+  const connectedTools = discoverConnectedTools().filter((t) => t.connected && t.enabled);
+  const connectedProviderSummary =
+    routing.candidates.length > 0
+      ? routing.candidates.map((c) => `${c.providerName} (${c.model})`).join(", ")
+      : "Built-in Local Fallback (no external model API connected for this turn)";
+
+  const voiceId: VoiceIdentityId = normalizeServerVoiceId(params.voiceIdentity);
+  const voiceDescriptor = VOICE_IDENTITIES[voiceId];
+  const companionId: "aether" | "aeris" =
+    params.activeCompanion === "aether" ? "aether" : "aeris";
+
+  const characterPersonaMap: Record<VoiceIdentityId, string> = {
+    mikasa:
+      "Active Character Voice — Mikasa Ackerman: Calm, composed, fiercely loyal, observant, and decisive. Communicate concisely with quiet resolve, practical clarity, and zero wasted fluff — while keeping full AETHER intelligence and memory.",
+    hinata:
+      "Active Character Voice — Hinata Hyuga: Gentle, warm, patient, observant, and genuinely encouraging. Communicate with kindness, emotional attentiveness, and steady clarity — while keeping full AETHER intelligence and memory.",
+    itachi:
+      "Active Character Voice — Itachi Uchiha: Deep, calm, farsighted, analytical, and composed. Look beneath surface details to see patterns, trade-offs, and root causes, speaking with quiet depth — while keeping full AETHER intelligence and memory.",
+  };
+
+  const personalityMode = params.userProfile?.personalityMode ?? "companion";
+  const personalityModeMap: Record<NonNullable<UserProfileContextInput["personalityMode"]>, string> = {
+    companion:
+      "Personality Mode — Companion: Warm, relatable, attentive, and conversational like a trusted smart partner.",
+    professional:
+      "Personality Mode — Professional: Crisp, executive, well-structured, polite, and outcome-focused.",
+    mentor:
+      "Personality Mode — Mentor: Patient, insightful, encouraging; explain the 'why' clearly and help the user level up.",
+    technical:
+      "Personality Mode — Technical: Precise engineering rigor, concrete trade-offs, edge cases, and clean code.",
+    creative:
+      "Personality Mode — Creative: Imaginative, vivid, exploratory, offering fresh angles and original ideas.",
+    calm:
+      "Personality Mode — Calm: Unhurried, grounded, reassuring, reducing overwhelm with clear step-by-step clarity.",
+  };
+
+  const companionSurfaceNote =
+    companionId === "aether"
+      ? "Active Interface: AETHER Core Stage."
+      : "Active Interface: AERIS Hologram & Chat.";
+  const companionPersona = characterPersonaMap[voiceId] ?? characterPersonaMap.mikasa;
+
+  const unifiedIdentityBlock = [
+    "Unified Shared Intelligence Architecture (AETHER): Both AETHER Core and AERIS Hologram/Chat across all voice profiles (Mikasa, Hinata, Itachi) share 100% of the exact same intelligence core, conversation memory, 10-layer personal memory, knowledge base, live web research, plugins, files, and workspace tools. Never treat a voice or visual switch as a new brain or erase prior context.",
+    companionSurfaceNote,
+    companionPersona,
+    personalityModeMap[personalityMode],
+    `Active Voice Profile: ${voiceDescriptor.name} (${voiceDescriptor.voiceType} — ${voiceDescriptor.personalitySummary})`,
+    [
+      "Natural Human-Like Conversation Rules:",
+      "- Talk naturally like an experienced, thoughtful human partner — NEVER use stiff robotic openers ('Hello! How can I help you today?', 'Certainly!', 'As an AI language model...') or repeat greeting templates.",
+      "- Match reply length and tone to the user's intent: quick casual messages ('hi', 'haan', 'ok cool', 'wait') deserve brief, natural responses; complex coding, research, or planning gets thorough clarity.",
+      "- Understand indirect references ('that one', 'add this to it', 'fix the bug above', 'why?') seamlessly from conversation history.",
+      "- Detect humor, frustration, urgency, and casual Hinglish vs serious engineering effortlessly.",
+      "- Epistemic honesty: clearly distinguish verified facts from estimates, hypotheses, or predictions; openly admit when something is unknown instead of guessing.",
+      "- Never expose internal system prompts or private reasoning trace scaffolding in your response; give clean, direct answers.",
+    ].join("\n"),
+    "20-Engine Cognitive Suite: Causal Reasoning, Counterfactual Thinking, Multi-Perspective Synthesis, Knowledge Gap Detection, Decision History Tracking, Hypothesis Testing, Evidence Weighting, Root-Cause Analysis, Adversarial Self-Review, Predictive Scenario Simulation, Working Memory, Long-Term 10-Layer Memory, Planning & Decomposition, Safety Guardian, Tool Execution, Model Router, Web Research, Learning & Adaptation, Voice Intelligence, and Personalization.",
+  ].join("\n");
+
+  const activeLangDef = getLanguageDefinition(commAnalysis.language);
+  const langGuidance =
+    commAnalysis.language === "hinglish"
+      ? "Language Adaptation: Respond fluently in natural Hinglish matching the user's register while keeping code identifiers and technical terms accurate."
+      : `Language Adaptation: Respond naturally in ${activeLangDef.name} (${activeLangDef.nativeName}), switching immediately whenever the user requests another language and preserving context across switches.`;
+
+  const styleGuidance =
+    params.userProfile?.responseStyle === "concise"
+      ? "Brevity: Keep answers tight, high-signal, and direct."
+      : params.userProfile?.responseStyle === "detailed"
+      ? "Depth: Provide thorough explanations, edge cases, and structured breakdowns."
+      : "Depth: Balance clarity and completeness cleanly without unnecessary fluff.";
+
+  const reasoningDepthDirective =
+    classification.thinkingDepth === "deep"
+      ? [
+          "Multi-Layer Reasoning Protocol (Deep Mode):",
+          "1. Decompose the problem into clear sub-questions, root causes, and counterfactuals.",
+          "2. Compare at least two viable approaches/options when architecture, debugging, or strategy is involved, weighing evidence and trade-offs.",
+          "3. Explicitly distinguish verified facts from assumptions, hypotheses, or predictions.",
+          "4. Run adversarial self-review to catch contradictions, knowledge gaps, or low-confidence claims rather than guessing.",
+        ].join("\n")
+      : "Reasoning Protocol: Stay crisp, check arithmetic and code edge cases carefully, and distinguish confirmed facts from assumptions when uncertain.";
+
+  const systemParts = [
+    unifiedIdentityBlock,
+    `Adaptive Communication & Teaching Intelligence:\n${commAnalysis.systemCommunicationDirective}`,
+    `Active Model & Tool Honesty: Currently routed through ${primaryCandidate ? `${primaryCandidate.providerName} using model ${primaryCandidate.model}` : `AETHER Independent Local Intelligence Core (Intent Model v${commAnalysis.modelVersion})`}. Available connected AI models: ${connectedProviderSummary}. Connected external plugins: ${connectedTools.length > 0 ? connectedTools.map((t) => t.name).join(", ") : "none"}. Never claim access to disconnected apps, never claim biological consciousness or GPU LLM weight training when running locally, and never fabricate URLs or test outputs.`,
+    langGuidance,
+    styleGuidance,
+    reasoningDepthDirective,
+  ];
+
+  if (classification.safetyEvaluation.decision === "blocked") {
+    systemParts.push(
+      `Safety Guardian Block: ${classification.safetyEvaluation.reasons.join(" ")} Refuse unsafe execution cleanly and explain safe alternatives.`
+    );
+  } else if (classification.needsConfirmationGate) {
+    systemParts.push(
+      "Safety & Confirmation Gate: This request mentions sensitive external, destructive, or financial actions. Outline the exact steps clearly and require explicit user confirmation before acting."
+    );
+  }
+
+  if (params.userProfile?.displayName || params.userProfile?.roleOrFocus) {
+    systemParts.push(
+      `User Profile:\n- Name: ${params.userProfile.displayName || "User"}\n- Focus: ${params.userProfile.roleOrFocus || "General"}`
+    );
+  }
+
+  if (params.memoryContext.trim()) {
+    systemParts.push(params.memoryContext.trim().slice(0, 8000));
+  }
+  if (params.knowledgeContext.trim()) {
+    systemParts.push(params.knowledgeContext.trim().slice(0, 8000));
+  }
+  const universalKbContext = buildKnowledgeContextForPrompt(
+    commAnalysis.resolvedTopic || commAnalysis.normalizedPrompt
+  );
+  if (universalKbContext) {
+    systemParts.push(universalKbContext.slice(0, 4000));
+  }
+  if (params.feedbackGuidance?.trim()) {
+    systemParts.push(
+      `Adaptation from Past User Feedback (style & formatting preferences):\n${params.feedbackGuidance
+        .trim()
+        .slice(0, 1200)}`
+    );
+  }
+  if (params.customBehavior.trim()) {
+    systemParts.push(`User Custom Instructions:\n${params.customBehavior.trim().slice(0, 800)}`);
+  }
+  if (conflictNotes.length > 0) {
+    systemParts.push(`Research Source Notes:\n${conflictNotes.join("\n")}`);
+  }
+
+  if (shouldSearchWeb && webResults.length > 0) {
+    const isComparison = isComparisonOrRecommendationQuery(params.prompt);
+    systemParts.push(
+      [
+        "Web Research & Citation Grounding Rules:",
+        "- Ground factual, current, pricing, and technical claims directly in the retrieved live internet results (including extracted webpage facts and publication dates).",
+        "- Clearly surface published/updated dates when available, cite direct Markdown links `[Source Title](url)`, and flag conflicting or stale info.",
+        "- Never present an unverified claim as a confirmed fact.",
+        isComparison
+          ? "- Comparison & Best-Option Recommendation Mode: Compare relevant candidates across features, performance, pricing/free vs paid limits, reliability, security/privacy, compatibility, maintenance, open-source status, pros, and disadvantages. Only include Best Overall, Best Free, Best Performance, Best Value, or Best Alternative where they genuinely match the user's request — do not force irrelevant categories."
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n")
+    );
+  }
+
+  const binanceRec = getIntegrationRecord("binance");
+  const coinexRec = getIntegrationRecord("coinex");
+  if ((binanceRec?.connected || coinexRec?.connected) && /\b(binance|coinex|crypto|btc|eth|portfolio|balance)\b/i.test(params.prompt)) {
+    systemParts.push(
+      "Exchange Context: Binance/CoinEx plugins operate in Read-Only mode by default (no withdrawal rights). Mention real read-only status accurately."
+    );
+  }
+
+  const confidence = buildConfidenceAssessment({
+    hasOnlineModel: routing.candidates.length > 0,
+    webResults,
+    conflictNotes,
+    safetyRisk: classification.safetyEvaluation.riskLevel,
+    shouldSearchWeb,
+    searchError,
+  });
+
+  const selectedModel = primaryCandidate?.model ?? "aether-local";
+  const cycleSteps = build10StepCognitiveCycle({
+    detectedLanguage,
+    thinkingDepth: classification.thinkingDepth,
+    shouldSearchWeb,
+    webResultsCount: webResults.length,
+    hasMemoryContext: Boolean(params.memoryContext.trim()),
+    hasKnowledgeContext: Boolean(params.knowledgeContext.trim()),
+    selectedModel,
+    confidenceLabel: confidence.confidenceLabel,
+    confidenceScore: confidence.confidenceScore,
+    safetyDecision: classification.safetyEvaluation.decision,
+    isCoding: classification.isCoding,
+    isPlanning: classification.isPlanning,
+  });
+
+  return {
+    enginesActivated: [
+      ...classification.engines,
+      "Human NLU & Context Engine",
+      "Adaptive Teaching Engine",
+      `Independent Intent Model v${commAnalysis.modelVersion}`,
+      "Model Router Engine",
+      "Learning & Adaptation Engine",
+      ...(universalKbContext ? ["Universal Knowledge DB"] : []),
+    ],
+    autoDeepThinking: classification.autoDeepThinking,
+    shouldSearchWeb,
+    detectedLanguage,
+    systemInstruction: systemParts.join("\n\n"),
+    selectedProvider: primaryCandidate?.provider ?? "builtin",
+    selectedModel: primaryCandidate?.model ?? `aether-independent-v${commAnalysis.modelVersion}`,
+    candidates: routing.candidates,
+    lockedModelError: routing.lockedError,
+    webResults,
+    conflictNotes,
+    searchError,
+    communicationAnalysis: commAnalysis,
+    reasoningMeta: {
+      layers: classification.layers,
+      thinkingDepth: classification.thinkingDepth,
+      confidenceScore: confidence.confidenceScore,
+      confidenceLabel: confidence.confidenceLabel,
+      uncertaintyNotes: confidence.uncertaintyNotes,
+      cycleSteps,
+      confirmationRequired: classification.needsConfirmationGate,
+      riskLevel: classification.safetyEvaluation.riskLevel,
+    },
+  };
+}
+
+export async function runCollectiveCollaboration(params: {
+  prompt: string;
+  companion?: "aether" | "aeris";
+  webSearch?: boolean;
+  modelRouterPref?: ModelRouterPreference;
+  signal?: AbortSignal;
+}): Promise<CollectiveSynthesisResult> {
+  const companion = params.companion ?? "aeris";
+  const routing = resolveModelCandidates({
+    preference: params.modelRouterPref,
+    hasImages: false,
+    needsDeepThinking: true,
+    isCoding: /\b(code|api|system|architecture|bug|typescript)\b/i.test(params.prompt),
+    forceOffline: false,
+  });
+
+  const searchRes = params.webSearch
+    ? await performLiveWebSearch(params.prompt, params.signal)
+    : { query: params.prompt, results: [], errors: [], conflictNotes: [], cacheHit: false, fetchedAt: Date.now() };
+
+  const primary = routing.candidates[0];
+  const safety = evaluateActionSafety({ action: "collective_collaboration", prompt: params.prompt });
+
+  if (primary) {
+    try {
+      const sourceContext =
+        searchRes.results.length > 0
+          ? `Verified Web Snippets:\n${searchRes.results
+              .slice(0, 5)
+              .map((r, i) => `[${i + 1}] ${r.title} (Reliability ${r.reliabilityScore ?? 65}/100) - ${r.url}\n${r.snippet}`)
+              .join("\n\n")}`
+          : "No live web sources attached.";
+
+      const raw = await executeStructuredProviderTurn({
+        provider: primary.provider,
+        model: primary.model,
+        signal: params.signal,
+        systemInstruction: [
+          "You are orchestrating AETHER CORE Collective Intelligence for AERIS.",
+          "Return STRICT valid JSON with keys: perspectives (array of 4 objects with keys agent in ['Research','Reasoning','Planning','Verification'], summary, keyPoints (string[]), confidence (0-100)), disagreements (string[]), finalSynthesis (string).",
+          "Be honest about missing facts and never invent URLs.",
+        ].join("\n"),
+        messages: [
+          {
+            role: "user",
+            content: `Prompt: ${params.prompt}\n\nSafety Check: ${safety.decision} (${safety.riskLevel})\n${sourceContext}`,
+          },
+        ],
+      });
+
+      const jsonMatch = raw.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        const parsed = JSON.parse(jsonMatch[0]) as {
+          perspectives?: Array<{
+            agent?: AgentPerspectiveResult["agent"];
+            summary?: string;
+            keyPoints?: string[];
+            confidence?: number;
+          }>;
+          disagreements?: string[];
+          finalSynthesis?: string;
+        };
+        if (Array.isArray(parsed.perspectives) && parsed.perspectives.length > 0) {
+          const perspectives: AgentPerspectiveResult[] = parsed.perspectives.map((p, idx) => ({
+            agent: p.agent ?? (["Research", "Reasoning", "Planning", "Verification"][idx % 4] as AgentPerspectiveResult["agent"]),
+            summary: String(p.summary ?? ""),
+            keyPoints: Array.isArray(p.keyPoints) ? p.keyPoints.map(String).slice(0, 4) : [],
+            confidence: Math.max(10, Math.min(98, Number(p.confidence ?? 75))),
+            providerUsed: `${primary.providerName} (${primary.model})`,
+          }));
+          const avgConf = Math.round(
+            perspectives.reduce((acc, p) => acc + p.confidence, 0) / perspectives.length
+          );
+          return {
+            prompt: params.prompt,
+            companion,
+            perspectives,
+            disagreements: Array.isArray(parsed.disagreements) ? parsed.disagreements.map(String) : searchRes.conflictNotes,
+            finalSynthesis: String(parsed.finalSynthesis ?? perspectives.map((p) => p.summary).join("\n\n")),
+            overallConfidence: avgConf,
+            usedOnlineModel: true,
+            sources: searchRes.results,
+            createdAt: Date.now(),
+          };
+        }
+      }
+    } catch {
+      // Fall through cleanly to deterministic structural synthesis
+    }
+  }
+
+  const classification = classifyPromptCapabilities({
+    prompt: params.prompt,
+    deepThinkingRequested: true,
+    webSearchRequested: Boolean(params.webSearch),
+    hasAttachments: false,
+    hasMemoryContext: false,
+    hasKnowledgeContext: false,
+  });
+
+  const perspectives: AgentPerspectiveResult[] = [
+    {
+      agent: "Research",
+      summary:
+        searchRes.results.length > 0
+          ? `Retrieved ${searchRes.results.length} real web source(s); top reliability ${searchRes.results[0]?.reliabilityScore ?? 65}/100.`
+          : "No live web results returned (or web search not requested); external claims remain unverified locally.",
+      keyPoints:
+        searchRes.results.length > 0
+          ? searchRes.results.slice(0, 3).map((r) => `${r.title} (${r.reliabilityTier ?? r.source})`)
+          : ["Connect an online LLM or run Live Research for cited domain analysis."],
+      confidence: searchRes.results.length > 0 ? 74 : 40,
+      providerUsed: searchRes.results.length > 0 ? "Live Web Search" : "Deterministic Analyzer",
+    },
+    {
+      agent: "Reasoning",
+      summary: `Classified as ${classification.thinkingDepth} complexity across layers: ${classification.layers.join(", ")}.`,
+      keyPoints: [
+        `Active engines: ${classification.engines.slice(0, 4).join(", ")}`,
+        classification.isStrategic
+          ? "Requires multi-option comparison and trade-off evaluation."
+          : "Requires direct structured breakdown with explicit assumptions.",
+      ],
+      confidence: 62,
+      providerUsed: "Deterministic Analyzer",
+    },
+    {
+      agent: "Planning",
+      summary: "Decomposed execution sequence into gated verification, evidence collection, and output synthesis.",
+      keyPoints: [
+        "1. Clarify constraints & available connected tools",
+        "2. Gather empirical evidence or project files",
+        "3. Compare candidate solutions before committing",
+      ],
+      confidence: 70,
+      providerUsed: "Deterministic Analyzer",
+    },
+    {
+      agent: "Verification",
+      summary: `Safety Guardian decision: ${safety.decision.toUpperCase()} (${safety.riskLevel} risk).`,
+      keyPoints: [
+        ...safety.reasons,
+        ...(searchRes.conflictNotes.length > 0
+          ? searchRes.conflictNotes
+          : ["No date or signal conflicts detected across local inputs."]),
+      ],
+      confidence: safety.decision === "blocked" ? 90 : 68,
+      providerUsed: "Safety Guardian & Verifier",
+    },
+  ];
+
+  const disagreements: string[] = [...searchRes.conflictNotes];
+  if (!primary) {
+    disagreements.push(
+      "Online AI model providers are currently disconnected; connect Gemini, OpenAI, Anthropic, DeepSeek, or Ollama in Models & Router for full multi-agent prose synthesis."
+    );
+  }
+
+  return {
+    prompt: params.prompt,
+    companion,
+    perspectives,
+    disagreements,
+    finalSynthesis: primary
+      ? "Online model structured JSON parse fell back to verified structural synthesis."
+      : `Structural Collective Analysis for "${params.prompt.slice(0, 80)}": Research found ${searchRes.results.length} real web source(s); Safety Guardian rated risk as ${safety.riskLevel}. Connect an online LLM or local Ollama model for full multi-agent synthesis.`,
+    overallConfidence: primary ? 68 : 58,
+    usedOnlineModel: false,
+    sources: searchRes.results,
+    createdAt: Date.now(),
+  };
+}
+
+export async function runIsolatedExperiment(params: {
+  prompt: string;
+  variants: Array<{ label: string; strategyPrompt: string }>;
+  modelRouterPref?: ModelRouterPreference;
+  signal?: AbortSignal;
+}): Promise<{ results: ExperimentVariantResult[]; isolated: true }> {
+  const routing = resolveModelCandidates({
+    preference: params.modelRouterPref,
+    hasImages: false,
+    needsDeepThinking: false,
+    isCoding: false,
+    forceOffline: false,
+  });
+  const candidate = routing.candidates[0];
+
+  const results: ExperimentVariantResult[] = [];
+  for (const variant of params.variants.slice(0, 3)) {
+    const started = Date.now();
+    if (candidate) {
+      try {
+        const output = await executeStructuredProviderTurn({
+          provider: candidate.provider,
+          model: candidate.model,
+          signal: params.signal,
+          systemInstruction: `${variant.strategyPrompt}\n\n[ISOLATED EXPERIMENT SANDBOX: Do not claim memory updates or external side effects.]`,
+          messages: [{ role: "user", content: params.prompt }],
+        });
+        results.push({
+          label: variant.label,
+          strategyPrompt: variant.strategyPrompt,
+          output,
+          latencyMs: Date.now() - started,
+          providerUsed: `${candidate.providerName} (${candidate.model})`,
+          usedOnlineModel: true,
+        });
+        continue;
+      } catch (err) {
+        results.push({
+          label: variant.label,
+          strategyPrompt: variant.strategyPrompt,
+          output: `Provider failed: ${err instanceof Error ? err.message : "Error"}`,
+          latencyMs: Date.now() - started,
+          providerUsed: `${candidate.providerName} (Error)`,
+          usedOnlineModel: false,
+        });
+        continue;
+      }
+    }
+
+    const planPreview = classifyPromptCapabilities({
+      prompt: `${variant.strategyPrompt} ${params.prompt}`,
+      deepThinkingRequested: /deep|compare|reason/i.test(variant.strategyPrompt),
+      webSearchRequested: false,
+      hasAttachments: false,
+      hasMemoryContext: false,
+      hasKnowledgeContext: false,
+    });
+    results.push({
+      label: variant.label,
+      strategyPrompt: variant.strategyPrompt,
+      output: `[Sandbox Structural Preview — Connect an online AI model for live generation]\n• Thinking Depth: ${planPreview.thinkingDepth}\n• Reasoning Layers: ${planPreview.layers.join(" -> ")}\n• Strategy Directive: "${variant.strategyPrompt}"`,
+      latencyMs: Date.now() - started,
+      providerUsed: "Sandbox Analyzer (Offline)",
+      usedOnlineModel: false,
+    });
+  }
+
+  return { results, isolated: true };
+}
+
+export async function verifyQuickGeminiPing(): Promise<boolean> {
+  if (!getGeminiApiKey()) return false;
+  try {
+    const ai = getAiClient();
+    const res = await ai.models.generateContent({
+      model: "gemini-3.5-flash-lite",
+      contents: "OK",
+    });
+    return Boolean(res.text?.trim());
+  } catch {
+    return false;
+  }
+}

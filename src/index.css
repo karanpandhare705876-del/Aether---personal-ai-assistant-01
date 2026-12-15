@@ -1,0 +1,254 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Outfit', system-ui, -apple-system, sans-serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    color-scheme: dark;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+
+  code, pre, .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Custom sleek scrollbars for dark workspace */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.38);
+}
+
+/* Markdown prose inside chat */
+.aether-prose {
+  font-size: 0.9375rem;
+  line-height: 1.65;
+  color: #e2e8f0;
+  word-break: break-word;
+}
+
+.aether-prose p {
+  margin-bottom: 0.65rem;
+}
+
+.aether-prose p:last-child {
+  margin-bottom: 0;
+}
+
+.aether-prose h1,
+.aether-prose h2,
+.aether-prose h3,
+.aether-prose h4 {
+  font-family: var(--font-display);
+  font-weight: 600;
+  color: #f8fafc;
+  margin-top: 1rem;
+  margin-bottom: 0.45rem;
+}
+
+.aether-prose ul,
+.aether-prose ol {
+  margin: 0.5rem 0 0.75rem 1.25rem;
+}
+
+.aether-prose ul {
+  list-style-type: disc;
+}
+
+.aether-prose ol {
+  list-style-type: decimal;
+}
+
+.aether-prose li {
+  margin-bottom: 0.25rem;
+}
+
+.aether-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(56, 189, 248, 0.18);
+  padding: 0.12rem 0.38rem;
+  border-radius: 4px;
+  color: #7dd3fc;
+}
+
+.aether-prose pre {
+  margin: 0.75rem 0;
+  padding: 0.85rem 1rem;
+  background: #04070f;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 8px;
+  overflow-x: auto;
+}
+
+.aether-prose pre code {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: #e2e8f0;
+  font-size: 0.82rem;
+  line-height: 1.55;
+}
+
+.aether-prose a {
+  color: #38bdf8;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.aether-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75rem 0;
+  font-size: 0.85rem;
+}
+
+.aether-prose th,
+.aether-prose td {
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  padding: 0.45rem 0.65rem;
+  text-align: left;
+}
+
+.aether-prose th {
+  background: rgba(15, 23, 42, 0.8);
+  font-weight: 600;
+}
+
+.aether-prose-mono {
+  color: #f4f4f5;
+}
+
+.aether-prose-mono code {
+  background: #18181b;
+  border-color: #27272a;
+  color: #f4f4f5;
+}
+
+.aether-prose-mono a {
+  color: #ffffff;
+}
+
+.aether-prose-mono th {
+  background: #141416;
+  border-color: #27272a;
+}
+
+.aether-prose-mono td {
+  border-color: #27272a;
+}
+
+@keyframes aetherFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.aether-fade-in {
+  animation: aetherFadeIn 160ms ease-out;
+}
+
+@keyframes aetherSearchSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.aether-search-enter {
+  animation: aetherSearchSlideUp 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Syntax highlighting colors for rehype-highlight inside chat markdown */
+.hljs {
+  color: #e2e8f0;
+  background: transparent;
+}
+.hljs-comment,
+.hljs-quote {
+  color: #64748b;
+  font-style: italic;
+}
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-subst {
+  color: #f472b6;
+}
+.hljs-string,
+.hljs-doctag,
+.hljs-regexp {
+  color: #86efac;
+}
+.hljs-number,
+.hljs-literal,
+.hljs-variable,
+.hljs-template-variable {
+  color: #fbbf24;
+}
+.hljs-title,
+.hljs-section,
+.hljs-selector-id {
+  color: #38bdf8;
+}
+.hljs-type,
+.hljs-class .hljs-title,
+.hljs-built_in {
+  color: #c084fc;
+}
+.hljs-attr,
+.hljs-attribute,
+.hljs-property {
+  color: #7dd3fc;
+}
+

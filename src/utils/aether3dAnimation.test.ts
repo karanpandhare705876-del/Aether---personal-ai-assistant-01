@@ -1,0 +1,105 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  DEFAULT_ANIMATION_SETTINGS,
+  getCoreOrbStateParams,
+  getHologramStateParams,
+  mapActivityAndTextToExpression,
+  resolveAnimationBudget,
+} from "./aether3dAnimation.ts";
+import { classifyVoiceCommand } from "./aerisVoiceCommands.ts";
+import type { AetherActivityState, HologramExpression } from "../types/aether.ts";
+
+const ALL_11_STATES: AetherActivityState[] = [
+  "idle",
+  "listening",
+  "thinking",
+  "speaking",
+  "searching",
+  "learning",
+  "working",
+  "success",
+  "error",
+  "sleeping",
+  "waking",
+];
+
+const ALL_8_EXPRESSIONS: HologramExpression[] = [
+  "normal",
+  "happy",
+  "thinking",
+  "curious",
+  "serious",
+  "confused",
+  "sad",
+  "excited",
+];
+
+test("AETHER Core Orb supports all 11 states with distinct responsive energy profiles", () => {
+  for (const state of ALL_11_STATES) {
+    const p = getCoreOrbStateParams(state, state === "speaking" ? 0.65 : 0);
+    assert.ok(p.primaryHex > 0);
+    assert.ok(p.pulseSpeed > 0);
+    assert.ok(p.ringSpeedMult > 0);
+  }
+  const sleep = getCoreOrbStateParams("sleeping", 0);
+  const speak = getCoreOrbStateParams("speaking", 0.8);
+  assert.ok(speak.ringSpeedMult > sleep.ringSpeedMult);
+  assert.ok(speak.arcEnergy > sleep.arcEnergy);
+});
+
+test("AERIS Hologram supports all 11 states & 8 expressions cleanly", () => {
+  for (const state of ALL_11_STATES) {
+    for (const expr of ALL_8_EXPRESSIONS) {
+      const p = getHologramStateParams(state, expr, 0.4);
+      assert.ok(Number.isFinite(p.hoverSpeed));
+      assert.ok(Number.isFinite(p.eyeScaleY) && p.eyeScaleY > 0.5);
+    }
+  }
+  assert.equal(mapActivityAndTextToExpression("thinking"), "thinking");
+  assert.equal(mapActivityAndTextToExpression("searching"), "curious");
+  assert.equal(mapActivityAndTextToExpression("success"), "excited");
+  assert.equal(mapActivityAndTextToExpression("error", "Sorry, I failed"), "sad");
+  assert.equal(mapActivityAndTextToExpression("idle", "Namaste! Happy to help."), "happy");
+});
+
+test("Animation budget adapts cleanly across Low / Medium / High & Software WebGL", () => {
+  const high = resolveAnimationBudget(DEFAULT_ANIMATION_SETTINGS, false, false);
+  assert.equal(high.tier, "high");
+  assert.equal(high.pixelRatioCap, 2);
+
+  const swGl = resolveAnimationBudget(DEFAULT_ANIMATION_SETTINGS, false, true);
+  assert.equal(swGl.tier, "medium");
+  assert.equal(swGl.pixelRatioCap, 1);
+
+  const low = resolveAnimationBudget(
+    { ...DEFAULT_ANIMATION_SETTINGS, quality: "low" },
+    false,
+    false
+  );
+  assert.equal(low.tier, "low");
+  assert.ok(low.orbitalParticleCount < high.orbitalParticleCount);
+});
+
+test("Unified Voice & Interface Switch commands classify accurately", () => {
+  assert.deepEqual(classifyVoiceCommand("AERIS, ab hologram se baat karo."), {
+    kind: "app",
+    command: "switch_hologram",
+  });
+  assert.deepEqual(classifyVoiceCommand("Ab Core se baat karte hain."), {
+    kind: "app",
+    command: "switch_core",
+  });
+  assert.deepEqual(classifyVoiceCommand("Search Bar par switch karo."), {
+    kind: "app",
+    command: "switch_search",
+  });
+  assert.deepEqual(classifyVoiceCommand("Ab text mein jawab do."), {
+    kind: "app",
+    command: "reply_text_only",
+  });
+  assert.deepEqual(classifyVoiceCommand("Voice conversation start karo."), {
+    kind: "app",
+    command: "start_voice_chat",
+  });
+});

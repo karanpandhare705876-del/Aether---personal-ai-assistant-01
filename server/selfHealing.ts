@@ -1,0 +1,502 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { getProviderHealth } from "./aiProviders.ts";
+import { listAutonomousJobs, retryAutonomousJob } from "./autonomousWorker.ts";
+import { analyzeIdeProjectDiagnostics, listIdeProjects, runIdeCommand } from "./ideWorkspace.ts";
+import { getSecurityAuditLogs, recordSecurityAudit } from "./safetyGuardian.ts";
+
+const execFileAsync = promisify(execFile);
+
+const DATA_DIR = path.resolve(process.cwd(), ".aether-data");
+const HEALING_FILE = path.join(DATA_DIR, "self-healing.json");
+const CHECKPOINT_DIR = path.join(DATA_DIR, "recovery-checkpoints");
+
+export type HealthSeverity = "healthy" | "degraded" | "critical";
+
+export interface ModuleHealthCheck {
+  module: string;
+  status: HealthSeverity;
+  detail: string;
+  latencyMs: number;
+  lastCheckedAt: number;
+}
+
+export interface RecordedSystemError {
+  id: string;
+  module: string;
+  severity: "low" | "medium" | "high";
+  message: string;
+  occurrences: number;
+  firstSeenAt: number;
+  lastSeenAt: number;
+  resolved: boolean;
+}
+
+export interface RepairActionRecord {
+  id: string;
+  targetModule: string;
+  issue: string;
+  plan: string;
+  risky: boolean;
+  approved: boolean;
+  status: "proposed" | "applied" | "rolled_back" | "failed";
+  checkpointPath?: string;
+  resultDetail: string;
+  createdAt: number;
+  appliedAt?: number;
+}
+
+export interface VerificationRunSummary {
+  ranAt: number;
+  command: string;
+  ok: boolean;
+  passedCount: number;
+  failedCount: number;
+  durationMs: number;
+  outputPreview: string;
+  knownLimitations: string[];
+}
+
+interface SelfHealingDiskState {
+  errors: RecordedSystemError[];
+  repairs: RepairActionRecord[];
+  lastVerification?: VerificationRunSummary;
+}
+
+let healingState: SelfHealingDiskState = (() => {
+  try {
+    if (fs.existsSync(HEALING_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(HEALING_FILE, "utf8")) as Partial<SelfHealingDiskState>;
+      return {
+        errors: Array.isArray(parsed.errors) ? parsed.errors.slice(0, 80) : [],
+        repairs: Array.isArray(parsed.repairs) ? parsed.repairs.slice(0, 80) : [],
+        lastVerification: parsed.lastVerification,
+      };
+    }
+  } catch {
+    // Start fresh
+  }
+  return { errors: [], repairs: [] };
+})();
+
+function saveHealingState(): void {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(HEALING_FILE, JSON.stringify(healingState, null, 2), {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+  } catch {
+    // Non-fatal
+  }
+}
+
+export function recordSystemError(params: {
+  module: string;
+  message: string;
+  severity?: "low" | "medium" | "high";
+}): RecordedSystemError {
+  const cleanMsg = String(params.message || "Unknown error").slice(0, 300);
+  const mod = String(params.module || "core").slice(0, 60);
+  const now = Date.now();
+  const existing = healingState.errors.find(
+    (e) => !e.resolved && e.module === mod && e.message === cleanMsg
+  );
+  if (existing) {
+    existing.occurrences += 1;
+    existing.lastSeenAt = now;
+    if (params.severity === "high") existing.severity = "high";
+    saveHealingState();
+    return existing;
+  }
+
+  const entry: RecordedSystemError = {
+    id: `err-${now}-${Math.random().toString(36).slice(2, 6)}`,
+    module: mod,
+    severity: params.severity ?? "medium",
+    message: cleanMsg,
+    occurrences: 1,
+    firstSeenAt: now,
+    lastSeenAt: now,
+    resolved: false,
+  };
+  healingState.errors.unshift(entry);
+  if (healingState.errors.length > 80) healingState.errors.length = 80;
+  saveHealingState();
+  return entry;
+}
+
+export function createRecoveryCheckpoint(label: string): string {
+  fs.mkdirSync(CHECKPOINT_DIR, { recursive: true });
+  const stamp = `${Date.now()}-${label.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 30)}`;
+  const targetDir = path.join(CHECKPOINT_DIR, stamp);
+  fs.mkdirSync(targetDir, { recursive: true });
+  if (fs.existsSync(DATA_DIR)) {
+    for (const file of fs.readdirSync(DATA_DIR)) {
+      if (file.endsWith(".json")) {
+        try {
+          fs.copyFileSync(path.join(DATA_DIR, file), path.join(targetDir, file));
+        } catch {
+          // Ignore individual copy failure
+        }
+      }
+    }
+  }
+  return targetDir;
+}
+
+export function runModuleHealthDiagnostics(): {
+  overallStatus: HealthSeverity;
+  checkedAt: number;
+  resources: {
+    rssMb: number;
+    heapUsedMb: number;
+    heapTotalMb: number;
+    systemFreeMb: number;
+    systemTotalMb: number;
+    cpuCores: number;
+    loadAvg1m: number;
+    uptimeSec: number;
+  };
+  checks: ModuleHealthCheck[];
+  suggestedRepairs: RepairActionRecord[];
+  repeatedFailures: RecordedSystemError[];
+} {
+  const checkedAt = Date.now();
+  const checks: ModuleHealthCheck[] = [];
+  const suggestedRepairs: RepairActionRecord[] = [];
+
+  // 1. Storage & JSON Vault Integrity Probe
+  const t0 = Date.now();
+  const corruptedFiles: string[] = [];
+  if (fs.existsSync(DATA_DIR)) {
+    for (const entry of fs.readdirSync(DATA_DIR)) {
+      if (!entry.endsWith(".json")) continue;
+      try {
+        JSON.parse(fs.readFileSync(path.join(DATA_DIR, entry), "utf8"));
+      } catch {
+        corruptedFiles.push(entry);
+      }
+    }
+  }
+  checks.push({
+    module: "Persistent Data Stores (.aether-data)",
+    status: corruptedFiles.length > 0 ? "critical" : "healthy",
+    detail:
+      corruptedFiles.length > 0
+        ? `Corrupted JSON file(s) detected: ${corruptedFiles.join(", ")}`
+        : "All persistent JSON stores parsed cleanly.",
+    latencyMs: Date.now() - t0,
+    lastCheckedAt: checkedAt,
+  });
+  for (const file of corruptedFiles) {
+    suggestedRepairs.push({
+      id: `rep-json-${file}`,
+      targetModule: "Persistent Data Stores",
+      issue: `Corrupted JSON in ${file}`,
+      plan: `Snapshot ${file} to recovery checkpoint and reset to valid empty state.`,
+      risky: true,
+      approved: false,
+      status: "proposed",
+      resultDetail: "Awaiting user approval before resetting corrupted store.",
+      createdAt: checkedAt,
+    });
+  }
+
+  // 2. AI Provider & Model Router Probe
+  const t1 = Date.now();
+  const provider = getProviderHealth();
+  checks.push({
+    module: "AI Model Router",
+    status: provider.online ? "healthy" : "degraded",
+    detail: provider.online
+      ? `Online (${provider.activeProvider}: ${provider.modelLabel})`
+      : "No cloud/Ollama LLM key connected; offline deterministic core active.",
+    latencyMs: Date.now() - t1,
+    lastCheckedAt: checkedAt,
+  });
+
+  // 3. Autonomous Worker Stalled Job Probe
+  const t2 = Date.now();
+  const jobs = listAutonomousJobs();
+  const stalledJobs = jobs.filter(
+    (j) => j.status === "running" && checkedAt - j.updatedAt > 90_000
+  );
+  const failedJobs = jobs.filter((j) => j.status === "failed");
+  checks.push({
+    module: "Autonomous Agent Worker",
+    status: stalledJobs.length > 0 ? "degraded" : "healthy",
+    detail:
+      stalledJobs.length > 0
+        ? `${stalledJobs.length} stalled running job(s) detected (>90s without update).`
+        : `${jobs.length} tracked job(s), ${failedJobs.length} failed.`,
+    latencyMs: Date.now() - t2,
+    lastCheckedAt: checkedAt,
+  });
+  if (stalledJobs.length > 0) {
+    suggestedRepairs.push({
+      id: `rep-worker-stalled-${checkedAt}`,
+      targetModule: "Autonomous Agent Worker",
+      issue: `${stalledJobs.length} job(s) stuck in running state`,
+      plan: "Re-queue stalled jobs safely after saving recovery checkpoint.",
+      risky: false,
+      approved: false,
+      status: "proposed",
+      resultDetail: "Safe non-destructive recovery available.",
+      createdAt: checkedAt,
+    });
+  }
+
+  // 4. MASTER IDE Workspace Probe
+  const t3 = Date.now();
+  const ideProjects = listIdeProjects();
+  let ideFindings = 0;
+  for (const proj of ideProjects.slice(0, 6)) {
+    try {
+      const diag = analyzeIdeProjectDiagnostics(proj.id);
+      ideFindings += diag.securityAndDependencies.findings.length;
+    } catch {
+      ideFindings += 1;
+    }
+  }
+  checks.push({
+    module: "MASTER IDE Sandbox",
+    status: ideFindings > 0 ? "degraded" : "healthy",
+    detail: `${ideProjects.length} sandbox project(s) scanned; ${ideFindings} static security/syntax notice(s).`,
+    latencyMs: Date.now() - t3,
+    lastCheckedAt: checkedAt,
+  });
+
+  // 5. Security Guardian Probe
+  const t4 = Date.now();
+  const secLogs = getSecurityAuditLogs();
+  const recentHighBlocks = secLogs.filter(
+    (l) => l.severity === "high" && l.decision === "blocked" && checkedAt - l.timestamp < 3600_000
+  );
+  checks.push({
+    module: "Safety Guardian & Security",
+    status: recentHighBlocks.length >= 5 ? "degraded" : "healthy",
+    detail: `${secLogs.length} audit record(s); ${recentHighBlocks.length} high-severity block(s) in last hour.`,
+    latencyMs: Date.now() - t4,
+    lastCheckedAt: checkedAt,
+  });
+
+  // 6. Resource & Memory Pressure Probe
+  const mem = process.memoryUsage();
+  const rssMb = Math.round(mem.rss / (1024 * 1024));
+  const heapUsedMb = Math.round(mem.heapUsed / (1024 * 1024));
+  const heapTotalMb = Math.round(mem.heapTotal / (1024 * 1024));
+  const systemFreeMb = Math.round(os.freemem() / (1024 * 1024));
+  const systemTotalMb = Math.round(os.totalmem() / (1024 * 1024));
+  const loadAvg1m = Number((os.loadavg()[0] ?? 0).toFixed(2));
+  checks.push({
+    module: "Node Runtime & Memory",
+    status: rssMb > 1400 ? "degraded" : "healthy",
+    detail: `RSS ${rssMb} MB · Heap ${heapUsedMb}/${heapTotalMb} MB · Free RAM ${systemFreeMb} MB.`,
+    latencyMs: 0,
+    lastCheckedAt: checkedAt,
+  });
+
+  const overallStatus: HealthSeverity = checks.some((c) => c.status === "critical")
+    ? "critical"
+    : checks.some((c) => c.status === "degraded")
+    ? "degraded"
+    : "healthy";
+
+  const repeatedFailures = healingState.errors.filter((e) => !e.resolved && e.occurrences >= 2);
+
+  return {
+    overallStatus,
+    checkedAt,
+    resources: {
+      rssMb,
+      heapUsedMb,
+      heapTotalMb,
+      systemFreeMb,
+      systemTotalMb,
+      cpuCores: os.cpus().length,
+      loadAvg1m,
+      uptimeSec: Math.round(process.uptime()),
+    },
+    checks,
+    suggestedRepairs,
+    repeatedFailures,
+  };
+}
+
+export async function executeControlledRepair(params: {
+  action: "requeue_stalled_jobs" | "resolve_errors" | "run_ide_diagnostics" | "reset_corrupted_json";
+  targetFile?: string;
+  approved?: boolean;
+}): Promise<RepairActionRecord> {
+  const now = Date.now();
+  const checkpointPath = createRecoveryCheckpoint(params.action);
+
+  if (params.action === "reset_corrupted_json") {
+    if (!params.approved) {
+      throw new Error("Resetting corrupted store files requires explicit user approval (approved=true).");
+    }
+    const safeName = path.basename(String(params.targetFile || ""));
+    if (!safeName.endsWith(".json")) {
+      throw new Error("Valid .json filename is required.");
+    }
+    const targetPath = path.join(DATA_DIR, safeName);
+    if (fs.existsSync(targetPath)) {
+      fs.writeFileSync(targetPath, "{}", "utf8");
+    }
+    const rec: RepairActionRecord = {
+      id: `rep-${now}`,
+      targetModule: "Persistent Data Stores",
+      issue: `Corrupted ${safeName}`,
+      plan: "Saved checkpoint and reset file to empty JSON object.",
+      risky: true,
+      approved: true,
+      status: "applied",
+      checkpointPath,
+      resultDetail: `Reset ${safeName} cleanly after checkpoint.`,
+      createdAt: now,
+      appliedAt: now,
+    };
+    healingState.repairs.unshift(rec);
+    saveHealingState();
+    return rec;
+  }
+
+  if (params.action === "requeue_stalled_jobs") {
+    const jobs = listAutonomousJobs();
+    const stalled = jobs.filter((j) => j.status === "running" && now - j.updatedAt > 90_000);
+    for (const j of stalled) {
+      retryAutonomousJob(j.id);
+    }
+    const rec: RepairActionRecord = {
+      id: `rep-${now}`,
+      targetModule: "Autonomous Agent Worker",
+      issue: `${stalled.length} stalled job(s)`,
+      plan: "Re-queue stalled autonomous jobs cleanly.",
+      risky: false,
+      approved: true,
+      status: "applied",
+      checkpointPath,
+      resultDetail: `Re-queued ${stalled.length} stalled job(s).`,
+      createdAt: now,
+      appliedAt: now,
+    };
+    healingState.repairs.unshift(rec);
+    saveHealingState();
+    return rec;
+  }
+
+  if (params.action === "resolve_errors") {
+    let resolvedCount = 0;
+    for (const err of healingState.errors) {
+      if (!err.resolved) {
+        err.resolved = true;
+        resolvedCount += 1;
+      }
+    }
+    const rec: RepairActionRecord = {
+      id: `rep-${now}`,
+      targetModule: "Error Tracker",
+      issue: `${resolvedCount} open error record(s)`,
+      plan: "Archive resolved system error markers after checkpoint.",
+      risky: false,
+      approved: true,
+      status: "applied",
+      checkpointPath,
+      resultDetail: `Marked ${resolvedCount} error record(s) resolved.`,
+      createdAt: now,
+      appliedAt: now,
+    };
+    healingState.repairs.unshift(rec);
+    saveHealingState();
+    return rec;
+  }
+
+  // run_ide_diagnostics
+  const projects = listIdeProjects();
+  const summaries: string[] = [];
+  for (const proj of projects.slice(0, 4)) {
+    const res = await runIdeCommand(proj.id, { mode: "diagnostics" });
+    summaries.push(`${proj.id}: ${res.ok ? "OK" : res.stderr || "Issues"}`);
+  }
+  const rec: RepairActionRecord = {
+    id: `rep-${now}`,
+    targetModule: "MASTER IDE Sandbox",
+    issue: "Workspace syntax/JSON verification",
+    plan: "Run non-destructive diagnostics across sandbox projects.",
+    risky: false,
+    approved: true,
+    status: "applied",
+    checkpointPath,
+    resultDetail: summaries.join(" | ") || "No projects found.",
+    createdAt: now,
+    appliedAt: now,
+  };
+  healingState.repairs.unshift(rec);
+  recordSecurityAudit({
+    category: "action_gate",
+    severity: "low",
+    target: "self_healing",
+    decision: "allowed",
+    reason: `Controlled repair executed: ${params.action}`,
+  });
+  saveHealingState();
+  return rec;
+}
+
+export function getSelfHealingSnapshot(): {
+  errors: RecordedSystemError[];
+  repairs: RepairActionRecord[];
+  lastVerification?: VerificationRunSummary;
+} {
+  return {
+    errors: [...healingState.errors],
+    repairs: [...healingState.repairs],
+    lastVerification: healingState.lastVerification,
+  };
+}
+
+export async function runLiveTypecheckVerification(): Promise<VerificationRunSummary> {
+  const started = Date.now();
+  try {
+    const { stdout, stderr } = await execFileAsync("npx", ["--no-install", "tsc", "--noEmit"], {
+      cwd: process.cwd(),
+      timeout: 25_000,
+    });
+    const summary: VerificationRunSummary = {
+      ranAt: Date.now(),
+      command: "tsc --noEmit",
+      ok: true,
+      passedCount: 1,
+      failedCount: 0,
+      durationMs: Date.now() - started,
+      outputPreview: (stdout || stderr || "TypeScript type check passed with zero errors.").slice(0, 800),
+      knownLimitations: [
+        "Type check validates static TypeScript types; runtime LLM calls depend on configured API keys.",
+        "Android APK compilation requires Android SDK/Gradle on a build host.",
+      ],
+    };
+    healingState.lastVerification = summary;
+    saveHealingState();
+    return summary;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    recordSystemError({ module: "TypeScript Compiler", message: msg, severity: "high" });
+    const summary: VerificationRunSummary = {
+      ranAt: Date.now(),
+      command: "tsc --noEmit",
+      ok: false,
+      passedCount: 0,
+      failedCount: 1,
+      durationMs: Date.now() - started,
+      outputPreview: msg.slice(0, 800),
+      knownLimitations: ["Static type check reported errors."],
+    };
+    healingState.lastVerification = summary;
+    saveHealingState();
+    return summary;
+  }
+}

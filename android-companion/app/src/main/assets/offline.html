@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>AETHER Offline Mode</title>
+  <style>
+    body { margin:0; font-family:system-ui,sans-serif; background:#02040a; color:#e2e8f0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:24px; }
+    .card { max-width:440px; border:1px solid rgba(56,189,248,0.35); border-radius:20px; padding:24px; background:#090d18; }
+    h1 { margin:0 0 8px; font-size:1.3rem; color:#7dd3fc; }
+    p { font-size:0.9rem; line-height:1.5; color:#cbd5e1; }
+    input { width:100%; box-sizing:border-box; padding:10px 12px; border-radius:10px; border:1px solid #334155; background:#000; color:#fff; margin-top:8px; }
+    button { margin-top:12px; padding:10px 16px; border:0; border-radius:10px; background:#0284c7; color:#fff; font-weight:600; cursor:pointer; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>AETHER — Offline Recovery</h1>
+    <p>Unable to reach your configured AETHER server. Check Wi-Fi/cellular connectivity or set your server URL below.</p>
+    <input id="url" type="url" placeholder="https://your-aether-host.example.com" />
+    <div>
+      <button onclick="connect()">Connect Server</button>
+      <button onclick="openOverlay()">Floating Overlay</button>
+    </div>
+    <p id="status"></p>
+  </div>
+  <script>
+    function connect() {
+      const val = document.getElementById("url").value.trim();
+      if (!val || !window.AetherAndroid) return;
+      const ok = window.AetherAndroid.setServerUrl(val);
+      document.getElementById("status").textContent = ok ? "Connecting..." : "Use http:// or https:// URL.";
+    }
+    function openOverlay() {
+      if (window.AetherAndroid) window.AetherAndroid.openOverlaySettings();
+    }
+  </script>
+</body>
+</html>

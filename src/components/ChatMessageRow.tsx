@@ -1,0 +1,743 @@
+import React, { useEffect, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import rehypeHighlight from "rehype-highlight";
+import {
+  AlertTriangle,
+  AudioLines,
+  Check,
+  Copy,
+  ExternalLink,
+  FileText,
+  Globe,
+  Loader2,
+  MoreVertical,
+  Music,
+  Pause,
+  Play,
+  Plug,
+  RotateCw,
+  Share2,
+  ThumbsDown,
+  ThumbsUp,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
+import { AssistantCompanionId, ChatMessage } from "../types/aether";
+import { VoicePlaybackStatus, voiceAudioController } from "../utils/voicePlayer";
+
+const DISLIKE_REASONS = ["Too long", "Inaccurate", "Code error", "Off-topic"];
+
+export interface ChatMessageRowProps {
+  msg: ChatMessage;
+  activeCompanion: AssistantCompanionId;
+  isConversationStreaming: boolean;
+  deepThinking: boolean;
+  isSpeakingThis: boolean;
+  isLoadingTtsThis: boolean;
+  playbackStatus: VoicePlaybackStatus;
+  speechProgress: { msgId: string; ratio: number; spokenSnippet: string } | null;
+  isCopied: boolean;
+  isEditing: boolean;
+  dislikeOpen: boolean;
+  copiedCodeKey: string | null;
+  onCopy: (msgId: string, content: string) => void;
+  onCopyCode: (key: string, code: string) => void;
+  onToggleVoicePlayback: (msg: ChatMessage) => void;
+  onStopVoicePlayback: () => void;
+  onShare: (msg: ChatMessage) => void;
+  onRateMessage: (
+    msgId: string,
+    rating: "like" | "dislike",
+    reason?: string,
+    details?: string
+  ) => void;
+  onReportMessage: (msgId: string, reason: string) => void;
+  onRegenerateResponse: (
+    assistantMsgId: string,
+    options: { deepThinking: boolean; webSearch: boolean; forceWebSearch?: boolean }
+  ) => void;
+  onStartEdit: (msgId: string, content: string) => void;
+  onCancelEdit: () => void;
+  onSaveEdit: (
+    msgId: string,
+    nextText: string,
+    options: { deepThinking: boolean; webSearch: boolean }
+  ) => void;
+  onToggleDislikePicker: (msgId: string) => void;
+  onCloseDislikePicker: () => void;
+  onOpenIntegrations: () => void;
+  onLongPressMessage: (msg: ChatMessage, clientX: number, clientY: number) => void;
+}
+
+const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
+  msg,
+  activeCompanion: _activeCompanion,
+  isConversationStreaming,
+  deepThinking,
+  isSpeakingThis,
+  isLoadingTtsThis,
+  playbackStatus,
+  speechProgress,
+  isCopied,
+  isEditing,
+  dislikeOpen,
+  copiedCodeKey,
+  onCopy,
+  onCopyCode,
+  onToggleVoicePlayback,
+  onStopVoicePlayback,
+  onShare,
+  onRateMessage,
+  onReportMessage,
+  onRegenerateResponse,
+  onStartEdit: _onStartEdit,
+  onCancelEdit,
+  onSaveEdit,
+  onToggleDislikePicker,
+  onCloseDislikePicker,
+  onOpenIntegrations,
+  onLongPressMessage,
+}) => {
+  const [editingText] = useState(msg.content);
+  const [editDraft, setEditDraft] = useState(msg.content);
+  const [dislikeReason, setDislikeReason] = useState("Inaccurate");
+  const [dislikeDetails, setDislikeDetails] = useState("");
+  const [moreOpen, setMoreOpen] = useState(false);
+
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+  const holdTimerRef = useRef<number | null>(null);
+  const holdOriginRef = useRef<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    setEditDraft(msg.content);
+  }, [msg.content, isEditing]);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onOutside = (ev: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(ev.target as Node)) {
+        setMoreOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onOutside);
+    return () => document.removeEventListener("mousedown", onOutside);
+  }, [moreOpen]);
+
+  const cancelHold = () => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    holdOriginRef.current = null;
+  };
+
+  const isUser = msg.role === "user";
+
+  return (
+    <article
+      className={`aether-fade-in flex flex-col ${
+        isUser ? "items-end" : "items-start"
+      }`}
+    >
+      <div
+        onPointerDown={(e) => {
+          if (isEditing || msg.isStreaming) return;
+          if ((e.target as HTMLElement)?.closest("button, a, textarea, input")) return;
+          const cx = e.clientX;
+          const cy = e.clientY;
+          holdOriginRef.current = { x: cx, y: cy };
+          holdTimerRef.current = window.setTimeout(() => {
+            holdOriginRef.current = null;
+            onLongPressMessage(msg, cx, cy);
+          }, 460);
+        }}
+        onPointerMove={(e) => {
+          if (!holdOriginRef.current) return;
+          if (
+            Math.hypot(
+              e.clientX - holdOriginRef.current.x,
+              e.clientY - holdOriginRef.current.y
+            ) > 10
+          ) {
+            cancelHold();
+          }
+        }}
+        onPointerUp={cancelHold}
+        onPointerCancel={cancelHold}
+        onContextMenu={(e) => {
+          if (isEditing || msg.isStreaming) return;
+          if ((e.target as HTMLElement)?.closest("a")) return;
+          e.preventDefault();
+          cancelHold();
+          onLongPressMessage(msg, e.clientX, e.clientY);
+        }}
+        className={
+          isUser
+            ? "max-w-[82%] sm:max-w-[70%] rounded-[22px] px-4 py-2.5 bg-[#163a9c] text-white select-text shadow-[0_2px_12px_rgba(22,58,156,0.28)]"
+            : "w-full max-w-full py-1 text-neutral-100 select-text"
+        }
+      >
+        {msg.attachments && msg.attachments.length > 0 && (
+          <div className="mb-3 flex flex-wrap gap-2">
+            {msg.attachments.map((att) =>
+              att.kind === "image" && att.previewUrl ? (
+                <img
+                  key={att.id}
+                  src={att.previewUrl}
+                  alt={att.name}
+                  className="h-32 w-32 rounded-xl object-cover border border-neutral-700"
+                />
+              ) : att.kind === "audio" && att.previewUrl ? (
+                <div
+                  key={att.id}
+                  className="flex flex-col gap-1.5 rounded-xl border border-neutral-700 bg-black p-2.5 text-xs text-neutral-200 max-w-xs"
+                >
+                  <div className="flex items-center gap-1.5">
+                    <Music className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+                    <span className="truncate">{att.name}</span>
+                  </div>
+                  <audio
+                    controls
+                    src={att.previewUrl}
+                    className="h-8 w-56 max-w-full"
+                  />
+                </div>
+              ) : att.kind === "video" && att.previewUrl ? (
+                <div
+                  key={att.id}
+                  className="flex flex-col gap-1.5 rounded-xl border border-neutral-700 bg-black p-2 text-xs text-neutral-200 max-w-xs"
+                >
+                  <video
+                    controls
+                    src={att.previewUrl}
+                    className="max-h-40 rounded-lg bg-black"
+                  />
+                  <span className="truncate text-[11px] text-neutral-400">
+                    {att.name}
+                  </span>
+                </div>
+              ) : (
+                <div
+                  key={att.id}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-700 bg-black px-2.5 py-1.5 text-xs text-neutral-200"
+                >
+                  <FileText className="h-3.5 w-3.5 text-neutral-400 shrink-0" />
+                  <span className="max-w-[180px] truncate">{att.name}</span>
+                </div>
+              )
+            )}
+          </div>
+        )}
+
+        {msg.generatedImages && msg.generatedImages.length > 0 && (
+          <div className="mb-3 space-y-2">
+            {msg.generatedImages.map((img) => (
+              <div
+                key={img.id}
+                className="overflow-hidden rounded-xl border border-neutral-700 bg-black"
+              >
+                <img
+                  src={img.dataUrl}
+                  alt={img.prompt}
+                  className="max-h-96 w-full object-contain"
+                />
+              </div>
+            ))}
+          </div>
+        )}
+
+        {msg.error ? (
+          <div className="space-y-2.5">
+            <div className="flex items-start gap-2 text-sm text-rose-300">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+              <p>{msg.error}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={isConversationStreaming}
+                onClick={() =>
+                  onRegenerateResponse(msg.id, {
+                    deepThinking,
+                    webSearch: true,
+                  })
+                }
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-black hover:bg-neutral-200 disabled:opacity-50 cursor-pointer"
+              >
+                <RotateCw className="h-3.5 w-3.5" />
+                <span>Retry</span>
+              </button>
+              {msg.errorCode === "NO_PROVIDER_CONFIGURED" && (
+                <button
+                  type="button"
+                  onClick={onOpenIntegrations}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-neutral-700 bg-black px-3 py-1.5 text-xs font-medium text-neutral-200 hover:border-neutral-500 hover:text-white cursor-pointer"
+                >
+                  <Plug className="h-3.5 w-3.5" />
+                  <span>Open Plugins & APIs</span>
+                </button>
+              )}
+            </div>
+          </div>
+        ) : isEditing && isUser ? (
+          <div className="space-y-2 min-w-[240px]">
+            <textarea
+              rows={3}
+              value={editDraft || editingText}
+              onChange={(e) => setEditDraft(e.target.value)}
+              className="w-full rounded-xl border border-white/25 bg-black/50 p-2.5 text-sm text-white focus:outline-none"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={onCancelEdit}
+                className="rounded-lg border border-white/20 px-3 py-1 text-xs text-neutral-200 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!editDraft.trim() || isConversationStreaming}
+                onClick={() => {
+                  const nextTxt = editDraft.trim();
+                  if (!nextTxt) return;
+                  onSaveEdit(msg.id, nextTxt, {
+                    deepThinking,
+                    webSearch: true,
+                  });
+                }}
+                className="rounded-lg bg-white px-3 py-1 text-xs font-semibold text-black hover:bg-neutral-200 disabled:opacity-40 cursor-pointer"
+              >
+                Save & Send
+              </button>
+            </div>
+          </div>
+        ) : isUser ? (
+          <p className="text-[15px] leading-relaxed whitespace-pre-wrap text-white">
+            {msg.content}
+          </p>
+        ) : (
+          <>
+            <div className="aether-prose aether-prose-mono">
+              {msg.content ? (
+                <ReactMarkdown
+                  remarkPlugins={[remarkGfm]}
+                  rehypePlugins={[rehypeHighlight]}
+                  components={{
+                    pre({ children }) {
+                      return <>{children}</>;
+                    },
+                    code({ className, children, ...props }) {
+                      const match = /language-(\w+)/.exec(className || "");
+                      const codeText = String(children).replace(/\n$/, "");
+                      const isBlock = Boolean(match) || codeText.includes("\n");
+                      if (!isBlock) {
+                        return (
+                          <code className={className} {...props}>
+                            {children}
+                          </code>
+                        );
+                      }
+                      const lang = match?.[1] ?? "code";
+                      const key = `${msg.id}-${codeText.slice(0, 24)}`;
+                      return (
+                        <div className="my-3 overflow-hidden rounded-xl border border-neutral-800 bg-black">
+                          <div className="flex items-center justify-between border-b border-neutral-800 bg-[#0d0d0f] px-3 py-1.5 text-[11px] text-neutral-400">
+                            <span className="font-mono">{lang}</span>
+                            <button
+                              type="button"
+                              aria-label="Copy code block"
+                              onClick={() => onCopyCode(key, codeText)}
+                              className="inline-flex items-center gap-1 text-neutral-300 hover:text-white cursor-pointer"
+                            >
+                              {copiedCodeKey === key ? (
+                                <Check className="h-3.5 w-3.5 text-emerald-400" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          </div>
+                          <pre className="!m-0 !border-0 !rounded-none p-3.5 overflow-x-auto">
+                            <code className={className} {...props}>
+                              {codeText}
+                            </code>
+                          </pre>
+                        </div>
+                      );
+                    },
+                  }}
+                >
+                  {msg.content}
+                </ReactMarkdown>
+              ) : msg.isStreaming ? (
+                <span className="inline-flex items-center gap-2 text-sm text-neutral-400">
+                  <Loader2 className="h-4 w-4 animate-spin text-white" />
+                  <span>Thinking...</span>
+                </span>
+              ) : null}
+            </div>
+
+            {isSpeakingThis && speechProgress?.msgId === msg.id && (
+              <div className="mt-3 rounded-xl border border-sky-500/35 bg-sky-950/20 px-3 py-2 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-[11px] text-sky-300">
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    <AudioLines className="h-3.5 w-3.5" />
+                    <span>
+                      {playbackStatus === "paused"
+                        ? "Speech paused"
+                        : `Speaking (${
+                            msg.voiceIdentity
+                              ? msg.voiceIdentity.toUpperCase()
+                              : "AERIS"
+                          })`}
+                    </span>
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono tabular-nums">
+                      {Math.round(speechProgress.ratio * 100)}%
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        playbackStatus === "paused"
+                          ? voiceAudioController.resume()
+                          : voiceAudioController.pause()
+                      }
+                      aria-label={
+                        playbackStatus === "paused"
+                          ? "Resume speech"
+                          : "Pause speech"
+                      }
+                      className="rounded-md border border-sky-500/40 bg-black px-1.5 py-0.5 text-[10px] text-sky-200 hover:text-white cursor-pointer inline-flex items-center gap-1"
+                    >
+                      {playbackStatus === "paused" ? (
+                        <Play className="h-2.5 w-2.5" />
+                      ) : (
+                        <Pause className="h-2.5 w-2.5" />
+                      )}
+                      <span>
+                        {playbackStatus === "paused" ? "Resume" : "Pause"}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onStopVoicePlayback}
+                      aria-label="Stop speech"
+                      className="rounded-md border border-neutral-700 bg-black px-1.5 py-0.5 text-[10px] text-neutral-300 hover:text-white cursor-pointer"
+                    >
+                      Stop
+                    </button>
+                  </div>
+                </div>
+                <div className="h-1 w-full overflow-hidden rounded-full bg-neutral-800">
+                  <div
+                    className="h-full bg-sky-400 transition-all duration-150"
+                    style={{
+                      width: `${Math.max(
+                        4,
+                        Math.round(speechProgress.ratio * 100)
+                      )}%`,
+                    }}
+                  />
+                </div>
+                {speechProgress.spokenSnippet && (
+                  <p className="text-[11px] text-sky-100/90 italic truncate">
+                    “...{speechProgress.spokenSnippet}”
+                  </p>
+                )}
+              </div>
+            )}
+          </>
+        )}
+
+        {/* Source Conflict Notice */}
+        {msg.conflictNotes && msg.conflictNotes.length > 0 && !msg.isStreaming && (
+          <div className="mt-3 rounded-xl border border-neutral-700 bg-black px-3 py-2 text-[11px] text-neutral-300 space-y-1">
+            <div className="flex items-center gap-1.5 font-medium text-white">
+              <AlertTriangle className="h-3.5 w-3.5 text-amber-400" />
+              <span>Source Comparison Notice</span>
+            </div>
+            {msg.conflictNotes.map((note, idx) => (
+              <p key={idx} className="text-neutral-400">
+                {note}
+              </p>
+            ))}
+          </div>
+        )}
+
+        {/* Search Error with Retry */}
+        {msg.searchError && !msg.isStreaming && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-neutral-700 bg-black px-3 py-2 text-xs text-neutral-200">
+            <span>{msg.searchError}</span>
+            <button
+              type="button"
+              onClick={() =>
+                onRegenerateResponse(msg.id, {
+                  deepThinking,
+                  webSearch: true,
+                  forceWebSearch: true,
+                })
+              }
+              className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-black hover:bg-neutral-200 cursor-pointer"
+            >
+              <RotateCw className="h-3 w-3" />
+              <span>Retry Search</span>
+            </button>
+          </div>
+        )}
+
+        {/* Verified Web Sources */}
+        {msg.sources && msg.sources.length > 0 && (
+          <div className="mt-3 border-t border-neutral-800 pt-2.5 flex flex-wrap gap-2">
+            {msg.sources.map((src) => {
+              const meta = [src.source, src.publishedAt]
+                .filter(Boolean)
+                .join(" · ");
+              return (
+                <a
+                  key={src.uri}
+                  href={src.uri}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={
+                    src.reliabilityScore
+                      ? `${src.title} (${src.reliabilityTier ?? "Web"} · ${src.reliabilityScore}/100)`
+                      : src.title
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-800 bg-black px-2.5 py-1 text-xs text-neutral-300 hover:border-neutral-600 hover:text-white max-w-[300px]"
+                >
+                  <span className="truncate">{src.title}</span>
+                  {meta && (
+                    <span className="shrink-0 font-mono text-[10px] text-neutral-500">
+                      {meta}
+                    </span>
+                  )}
+                  <ExternalLink className="h-3 w-3 shrink-0" />
+                </a>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Assistant Monochrome 6-Icon Action Row matching screenshot: Copy, Like, Dislike, Speak, Share, More (⋮) */}
+      {!isUser && !msg.isStreaming && (msg.content.trim() || msg.error) && (
+        <div className="mt-1.5 flex flex-wrap items-center gap-1">
+          {msg.content.trim() && (
+            <button
+              type="button"
+              title={isCopied ? "Copied" : "Copy"}
+              aria-label={isCopied ? "Copied" : "Copy message"}
+              onClick={() => onCopy(msg.id, msg.content)}
+              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg p-1.5 text-neutral-400 hover:bg-neutral-900 hover:text-white transition-colors cursor-pointer"
+            >
+              {isCopied ? (
+                <Check className="h-[17px] w-[17px] text-emerald-400" />
+              ) : (
+                <Copy className="h-[17px] w-[17px]" />
+              )}
+            </button>
+          )}
+
+          <button
+            type="button"
+            title="Like response"
+            aria-label="Like response"
+            onClick={() => {
+              onCloseDislikePicker();
+              onRateMessage(msg.id, "like");
+            }}
+            className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg p-1.5 transition-colors cursor-pointer ${
+              msg.feedback === "like"
+                ? "bg-neutral-800 text-white"
+                : "text-neutral-400 hover:bg-neutral-900 hover:text-white"
+            }`}
+          >
+            <ThumbsUp className="h-[17px] w-[17px]" />
+          </button>
+
+          <button
+            type="button"
+            title="Dislike response"
+            aria-label="Dislike response"
+            onClick={() => {
+              setDislikeDetails("");
+              onToggleDislikePicker(msg.id);
+            }}
+            className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg p-1.5 transition-colors cursor-pointer ${
+              msg.feedback === "dislike"
+                ? "bg-neutral-800 text-amber-300"
+                : "text-neutral-400 hover:bg-neutral-900 hover:text-white"
+            }`}
+          >
+            <ThumbsDown className="h-[17px] w-[17px]" />
+          </button>
+
+          {msg.content.trim() && (
+            <>
+              <button
+                type="button"
+                title={isSpeakingThis ? "Stop playback" : "Read aloud"}
+                aria-label={
+                  isSpeakingThis ? "Stop playback" : "Read message aloud"
+                }
+                onClick={() => onToggleVoicePlayback(msg)}
+                className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg p-1.5 text-neutral-400 hover:bg-neutral-900 hover:text-white transition-colors cursor-pointer"
+              >
+                {isLoadingTtsThis ? (
+                  <Loader2 className="h-[17px] w-[17px] animate-spin text-white" />
+                ) : isSpeakingThis ? (
+                  <VolumeX className="h-[17px] w-[17px] text-white" />
+                ) : (
+                  <Volume2 className="h-[17px] w-[17px]" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                title="Share"
+                aria-label="Share message"
+                onClick={() => onShare(msg)}
+                className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg p-1.5 text-neutral-400 hover:bg-neutral-900 hover:text-white transition-colors cursor-pointer"
+              >
+                <Share2 className="h-[17px] w-[17px]" />
+              </button>
+            </>
+          )}
+
+          <div ref={moreMenuRef} className="relative">
+            <button
+              type="button"
+              title="More options"
+              aria-label="More message actions"
+              onClick={() => setMoreOpen((v) => !v)}
+              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg p-1.5 text-neutral-400 hover:bg-neutral-900 hover:text-white transition-colors cursor-pointer"
+            >
+              <MoreVertical className="h-[17px] w-[17px]" />
+            </button>
+            {moreOpen && (
+              <div className="absolute left-0 bottom-10 z-30 w-48 rounded-2xl border border-white/10 bg-[#212124] p-1.5 text-xs text-neutral-100 shadow-2xl">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    onRegenerateResponse(msg.id, {
+                      deepThinking,
+                      webSearch: true,
+                    });
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-white/10 cursor-pointer"
+                >
+                  <RotateCw className="h-3.5 w-3.5 text-neutral-300" />
+                  <span>Regenerate</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    onRegenerateResponse(msg.id, {
+                      deepThinking: true,
+                      webSearch: true,
+                      forceWebSearch: true,
+                    });
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-white/10 cursor-pointer"
+                >
+                  <Globe className="h-3.5 w-3.5 text-neutral-300" />
+                  <span>Fresh Web Search</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    onToggleDislikePicker(msg.id);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-rose-300 hover:bg-rose-500/15 cursor-pointer"
+                >
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  <span>Report issue</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Inline Dislike Reason & Report Picker */}
+      {dislikeOpen && (
+        <div className="mt-2 w-full max-w-md rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-3 text-xs space-y-2.5">
+          <div className="font-medium text-white">What could be improved?</div>
+          <div className="flex flex-wrap gap-1.5">
+            {DISLIKE_REASONS.map((reason) => (
+              <button
+                key={reason}
+                type="button"
+                onClick={() => setDislikeReason(reason)}
+                className={`rounded-lg border px-2.5 py-1 text-[11px] cursor-pointer ${
+                  dislikeReason === reason
+                    ? "border-white bg-white text-black font-semibold"
+                    : "border-neutral-800 bg-black text-neutral-300"
+                }`}
+              >
+                {reason}
+              </button>
+            ))}
+          </div>
+          <input
+            type="text"
+            value={dislikeDetails}
+            onChange={(e) => setDislikeDetails(e.target.value)}
+            placeholder="Optional note (guides future response style)..."
+            className="w-full min-h-[36px] rounded-xl border border-neutral-800 bg-black px-2.5 py-1.5 text-xs text-white focus:border-neutral-600 focus:outline-none"
+          />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                onReportMessage(
+                  msg.id,
+                  dislikeDetails.trim()
+                    ? `${dislikeReason}: ${dislikeDetails.trim()}`
+                    : dislikeReason
+                );
+                onCloseDislikePicker();
+                setDislikeDetails("");
+              }}
+              className="rounded-lg border border-rose-500/40 px-2.5 py-1 text-[11px] text-rose-300 hover:bg-rose-950/30 cursor-pointer"
+            >
+              {msg.reported ? "Reported" : "Report Issue"}
+            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onCloseDislikePicker}
+                className="rounded-lg border border-neutral-800 px-2.5 py-1 text-[11px] text-neutral-400 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onRateMessage(
+                    msg.id,
+                    "dislike",
+                    dislikeReason,
+                    dislikeDetails.trim() || undefined
+                  );
+                  onCloseDislikePicker();
+                  setDislikeDetails("");
+                }}
+                className="rounded-lg bg-white px-3 py-1 text-[11px] font-semibold text-black hover:bg-neutral-200 cursor-pointer"
+              >
+                Submit Feedback
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </article>
+  );
+};
+
+export const ChatMessageRow = React.memo(ChatMessageRowInner);

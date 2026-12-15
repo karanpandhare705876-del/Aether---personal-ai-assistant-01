@@ -1,0 +1,262 @@
+package ai.aether.companion
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.speech.tts.TextToSpeech
+import android.view.Gravity
+import android.view.View
+import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import java.util.Locale
+
+class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
+
+    private lateinit var webView: WebView
+    private lateinit var splashOverlay: FrameLayout
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+
+    private val prefs by lazy {
+        getSharedPreferences("aether_android_prefs", Context.MODE_PRIVATE)
+    }
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { /* Permissions applied dynamically to WebChromeClient sessions */ }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        tts = TextToSpeech(this, this)
+        requestOptionalRuntimePermissions()
+
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+        }
+
+        webView = WebView(this).apply {
+            setBackgroundColor(Color.BLACK)
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = true
+                mediaPlaybackRequiresUserGesture = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                allowFileAccess = false
+                allowContentAccess = false
+            }
+            addJavascriptInterface(AetherAndroidBridge(), "AetherAndroid")
+            webChromeClient = object : WebChromeClient() {
+                override fun onPermissionRequest(request: PermissionRequest?) {
+                    request ?: return
+                    runOnUiThread {
+                        request.grant(request.resources)
+                    }
+                }
+            }
+            webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    hideSplash()
+                }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?
+                ) {
+                    super.onReceivedError(view, request, error)
+                    if (request?.isForMainFrame == true) {
+                        view?.loadUrl("file:///android_asset/offline.html")
+                        hideSplash()
+                    }
+                }
+            }
+        }
+
+        splashOverlay = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#02040a"))
+            val badge = TextView(this@MainActivity).apply {
+                text = "AETHER · AERIS\nOne Intelligence, Multiple Forms"
+                setTextColor(Color.parseColor("#7dd3fc"))
+                textSize = 18f
+                gravity = Gravity.CENTER
+            }
+            addView(
+                badge,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER
+                )
+            )
+        }
+
+        root.addView(
+            webView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        root.addView(
+            splashOverlay,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        setContentView(root)
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (webView.canGoBack()) {
+                    webView.goBack()
+                } else {
+                    finish()
+                }
+            }
+        })
+
+        val targetUrl = getSafeHostUrl()
+        if (isNetworkAvailable()) {
+            webView.loadUrl(targetUrl)
+        } else {
+            webView.loadUrl("file:///android_asset/offline.html")
+            hideSplash()
+        }
+    }
+
+    private fun hideSplash() {
+        if (splashOverlay.visibility == View.VISIBLE) {
+            splashOverlay.animate()
+                .alpha(0f)
+                .setDuration(260)
+                .withEndAction { splashOverlay.visibility = View.GONE }
+                .start()
+        }
+    }
+
+    private fun getSafeHostUrl(): String {
+        val raw = prefs.getString("host_url", BuildConfig.DEFAULT_HOST_URL)
+            ?: BuildConfig.DEFAULT_HOST_URL
+        val parsed = Uri.parse(raw.trim())
+        val scheme = parsed.scheme?.lowercase(Locale.US)
+        return if (scheme == "https" || scheme == "http") {
+            parsed.toString()
+        } else {
+            BuildConfig.DEFAULT_HOST_URL
+        }
+    }
+
+    private fun isNetworkAvailable(): Boolean {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    private fun requestOptionalRuntimePermissions() {
+        val needed = mutableListOf<String>()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.CAMERA)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (needed.isNotEmpty()) {
+            permissionLauncher.launch(needed.toTypedArray())
+        }
+    }
+
+    override fun onInit(status: Int) {
+        if (status == TextToSpeech.SUCCESS) {
+            tts?.language = Locale.US
+            ttsReady = true
+        }
+    }
+
+    override fun onDestroy() {
+        tts?.stop()
+        tts?.shutdown()
+        super.onDestroy()
+    }
+
+    inner class AetherAndroidBridge {
+        @JavascriptInterface
+        fun speak(text: String) {
+            if (ttsReady && text.isNotBlank()) {
+                tts?.speak(text.take(800), TextToSpeech.QUEUE_FLUSH, null, "aether_tts")
+            }
+        }
+
+        @JavascriptInterface
+        fun stopSpeaking() {
+            tts?.stop()
+        }
+
+        @JavascriptInterface
+        fun shareText(title: String, body: String) {
+            runOnUiThread {
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, title)
+                    putExtra(Intent.EXTRA_TEXT, body)
+                }
+                startActivity(Intent.createChooser(intent, "Share via AETHER"))
+            }
+        }
+
+        @JavascriptInterface
+        fun openOverlaySettings() {
+            runOnUiThread {
+                startActivity(Intent(this@MainActivity, OverlayPermissionActivity::class.java))
+            }
+        }
+
+        @JavascriptInterface
+        fun setServerUrl(url: String): Boolean {
+            val uri = Uri.parse(url.trim())
+            val scheme = uri.scheme?.lowercase(Locale.US)
+            if (scheme != "https" && scheme != "http") return false
+            prefs.edit().putString("host_url", uri.toString()).apply()
+            runOnUiThread { webView.loadUrl(uri.toString()) }
+            return true
+        }
+
+        @JavascriptInterface
+        fun getVersionName(): String = BuildConfig.VERSION_NAME
+    }
+}
