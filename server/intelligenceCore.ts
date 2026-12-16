@@ -7,6 +7,7 @@ import {
 import {
   type AiChatProviderId,
   executeStructuredProviderTurn,
+  isOfflinePolicyActive,
   type ModelRouterPreference,
   resolveModelCandidates,
 } from "./modelRouter.ts";
@@ -522,15 +523,21 @@ export async function orchestrateIntelligenceTurn(params: {
     });
   }
 
+  const isStrictOffline = isOfflinePolicyActive(
+    params.modelRouterPref,
+    params.forceOffline
+  );
+
   const routing = resolveModelCandidates({
     preference: params.modelRouterPref,
     hasImages: Boolean(params.hasImages),
     needsDeepThinking: classification.autoDeepThinking,
     isCoding: classification.isCoding,
-    forceOffline: params.forceOffline,
+    forceOffline: isStrictOffline,
   });
 
   const shouldSearchWeb =
+    !isStrictOffline &&
     (params.forceWebSearch || classification.needsWebResearch) &&
     !commAnalysis.isLanguageCoaching &&
     !commAnalysis.isIdentityQuery &&
@@ -855,17 +862,19 @@ export async function runCollectiveCollaboration(params: {
   signal?: AbortSignal;
 }): Promise<CollectiveSynthesisResult> {
   const companion = params.companion ?? "aeris";
+  const isStrictOffline = isOfflinePolicyActive(params.modelRouterPref);
   const routing = resolveModelCandidates({
     preference: params.modelRouterPref,
     hasImages: false,
     needsDeepThinking: true,
     isCoding: /\b(code|api|system|architecture|bug|typescript)\b/i.test(params.prompt),
-    forceOffline: false,
+    forceOffline: isStrictOffline,
   });
 
-  const searchRes = params.webSearch
-    ? await performLiveWebSearch(params.prompt, params.signal)
-    : { query: params.prompt, results: [], errors: [], conflictNotes: [], cacheHit: false, fetchedAt: Date.now() };
+  const searchRes =
+    params.webSearch && !isStrictOffline
+      ? await performLiveWebSearch(params.prompt, params.signal)
+      : { query: params.prompt, results: [], errors: [], conflictNotes: [], cacheHit: false, fetchedAt: Date.now() };
 
   const primary = routing.candidates[0];
   const safety = evaluateActionSafety({ action: "collective_collaboration", prompt: params.prompt });
@@ -1031,7 +1040,7 @@ export async function runIsolatedExperiment(params: {
     hasImages: false,
     needsDeepThinking: false,
     isCoding: false,
-    forceOffline: false,
+    forceOffline: isOfflinePolicyActive(params.modelRouterPref),
   });
   const candidate = routing.candidates[0];
 

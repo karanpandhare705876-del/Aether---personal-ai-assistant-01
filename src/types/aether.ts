@@ -159,7 +159,11 @@ export type ProviderMode =
   | "online-multi"
   | "online-opensource"
   | "online-web-fallback"
+  | "offline-webllm"
+  | "offline-llama-cpp"
   | "offline-builtin";
+
+export type RouterOperatingMode = "auto" | "online" | "offline";
 
 export interface ProviderStatus {
   mode: ProviderMode;
@@ -175,6 +179,7 @@ export interface ProviderStatus {
     mistral: boolean;
     deepseek: boolean;
     ollama: boolean;
+    llama_cpp?: boolean;
     opensource_llm: boolean;
   };
   capabilities: {
@@ -196,10 +201,14 @@ export type AiChatProviderId =
   | "mistral"
   | "deepseek"
   | "ollama"
+  | "llama_cpp"
+  | "webllm"
   | "opensource_llm";
 
 export interface ModelRouterPreference {
   mode: "auto" | "locked";
+  operatingMode?: RouterOperatingMode;
+  preferLocalWebLlm?: boolean;
   provider?: AiChatProviderId;
   model?: string;
   speedBias?: "fast" | "balanced" | "quality";
@@ -216,6 +225,51 @@ export interface RoutedModelCandidate {
   contextWindow?: string;
   speedTier?: "Fast" | "Balanced" | "Deep";
   pricingNote?: string;
+}
+
+export interface WebGpuHardwareReport {
+  supported: boolean;
+  shaderF16: boolean;
+  adapterVendor: string;
+  adapterArchitecture: string;
+  adapterDevice: string;
+  maxBufferSizeMb: number | null;
+  maxStorageBindingMb: number | null;
+  deviceMemoryGb: number | null;
+  storageQuotaMb: number | null;
+  storageUsageMb: number | null;
+  storageAvailableMb: number | null;
+  browserLabel: string;
+  isMobileOrAndroid: boolean;
+  compatibilitySummary: string;
+  recommendedTier: "standard" | "low_resource" | "unsupported";
+}
+
+export interface WebLlmCatalogModel {
+  modelId: string;
+  displayName: string;
+  family: "Qwen" | "Gemma" | "Llama" | "DeepSeek";
+  parameterCount: string;
+  quantization: string;
+  license: string;
+  vramRequiredMb: number;
+  lowResourceRequired: boolean;
+  format: "MLC-WebGPU";
+  compatibility: "compatible" | "tight" | "incompatible";
+  compatibilityReason: string;
+  cached: boolean;
+}
+
+export interface WebLlmRuntimeStatus {
+  state: "unloaded" | "downloading" | "loading" | "ready" | "generating" | "error";
+  activeModelId: string | null;
+  progress: number;
+  progressText: string;
+  lastError: string | null;
+  tokensPerSec: number | null;
+  lastLoadMs: number | null;
+  lastLatencyMs: number | null;
+  measuredHeapMb: number | null;
 }
 
 export type PersonalityMode =
@@ -430,6 +484,7 @@ export type IntegrationProviderId =
   | "mistral"
   | "deepseek"
   | "ollama"
+  | "llama_cpp"
   | "opensource_llm"
   | "elevenlabs"
   | "binance"

@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import {
   type Content,
   type Part,
@@ -11,6 +13,7 @@ import {
   listIntegrations,
   recordPluginLog,
   redactSecrets,
+  registerIntegrationCleanupHook,
   validateExternalEndpointUrl,
   validateOllamaEndpointUrl,
 } from "./integrationsVault.ts";
@@ -24,6 +27,7 @@ export type AiChatProviderId =
   | "mistral"
   | "deepseek"
   | "ollama"
+  | "llama_cpp"
   | "opensource_llm";
 
 export interface ChatAttachmentInput {
@@ -41,6 +45,8 @@ export interface ChatMessageInput {
 
 export interface ModelRouterPreference {
   mode: "auto" | "locked";
+  operatingMode?: "auto" | "online" | "offline";
+  preferLocalWebLlm?: boolean;
   provider?: AiChatProviderId;
   model?: string;
   speedBias?: "fast" | "balanced" | "quality";
@@ -146,8 +152,74 @@ const AI_CHAT_PROVIDERS: AiChatProviderId[] = [
   "mistral",
   "deepseek",
   "ollama",
+  "llama_cpp",
   "opensource_llm",
 ];
+
+const ROUTER_POLICY_FILE = path.resolve(process.cwd(), ".aether-data", "router-policy.json");
+
+function loadServerOperatingMode(): "auto" | "online" | "offline" {
+  try {
+    if (fs.existsSync(ROUTER_POLICY_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(ROUTER_POLICY_FILE, "utf8")) as {
+        operatingMode?: string;
+      };
+      if (
+        parsed.operatingMode === "auto" ||
+        parsed.operatingMode === "online" ||
+        parsed.operatingMode === "offline"
+      ) {
+        return parsed.operatingMode;
+      }
+    }
+  } catch {
+    // Fallback cleanly to auto
+  }
+  return "auto";
+}
+
+let serverOperatingMode: "auto" | "online" | "offline" = loadServerOperatingMode();
+
+export function getServerOperatingMode(): "auto" | "online" | "offline" {
+  return serverOperatingMode;
+}
+
+export function setServerOperatingMode(
+  mode: "auto" | "online" | "offline"
+): "auto" | "online" | "offline" {
+  serverOperatingMode = mode;
+  try {
+    fs.mkdirSync(path.dirname(ROUTER_POLICY_FILE), { recursive: true });
+    fs.writeFileSync(
+      ROUTER_POLICY_FILE,
+      JSON.stringify({ operatingMode: mode, updatedAt: Date.now() }, null, 2),
+      { encoding: "utf8", mode: 0o600 }
+    );
+  } catch {
+    // Non-fatal in read-only env
+  }
+  return serverOperatingMode;
+}
+
+export function isOfflinePolicyActive(
+  preference?: ModelRouterPreference,
+  forceOffline?: boolean
+): boolean {
+  if (forceOffline === true) return true;
+  if (preference?.operatingMode === "offline") return true;
+  if (serverOperatingMode === "offline" && preference?.operatingMode !== "online") return true;
+  return false;
+}
+
+export function clearProviderTelemetry(provider: AiChatProviderId): void {
+  providerTelemetryMap.delete(provider);
+}
+
+for (const pid of AI_CHAT_PROVIDERS) {
+  registerIntegrationCleanupHook(pid, () => {
+    clearProviderTelemetry(pid);
+  });
+}
 
 const PROVIDER_META: Record<
   AiChatProviderId,
@@ -161,6 +233,7 @@ const PROVIDER_META: Record<
   mistral: { contextWindow: "128K tokens", speedTier: "Balanced", pricingNote: "Cloud API key" },
   deepseek: { contextWindow: "64K tokens", speedTier: "Deep", pricingNote: "Reasoning API" },
   ollama: { contextWindow: "Local RAM", speedTier: "Fast", pricingNote: "Free local runtime" },
+  llama_cpp: { contextWindow: "Local RAM/VRAM", speedTier: "Fast", pricingNote: "Local GGUF runtime" },
   opensource_llm: { contextWindow: "Custom", speedTier: "Balanced", pricingNote: "Self-hosted HTTPS" },
 };
 
@@ -205,8 +278,21 @@ export function getDefaultModelForProvider(id: AiChatProviderId): string {
       return "deepseek-chat";
     case "ollama":
       return "llama3.2";
+    case "llama_cpp":
+      return "local-gguf";
     case "opensource_llm":
       return "meta-llama/Llama-3.3-70B-Instruct-Turbo";
+  }
+}
+
+export function isLoopbackLocalEndpoint(rawUrl?: string): boolean {
+  if (!rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const h = parsed.hostname.toLowerCase();
+    return h === "localhost" || h === "127.0.0.1" || h === "::1";
+  } catch {
+    return false;
   }
 }
 
@@ -221,21 +307,31 @@ export function resolveModelCandidates(params: {
   candidates: Array<{ provider: AiChatProviderId; model: string; providerName: string }>;
   lockedError?: string;
 } {
-  if (params.forceOffline) {
-    return { locked: false, candidates: [] };
-  }
+  const operatingMode = isOfflinePolicyActive(params.preference, params.forceOffline)
+    ? "offline"
+    : params.preference?.operatingMode ?? serverOperatingMode;
 
   const all = listIntegrations();
   const activeProviders = AI_CHAT_PROVIDERS.map((id) => {
     const rec = all.find((x) => x.id === id);
+    const localEndpoint =
+      id === "ollama"
+        ? rec?.endpointUrl || process.env.OLLAMA_BASE_URL?.trim()
+        : id === "llama_cpp"
+        ? rec?.endpointUrl || process.env.LLAMA_CPP_BASE_URL?.trim()
+        : rec?.endpointUrl;
     const hasSecret =
       id === "gemini"
         ? Boolean(getGeminiApiKey() || getDecryptedSecret("gemini")?.apiKey)
         : id === "ollama"
-        ? Boolean((rec?.connected || process.env.OLLAMA_BASE_URL?.trim()) && (rec?.endpointUrl || process.env.OLLAMA_BASE_URL?.trim()))
+        ? Boolean((rec?.connected || process.env.OLLAMA_BASE_URL?.trim()) && localEndpoint)
+        : id === "llama_cpp"
+        ? Boolean((rec?.connected || process.env.LLAMA_CPP_BASE_URL?.trim()) && localEndpoint)
         : id === "opensource_llm"
         ? Boolean(rec?.connected && rec?.endpointUrl)
         : Boolean(rec?.connected && getDecryptedSecret(id)?.apiKey);
+    const isTrulyLocal =
+      (id === "ollama" || id === "llama_cpp") && isLoopbackLocalEndpoint(localEndpoint);
     return {
       id,
       name: rec?.name ?? id,
@@ -243,17 +339,35 @@ export function resolveModelCandidates(params: {
       enabled: rec?.enabled ?? true,
       canGenerate: rec?.permissions.generateContent ?? true,
       model: rec?.modelName || getDefaultModelForProvider(id),
+      isTrulyLocal,
     };
+  });
+
+  // OFFLINE MODE: Strictly permit ONLY verified localhost local engines; NEVER cloud APIs.
+  const modeFiltered = activeProviders.filter((p) => {
+    if (operatingMode === "offline") return p.isTrulyLocal;
+    if (operatingMode === "online") return !p.isTrulyLocal;
+    return true;
   });
 
   const pref = params.preference;
   if (pref?.mode === "locked" && pref.provider) {
-    const target = activeProviders.find((p) => p.id === pref.provider);
-    if (!target || !target.connected) {
+    const target = modeFiltered.find((p) => p.id === pref.provider);
+    if (!target) {
       return {
         locked: true,
         candidates: [],
-        lockedError: `Locked model provider '${target?.name ?? pref.provider}' is not connected. Connect its API key or switch Model Router to Auto.`,
+        lockedError:
+          operatingMode === "offline"
+            ? `Offline mode is active — cloud provider '${pref.provider}' cannot be used without switching to Auto or Online mode.`
+            : `Locked model provider '${pref.provider}' is not available in ${operatingMode} mode.`,
+      };
+    }
+    if (!target.connected) {
+      return {
+        locked: true,
+        candidates: [],
+        lockedError: `Locked model provider '${target.name}' is not connected. Connect its API key or switch Model Router to Auto.`,
       };
     }
     if (!target.enabled || !target.canGenerate) {
@@ -275,7 +389,7 @@ export function resolveModelCandidates(params: {
     };
   }
 
-  const usable = activeProviders.filter((p) => p.connected && p.enabled && p.canGenerate);
+  const usable = modeFiltered.filter((p) => p.connected && p.enabled && p.canGenerate);
   if (usable.length === 0) {
     return { locked: false, candidates: [] };
   }
@@ -291,6 +405,8 @@ export function resolveModelCandidates(params: {
       if (p.id === "groq") score += pref?.speedBias === "fast" ? 45 : 26;
       if (p.id === "deepseek") score += params.needsDeepThinking || params.isCoding ? 38 : 24;
       if (p.id === "mistral") score += params.isCoding ? 30 : 22;
+      if (p.id === "ollama") score += operatingMode === "offline" ? 50 : 20;
+      if (p.id === "llama_cpp") score += operatingMode === "offline" ? 48 : 19;
       if (params.hasImages && (p.id === "gemini" || p.id === "openai" || p.id === "anthropic")) {
         score += 25;
       }
@@ -425,7 +541,7 @@ async function streamOpenAiCompatibleProvider(params: {
   onChunk: (text: string) => void;
 }): Promise<void> {
   const validated =
-    params.providerId === "ollama"
+    params.providerId === "ollama" || params.providerId === "llama_cpp"
       ? validateOllamaEndpointUrl(params.endpointBase)
       : validateExternalEndpointUrl(params.endpointBase);
   const cleanBase = validated.toString().replace(/\/+$/, "");
@@ -764,10 +880,30 @@ export async function executeRoutedChat(params: {
   messages: ChatMessageInput[];
   webContext?: string;
   autoDeepThinking: boolean;
+  preference?: ModelRouterPreference;
+  forceOffline?: boolean;
   signal?: AbortSignal;
   onThought?: (text: string) => void;
   onChunk: (text: string) => void;
 }): Promise<void> {
+  if (isOfflinePolicyActive(params.preference, params.forceOffline)) {
+    const rec = getIntegrationRecord(params.provider);
+    const localBase =
+      params.provider === "ollama"
+        ? process.env.OLLAMA_BASE_URL?.trim() || rec?.endpointUrl
+        : params.provider === "llama_cpp"
+        ? process.env.LLAMA_CPP_BASE_URL?.trim() || rec?.endpointUrl
+        : undefined;
+    const allowedLocal =
+      (params.provider === "ollama" || params.provider === "llama_cpp") &&
+      isLoopbackLocalEndpoint(localBase);
+    if (!allowedLocal) {
+      throw new Error(
+        `Offline mode is active: external AI provider '${params.provider}' is blocked.`
+      );
+    }
+  }
+
   const startedAt = Date.now();
   let firstByteMs: number | null = null;
   let emittedAny = false;
@@ -909,15 +1045,25 @@ export async function executeRoutedChat(params: {
             mistral: "https://api.mistral.ai/v1",
             deepseek: "https://api.deepseek.com/v1",
             ollama: process.env.OLLAMA_BASE_URL?.trim() || "http://127.0.0.1:11434",
+            llama_cpp: process.env.LLAMA_CPP_BASE_URL?.trim() || "http://127.0.0.1:8080",
           };
           const base =
-            (params.provider === "ollama" ? process.env.OLLAMA_BASE_URL?.trim() : undefined) ||
+            (params.provider === "ollama"
+              ? process.env.OLLAMA_BASE_URL?.trim()
+              : params.provider === "llama_cpp"
+              ? process.env.LLAMA_CPP_BASE_URL?.trim()
+              : undefined) ||
             rec?.endpointUrl ||
             defaultEndpoints[params.provider];
           if (!base) {
             throw new Error(`Endpoint URL missing for ${params.provider}.`);
           }
-          if (!secret?.apiKey && params.provider !== "opensource_llm" && params.provider !== "ollama") {
+          if (
+            !secret?.apiKey &&
+            params.provider !== "opensource_llm" &&
+            params.provider !== "ollama" &&
+            params.provider !== "llama_cpp"
+          ) {
             throw new Error(`API key missing for ${params.provider}.`);
           }
           await streamOpenAiCompatibleProvider({

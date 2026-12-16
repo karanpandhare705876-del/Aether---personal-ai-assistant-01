@@ -10,7 +10,11 @@ import {
   listIdeProjects,
   runIdeCommand,
 } from "./ideWorkspace.ts";
-import { executeStructuredProviderTurn, resolveModelCandidates } from "./modelRouter.ts";
+import {
+  executeStructuredProviderTurn,
+  isOfflinePolicyActive,
+  resolveModelCandidates,
+} from "./modelRouter.ts";
 import {
   evaluateActionSafety,
   getEmergencyStopState,
@@ -67,7 +71,32 @@ export const SPECIALIST_AGENT_ROLES: Array<{
 ];
 
 export function listSpecialistAgentRoles() {
-  return SPECIALIST_AGENT_ROLES;
+  return SPECIALIST_AGENT_ROLES.map((r) => ({
+    ...r,
+    specialty: r.summary,
+    tools: r.sharedTools,
+    worksOffline: r.role !== "Research",
+    enabled: !diskState.disabledAgentRoles.includes(r.role),
+  }));
+}
+
+export function setSpecialistAgentRoleEnabled(role: string, enabled: boolean) {
+  const cleanRole = role.trim();
+  const matched = SPECIALIST_AGENT_ROLES.find(
+    (r) => r.role.toLowerCase() === cleanRole.toLowerCase()
+  );
+  if (!matched) {
+    throw new Error(`Unknown specialist agent role '${role}'.`);
+  }
+  if (enabled) {
+    diskState.disabledAgentRoles = diskState.disabledAgentRoles.filter(
+      (r) => r !== matched.role
+    );
+  } else if (!diskState.disabledAgentRoles.includes(matched.role)) {
+    diskState.disabledAgentRoles.push(matched.role);
+  }
+  saveWorkerState();
+  return listSpecialistAgentRoles();
 }
 
 export interface AutonomousJob {
@@ -174,6 +203,7 @@ interface WorkerDiskState {
   jobs: AutonomousJob[];
   customAgents: CustomAgentDefinition[];
   eventRules: EventWorkflowRule[];
+  disabledAgentRoles: string[];
   evolutionCycleCount: number;
   lastEvolutionAt: number;
   twin: CognitiveTwinMetrics;
@@ -187,6 +217,7 @@ const DEFAULT_STATE: WorkerDiskState = {
   jobs: [],
   customAgents: [],
   eventRules: [],
+  disabledAgentRoles: [],
   evolutionCycleCount: 0,
   lastEvolutionAt: Date.now(),
   twin: {
@@ -215,6 +246,9 @@ let diskState: WorkerDiskState = (() => {
           : [],
         customAgents: Array.isArray(parsed.customAgents) ? parsed.customAgents : [],
         eventRules: Array.isArray(parsed.eventRules) ? parsed.eventRules : [],
+        disabledAgentRoles: Array.isArray(parsed.disabledAgentRoles)
+          ? parsed.disabledAgentRoles.filter((r): r is string => typeof r === "string")
+          : [],
         evolutionCycleCount:
           typeof parsed.evolutionCycleCount === "number" ? parsed.evolutionCycleCount : 0,
         lastEvolutionAt:
@@ -504,21 +538,27 @@ async function runJobPipeline(jobId: string, approvedOverride = false): Promise<
         step.status = "completed";
         job.logs.push(`[${new Date().toISOString()}] Step 1 OK: ${step.output.slice(0, 180)}`);
       } else if (step.title.toLowerCase().includes("web evidence")) {
-        const res = await performLiveWebSearch(job.goal);
-        if (res.results.length > 0) {
-          collectedSearchSummary = res.results
-            .slice(0, 4)
-            .map((r) => `- ${r.title} (${r.reliabilityScore ?? 65}/100): ${r.url}`)
-            .join("\n");
-          step.output = `Collected ${res.results.length} verified source(s).\n${collectedSearchSummary}`;
+        if (isOfflinePolicyActive()) {
+          step.output = "Offline mode active: live web evidence search skipped.";
+          step.status = "completed";
+          job.logs.push(`[${new Date().toISOString()}] Web Evidence Step skipped (Offline Mode)`);
         } else {
-          step.output =
-            res.errors.length > 0
-              ? `No external search sources reachable (${res.errors[0]}).`
-              : "No matching external search entries returned.";
+          const res = await performLiveWebSearch(job.goal);
+          if (res.results.length > 0) {
+            collectedSearchSummary = res.results
+              .slice(0, 4)
+              .map((r) => `- ${r.title} (${r.reliabilityScore ?? 65}/100): ${r.url}`)
+              .join("\n");
+            step.output = `Collected ${res.results.length} verified source(s).\n${collectedSearchSummary}`;
+          } else {
+            step.output =
+              res.errors.length > 0
+                ? `No external search sources reachable (${res.errors[0]}).`
+                : "No matching external search entries returned.";
+          }
+          step.status = "completed";
+          job.logs.push(`[${new Date().toISOString()}] Web Evidence Step OK (${res.results.length} sources)`);
         }
-        step.status = "completed";
-        job.logs.push(`[${new Date().toISOString()}] Web Evidence Step OK (${res.results.length} sources)`);
       } else if (
         step.title.toLowerCase().includes("synthesize") ||
         step.title.toLowerCase().includes("await human approval")
@@ -527,7 +567,7 @@ async function runJobPipeline(jobId: string, approvedOverride = false): Promise<
           hasImages: false,
           needsDeepThinking: true,
           isCoding: /\b(code|api|typescript|bug)\b/i.test(job.goal),
-          forceOffline: false,
+          forceOffline: isOfflinePolicyActive(),
         });
         const primary = routing.candidates[0];
         const roleLabel = job.agentRole ?? "Research";
@@ -607,6 +647,11 @@ export function createAutonomousJob(params: {
   }
   const mode = params.mode ?? "goal";
   const agentRole = params.agentRole?.trim() || (mode === "research" ? "Research" : "Coding");
+  if (diskState.disabledAgentRoles.includes(agentRole)) {
+    throw new Error(
+      `Specialist agent role '${agentRole}' is currently disabled. Enable it in Cognitive OS -> Goals & 12 Agents before dispatching.`
+    );
+  }
   const safety = evaluateActionSafety({ action: `create_${mode}_job`, prompt: goal });
   const now = Date.now();
   const job: AutonomousJob = {
@@ -760,7 +805,7 @@ export async function proposeWorkflowImprovement(params: {
     hasImages: false,
     needsDeepThinking: true,
     isCoding: false,
-    forceOffline: false,
+    forceOffline: isOfflinePolicyActive(),
   });
   const primary = routing.candidates[0];
 

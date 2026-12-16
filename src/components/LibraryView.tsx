@@ -23,6 +23,7 @@ import {
   analyzeDatasetContent,
   buildKnowledgeGraph,
 } from "../architecture/aetherCapabilities";
+import { apiUrl } from "../utils/apiClient";
 
 interface LibraryViewProps {
   items: LibraryItem[];
@@ -47,6 +48,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [query, setQuery] = useState("");
   const [previewItem, setPreviewItem] = useState<LibraryItem | null>(null);
   const [dataReport, setDataReport] = useState<DataSummaryReport | null>(null);
+  const [uploadNotice, setUploadNotice] = useState<{ type: "ok" | "error"; text: string } | null>(null);
+  const [uploading, setUploading] = useState(false);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
 
   const filtered = useMemo(() => {
@@ -91,37 +94,114 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   const handleDirectUpload = async (fileList: FileList | null) => {
     if (!fileList || !onSaveItem) return;
-    for (const file of Array.from(fileList)) {
-      const id = `lib-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      if (file.type.startsWith("image/")) {
-        const dataUrl = await new Promise<string>((resolve) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result ?? ""));
-          reader.readAsDataURL(file);
-        });
-        onSaveItem({
-          id,
-          name: file.name,
-          kind: "image",
-          mimeType: file.type,
-          sizeBytes: file.size,
-          dataUrl,
-          source: "upload",
-          createdAt: Date.now(),
-        });
-      } else {
-        const textContent = await file.text();
-        onSaveItem({
-          id,
-          name: file.name,
-          kind: "document",
-          mimeType: file.type || "text/plain",
-          sizeBytes: file.size,
-          textContent: textContent.slice(0, 140000),
-          source: "upload",
-          createdAt: Date.now(),
-        });
+    setUploading(true);
+    setUploadNotice(null);
+    try {
+      for (const file of Array.from(fileList)) {
+        const id = `lib-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        if (file.type.startsWith("image/")) {
+          const dataUrl = await new Promise<string>((resolve) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result ?? ""));
+            reader.readAsDataURL(file);
+          });
+          onSaveItem({
+            id,
+            name: file.name,
+            kind: "image",
+            mimeType: file.type,
+            sizeBytes: file.size,
+            dataUrl,
+            source: "upload",
+            createdAt: Date.now(),
+          });
+          setUploadNotice({
+            type: "ok",
+            text: `Saved image "${file.name}" into Library.`,
+          });
+          continue;
+        }
+
+        const isBinaryDoc = /\.(pdf|docx|zip)$/i.test(file.name);
+        if (isBinaryDoc) {
+          const dataUrl = await new Promise<string>((resolve) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result ?? ""));
+            reader.readAsDataURL(file);
+          });
+          const base64Data = dataUrl.includes(",") ? dataUrl.split(",")[1] : dataUrl;
+          const resp = await fetch(apiUrl("/api/learning/universal/ingest-file"), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              filename: file.name,
+              base64Data,
+            }),
+          });
+          const payload = (await resp.json()) as {
+            ok?: boolean;
+            error?: string;
+            summary?: {
+              format: string;
+              created: number;
+              updated: number;
+              duplicatesSkipped: number;
+              extractedPreview?: string;
+            };
+          };
+          if (!resp.ok || !payload.summary) {
+            throw new Error(payload.error || `Could not extract text from ${file.name}.`);
+          }
+          onSaveItem({
+            id,
+            name: file.name,
+            kind: "document",
+            mimeType: file.type || `application/${payload.summary.format}`,
+            sizeBytes: file.size,
+            textContent: (payload.summary.extractedPreview || "").slice(0, 140000),
+            source: "upload",
+            createdAt: Date.now(),
+          });
+          setUploadNotice({
+            type: "ok",
+            text: `Extracted "${file.name}" (${payload.summary.format.toUpperCase()}) into Library & Shared Knowledge DB (${payload.summary.created} new, ${payload.summary.updated} updated). Retrieval memory updated; base LLM weights are unchanged.`,
+          });
+        } else {
+          const textContent = await file.text();
+          onSaveItem({
+            id,
+            name: file.name,
+            kind: "document",
+            mimeType: file.type || "text/plain",
+            sizeBytes: file.size,
+            textContent: textContent.slice(0, 140000),
+            source: "upload",
+            createdAt: Date.now(),
+          });
+          // Also index plain text / MD / CSV / JSON into Universal Knowledge DB if supported extension
+          if (/\.(txt|md|csv|json)$/i.test(file.name) && textContent.trim().length >= 15) {
+            void fetch(apiUrl("/api/learning/universal/ingest-file"), {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                filename: file.name,
+                contentText: textContent.slice(0, 140000),
+              }),
+            }).catch(() => {});
+          }
+          setUploadNotice({
+            type: "ok",
+            text: `Saved "${file.name}" to Library & searchable Knowledge context.`,
+          });
+        }
       }
+    } catch (err) {
+      setUploadNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : "Document upload failed.",
+      });
+    } finally {
+      setUploading(false);
     }
   };
 
@@ -152,11 +232,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               <>
                 <button
                   type="button"
+                  disabled={uploading}
                   onClick={() => uploadInputRef.current?.click()}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs font-semibold text-black hover:bg-neutral-200 cursor-pointer"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs font-semibold text-black hover:bg-neutral-200 disabled:opacity-50 cursor-pointer"
                 >
                   <Upload className="h-3.5 w-3.5" />
-                  <span>Upload</span>
+                  <span>{uploading ? "Extracting..." : "Upload"}</span>
                 </button>
                 <input
                   ref={uploadInputRef}
@@ -196,6 +277,25 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </div>
           </div>
         </div>
+
+        {uploadNotice && (
+          <div
+            className={`flex items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-xs ${
+              uploadNotice.type === "ok"
+                ? "border-neutral-700 bg-[#141416] text-neutral-100"
+                : "border-rose-500/40 bg-rose-950/30 text-rose-200"
+            }`}
+          >
+            <span>{uploadNotice.text}</span>
+            <button
+              type="button"
+              onClick={() => setUploadNotice(null)}
+              className="text-neutral-400 hover:text-white cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
 
         {filter === "graph" ? (
           <section className="rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-5 space-y-4">

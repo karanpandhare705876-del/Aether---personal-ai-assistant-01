@@ -14,7 +14,11 @@ import {
   Trash2,
   Upload,
   User,
+  GitBranch,
+  FileArchive,
+  RefreshCw,
 } from "lucide-react";
+import { authFetch } from "../utils/apiClient";
 import {
   AetherMemoryPreferences,
   ChatConversation,
@@ -80,6 +84,42 @@ export const DataControlCenterView: React.FC<DataControlCenterViewProps> = ({
   const [browserNotifPermission, setBrowserNotifPermission] = useState<string>(() =>
     typeof window !== "undefined" && "Notification" in window ? Notification.permission : "unsupported"
   );
+  const [gitStatus, setGitStatus] = useState<{
+    gitInitialized: boolean;
+    branch: string | null;
+    lastCommit: string | null;
+    dirtyCount: number;
+    safeForGithubPush: boolean;
+    warnings: string[];
+  } | null>(null);
+  const [zipBase64Pending, setZipBase64Pending] = useState<string | null>(null);
+  const [zipImportReport, setZipImportReport] = useState<{
+    ok: boolean;
+    appliedRestore: boolean;
+    fileCount: number;
+    restoredCount: number;
+    skippedSensitiveCount: number;
+    backupDirectory: string | null;
+    missingCoreFiles: string[];
+    unsafeEntries: string[];
+    warnings: string[];
+    errors: string[];
+    verification: { summary: string };
+    packageInfo: { name?: string; version?: string; dependenciesCount: number } | null;
+  } | null>(null);
+  const [zipBusy, setZipBusy] = useState(false);
+
+  const loadGitStatus = async () => {
+    try {
+      const resp = await authFetch("/api/system/git-status");
+      if (resp.ok) {
+        const d = (await resp.json()) as { status?: typeof gitStatus };
+        if (d.status) setGitStatus(d.status);
+      }
+    } catch {
+      // Ignore offline check error
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -93,6 +133,7 @@ export const DataControlCenterView: React.FC<DataControlCenterViewProps> = ({
       .catch(() => {
         // Ignore offline initial fetch
       });
+    void loadGitStatus();
     return () => {
       active = false;
     };
@@ -220,6 +261,52 @@ export const DataControlCenterView: React.FC<DataControlCenterViewProps> = ({
   const handleClearPluginLogs = async () => {
     await fetch("/api/plugins/logs", { method: "DELETE" });
     setNotice("Cleared server plugin audit logs.");
+  };
+
+  const handleValidateProjectZip = async (file: File | null, applyRestore = false) => {
+    if (!file && !zipBase64Pending) return;
+    setZipBusy(true);
+    try {
+      let b64 = zipBase64Pending || "";
+      if (file) {
+        const dataUrl = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result ?? ""));
+          reader.readAsDataURL(file);
+        });
+        b64 = dataUrl.includes(",") ? dataUrl.split(",")[1] : dataUrl;
+        setZipBase64Pending(b64);
+      }
+      const resp = await authFetch("/api/system/import-zip", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          zipBase64: b64,
+          applyRestore,
+          runTypecheck: applyRestore,
+        }),
+      });
+      const data = (await resp.json()) as {
+        report?: typeof zipImportReport;
+        error?: string;
+      };
+      if (data.report) {
+        setZipImportReport(data.report);
+        setNotice(
+          data.report.appliedRestore
+            ? `Restored ${data.report.restoredCount} verified files safely (rollback saved to ${data.report.backupDirectory}).`
+            : data.report.ok
+            ? `Validated ${data.report.fileCount} files in ZIP archive (dry run passed).`
+            : `ZIP validation found ${data.report.errors.length} issue(s).`
+        );
+      } else {
+        throw new Error(data.error || "ZIP validation failed.");
+      }
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "Project ZIP import check failed.");
+    } finally {
+      setZipBusy(false);
+    }
   };
 
   return (
@@ -469,6 +556,90 @@ export const DataControlCenterView: React.FC<DataControlCenterViewProps> = ({
                     <RotateCcw className="h-3.5 w-3.5" />
                     <span>Clear Plugin Logs</span>
                   </button>
+                </div>
+
+                {/* GitHub Portability & Project ZIP Import Validator */}
+                <div className="rounded-xl border border-neutral-800 bg-black p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-medium text-white">
+                      <GitBranch className="h-3.5 w-3.5 text-emerald-400" />
+                      <span>GitHub &amp; Project ZIP Portability</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void loadGitStatus()}
+                        className="inline-flex items-center gap-1 rounded-lg border border-neutral-800 px-2.5 py-1 text-[11px] text-neutral-300 hover:border-neutral-600 cursor-pointer"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        <span>Check Git</span>
+                      </button>
+                      <label className="inline-flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-black hover:bg-neutral-200 cursor-pointer">
+                        <FileArchive className="h-3 w-3" />
+                        <span>{zipBusy ? "Checking..." : "Validate Project ZIP"}</span>
+                        <input
+                          type="file"
+                          accept=".zip,application/zip"
+                          className="hidden"
+                          onChange={(e) => {
+                            void handleValidateProjectZip(e.target.files?.[0] ?? null, false);
+                            e.target.value = "";
+                          }}
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  {gitStatus && (
+                    <div className="text-[11px] text-neutral-400 space-y-1">
+                      <div>
+                        Safety Status:{" "}
+                        <span className={gitStatus.safeForGithubPush ? "text-emerald-400 font-medium" : "text-amber-300 font-medium"}>
+                          {gitStatus.safeForGithubPush ? "Safe for GitHub Push (zero secrets tracked)" : "Needs Attention"}
+                        </span>
+                        {gitStatus.branch ? ` · Branch: ${gitStatus.branch} (${gitStatus.dirtyCount} changed)` : ""}
+                      </div>
+                      {gitStatus.warnings.slice(0, 2).map((w, idx) => (
+                        <div key={idx} className="text-neutral-500">• {w}</div>
+                      ))}
+                    </div>
+                  )}
+
+                  {zipImportReport && (
+                    <div className="rounded-lg border border-neutral-800 bg-[#0d0d0f] p-3 text-[11px] space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className={zipImportReport.ok ? "text-emerald-300 font-semibold" : "text-rose-300 font-semibold"}>
+                          {zipImportReport.ok
+                            ? `Validated ${zipImportReport.fileCount} safe source files`
+                            : `Rejected (${zipImportReport.errors.length} error)`}
+                        </span>
+                        {zipImportReport.packageInfo && (
+                          <span className="font-mono text-neutral-400">
+                            {zipImportReport.packageInfo.name}@{zipImportReport.packageInfo.version} ({zipImportReport.packageInfo.dependenciesCount} deps)
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-neutral-400">{zipImportReport.verification.summary}</div>
+                      {zipImportReport.errors.map((errText, idx) => (
+                        <div key={idx} className="text-rose-300">• {errText}</div>
+                      ))}
+                      {zipImportReport.warnings.map((warnText, idx) => (
+                        <div key={idx} className="text-amber-300">• {warnText}</div>
+                      ))}
+                      {zipImportReport.ok && !zipImportReport.appliedRestore && zipBase64Pending && (
+                        <div className="pt-1">
+                          <button
+                            type="button"
+                            disabled={zipBusy}
+                            onClick={() => void handleValidateProjectZip(null, true)}
+                            className="rounded-lg bg-emerald-500 px-3 py-1 font-semibold text-black hover:bg-emerald-400 cursor-pointer"
+                          >
+                            Restore Verified Files (with Rollback Backup)
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             </section>

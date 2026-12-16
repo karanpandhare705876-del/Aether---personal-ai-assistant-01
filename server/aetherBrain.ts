@@ -16,6 +16,7 @@ import {
   type ChatMessageInput,
   classifyRouterError,
   executeRoutedChat,
+  isOfflinePolicyActive,
   type ModelRouterPreference,
 } from "./modelRouter.ts";
 import { recordUserContextSnapshot } from "./proactiveEngine.ts";
@@ -805,7 +806,13 @@ export async function executeAetherBrainTurn(
     hasKnowledgeContext: Boolean((params.knowledgeContext || "").trim()),
   });
 
+  const isStrictOffline = isOfflinePolicyActive(
+    params.modelRouterPref,
+    params.forceOffline
+  );
+
   const willSearchWeb =
+    !isStrictOffline &&
     (Boolean(params.forceWebSearch) || preCap.needsWebResearch) &&
     !preComm.isLanguageCoaching &&
     !preComm.isIdentityQuery &&
@@ -826,8 +833,8 @@ export async function executeAetherBrainTurn(
   const plan = await orchestrateIntelligenceTurn({
     prompt: lastUserMsg,
     deepThinking: Boolean(params.deepThinking),
-    webSearch: params.webSearch !== false,
-    forceWebSearch: Boolean(params.forceWebSearch),
+    webSearch: isStrictOffline ? false : params.webSearch !== false,
+    forceWebSearch: isStrictOffline ? false : Boolean(params.forceWebSearch),
     hasAttachments,
     hasImages,
     memoryContext: combinedMemoryContext,
@@ -836,7 +843,7 @@ export async function executeAetherBrainTurn(
     feedbackGuidance: params.feedbackGuidance,
     userProfile: params.userProfile,
     modelRouterPref: params.modelRouterPref,
-    forceOffline: Boolean(params.forceOffline),
+    forceOffline: isStrictOffline,
     voiceIdentity: normalizedVoice,
     activeCompanion: params.activeCompanion,
     history: historyTurns,
@@ -902,7 +909,7 @@ export async function executeAetherBrainTurn(
     params.onState?.("learning");
     const outcome = await executeLearningWorkflowForSubject({
       subject: commAnalysis.learnSubject,
-      performWebLookup: params.webSearch !== false && !params.forceOffline,
+      performWebLookup: params.webSearch !== false && !isStrictOffline,
       signal: params.signal,
     });
 
@@ -1049,7 +1056,12 @@ export async function executeAetherBrainTurn(
     }
 
     try {
-      const providerMode = `online-${candidate.provider}`;
+      const providerMode =
+        candidate.provider === "ollama"
+          ? "offline-ollama"
+          : candidate.provider === "llama_cpp"
+          ? "offline-llama-cpp"
+          : `online-${candidate.provider}`;
       params.onMeta?.({
         providerMode,
         activeProvider: candidate.provider,
@@ -1205,9 +1217,9 @@ export async function executeAetherBrainTurn(
       detectedLanguage: plan.detectedLanguage,
       enginesUsed: enginesWithBrain,
       webResults: liveResults,
-      error: params.forceOffline
-        ? "Offline local mode is active, and this request requires a connected language model. Turn off Offline Only or connect an AI provider in Plugins & APIs."
-        : "No online language model is configured yet. Connect an AI provider (Gemini, OpenAI, Anthropic, OpenRouter, Groq, or DeepSeek) in Plugins & APIs, or configure a server key.",
+      error: isStrictOffline
+        ? "Offline mode is active and no local generative model (WebLLM in browser, Ollama, or llama.cpp) is currently running. Load a WebLLM model in AI Models & Smart Router or start Ollama/llama.cpp locally."
+        : "No online language model is configured yet. Connect an AI provider (Gemini, OpenAI, Anthropic, OpenRouter, Groq, or DeepSeek) in Plugins & APIs, or load a local WebLLM model in AI Models & Smart Router.",
       errorCode: "NO_PROVIDER_CONFIGURED",
     };
   }

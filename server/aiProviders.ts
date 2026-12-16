@@ -1,6 +1,10 @@
 import { getAiClient, getGeminiApiKey } from "./gemini.ts";
 import { getDecryptedSecret, getIntegrationRecord, listIntegrations } from "./integrationsVault.ts";
-import { executeStructuredProviderTurn, resolveModelCandidates } from "./modelRouter.ts";
+import {
+  executeStructuredProviderTurn,
+  isOfflinePolicyActive,
+  resolveModelCandidates,
+} from "./modelRouter.ts";
 import {
   compareAndRecommendOptions,
   isComparisonOrRecommendationQuery,
@@ -33,6 +37,7 @@ export interface ProviderStatus {
     mistral: boolean;
     deepseek: boolean;
     ollama: boolean;
+    llama_cpp?: boolean;
     opensource_llm: boolean;
   };
   capabilities: {
@@ -69,6 +74,7 @@ export function getProviderHealth(): ProviderStatus {
     mistral: isReady("mistral"),
     deepseek: isReady("deepseek"),
     ollama: isReady("ollama"),
+    llama_cpp: isReady("llama_cpp"),
     opensource_llm: isReady("opensource_llm"),
   };
 
@@ -250,15 +256,16 @@ export async function runLiveSearchWithSynthesis(
     .filter(Boolean)
     .join("\n");
 
+  const offline = isOfflinePolicyActive();
   const routing = resolveModelCandidates({
     hasImages: false,
     needsDeepThinking: wantsComparison,
     isCoding: live.intent === "code_repo",
-    forceOffline: false,
+    forceOffline: offline,
   });
 
   const geminiRec = getIntegrationRecord("gemini");
-  if (getGeminiApiKey() && (geminiRec?.enabled ?? true)) {
+  if (!offline && getGeminiApiKey() && (geminiRec?.enabled ?? true)) {
     try {
       const ai = getAiClient();
       const resp = await ai.models.generateContent({

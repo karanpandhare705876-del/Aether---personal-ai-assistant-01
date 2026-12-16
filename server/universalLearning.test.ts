@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import JSZip from "jszip";
 import {
   buildKnowledgeGraph,
   evaluatePracticeExercise,
@@ -7,6 +8,7 @@ import {
   getMultimodalDatasetRegistry,
   getTrainingPipelineHonestRegistry,
   ingestKnowledgeEntry,
+  ingestStructuredDocument,
   listUniversalDomains,
   registerDynamicDomainOrSkill,
   runIsolatedCodeSandbox,
@@ -120,4 +122,42 @@ test("Expanded dataset covers 18+ core disciplines, Knowledge Graph, Multimodal 
 
   const offlineKnowledge = tryDeterministicLocalUtility("explain stoichiometry reaction thermodynamics");
   assert.ok(offlineKnowledge && offlineKnowledge.content.length > 40);
+});
+
+test("Structured document ingestion supports nested ZIPs, rejects Zip-slip traversal and corrupt archives", async () => {
+  const uniqueMarker = `AetherNestedToken_${Date.now()}`;
+  const innerZip = new JSZip();
+  innerZip.file("inner-spec.txt", `Nested specification note containing ${uniqueMarker} for verification.`);
+  const innerBuf = await innerZip.generateAsync({ type: "nodebuffer" });
+
+  const outerZip = new JSZip();
+  outerZip.file("nested.zip", innerBuf);
+  outerZip.file("../evil-traversal.txt", "Should be rejected by path traversal guard.");
+  outerZip.file("top-note.md", `Top level markdown verification document ${uniqueMarker}.`);
+  const outerB64 = await outerZip.generateAsync({ type: "base64" });
+
+  const summary = await ingestStructuredDocument({
+    filename: "nested-audit.zip",
+    base64Data: outerB64,
+  });
+  assert.ok(summary.created >= 2);
+  assert.ok(summary.rejectedEntries >= 1);
+  assert.ok(summary.extractedPreview?.includes(uniqueMarker));
+
+  // Duplicate ingest skips duplicates cleanly
+  const dupSummary = await ingestStructuredDocument({
+    filename: "nested-audit.zip",
+    base64Data: outerB64,
+  });
+  assert.equal(dupSummary.created, 0);
+  assert.ok(dupSummary.duplicatesSkipped >= 2);
+
+  await assert.rejects(
+    () =>
+      ingestStructuredDocument({
+        filename: "broken.zip",
+        base64Data: Buffer.from("not-a-valid-zip-file").toString("base64"),
+      }),
+    /Invalid or corrupted ZIP archive/i
+  );
 });

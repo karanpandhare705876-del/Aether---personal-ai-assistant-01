@@ -160,8 +160,14 @@ export const aetherModelRouterStore = {
       const raw = localStorage.getItem(ROUTER_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<ModelRouterPreference>;
+        const operatingMode =
+          parsed.operatingMode === "online" || parsed.operatingMode === "offline"
+            ? parsed.operatingMode
+            : "auto";
         return {
           mode: parsed.mode === "locked" ? "locked" : "auto",
+          operatingMode,
+          preferLocalWebLlm: Boolean(parsed.preferLocalWebLlm),
           provider: parsed.provider,
           model: parsed.model,
           speedBias: parsed.speedBias ?? "balanced",
@@ -170,7 +176,12 @@ export const aetherModelRouterStore = {
     } catch {
       // Ignore storage error
     }
-    return { mode: "auto", speedBias: "balanced" };
+    return {
+      mode: "auto",
+      operatingMode: "auto",
+      preferLocalWebLlm: false,
+      speedBias: "balanced",
+    };
   },
 
   save(pref: ModelRouterPreference): void {

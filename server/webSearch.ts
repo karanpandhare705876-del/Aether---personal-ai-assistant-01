@@ -3,6 +3,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { getDecryptedSecret, getIntegrationRecord } from "./integrationsVault.ts";
+import { getServerOperatingMode } from "./modelRouter.ts";
 
 export type SearchSourceName =
   | "Wikipedia"
@@ -734,6 +735,14 @@ export async function readPublicWebpage(
   rawUrl: string,
   signal?: AbortSignal
 ): Promise<WebpageReadResult> {
+  if (getServerOperatingMode() === "offline") {
+    return {
+      ok: false,
+      url: rawUrl,
+      reason: "Offline mode is active: external webpage requests are blocked.",
+    };
+  }
+
   const cached = pageReadCache.get(rawUrl);
   if (cached && cached.expiresAt > Date.now()) {
     return cached.data;
@@ -2393,6 +2402,22 @@ export async function performLiveWebSearch(
   const intent = classifySearchIntent(query);
   const language = detectQueryLanguage(query);
   const freshRequested = opts.bypassCache || isFreshSearchRequested(query);
+
+  if (getServerOperatingMode() === "offline") {
+    return {
+      query,
+      intent,
+      language,
+      subQueries: [],
+      providersQueried: [],
+      providersSucceeded: [],
+      results: [],
+      errors: ["Offline mode is active: external live web search is blocked."],
+      conflictNotes: [],
+      cacheHit: false,
+      fetchedAt: Date.now(),
+    };
+  }
 
   if (!query) {
     return {

@@ -11,14 +11,33 @@ import {
   Sparkles,
   Trash2,
   Zap,
+  HardDrive,
+  Wifi,
+  WifiOff,
+  Download,
+  Square,
 } from "lucide-react";
 import {
   AiChatProviderId,
   IntegrationItem,
   IntegrationProviderId,
   ModelRouterPreference,
+  RouterOperatingMode,
   RoutedModelCandidate,
+  WebGpuHardwareReport,
+  WebLlmCatalogModel,
+  WebLlmRuntimeStatus,
 } from "../types/aether";
+import { authFetch } from "../utils/apiClient";
+import {
+  cancelOrUnloadWebLlm,
+  deleteWebLlmCachedModel,
+  getWebLlmStatus,
+  inspectWebGpuHardware,
+  listWebLlmCatalog,
+  loadWebLlmModel,
+  subscribeWebLlmStatus,
+} from "../utils/webLlmEngine";
 
 interface ModelsRouterViewProps {
   routerPref: ModelRouterPreference;
@@ -35,6 +54,7 @@ const AI_PROVIDER_IDS: AiChatProviderId[] = [
   "mistral",
   "deepseek",
   "ollama",
+  "llama_cpp",
   "opensource_llm",
 ];
 
@@ -45,6 +65,7 @@ const DEFAULT_ENDPOINTS: Partial<Record<AiChatProviderId, string>> = {
   mistral: "https://api.mistral.ai/v1",
   deepseek: "https://api.deepseek.com/v1",
   ollama: "http://127.0.0.1:11434",
+  llama_cpp: "http://127.0.0.1:8080",
 };
 
 export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
@@ -78,13 +99,22 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
     }>
   >([]);
 
+  const [hardwareReport, setHardwareReport] = useState<WebGpuHardwareReport | null>(null);
+  const [webLlmCatalog, setWebLlmCatalog] = useState<WebLlmCatalogModel[]>([]);
+  const [webLlmStatus, setWebLlmStatus] = useState<WebLlmRuntimeStatus>(() => getWebLlmStatus());
+  const [webLlmBusyId, setWebLlmBusyId] = useState<string | null>(null);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [intResp, routerResp] = await Promise.all([
-        fetch("/api/integrations"),
-        fetch("/api/models/router"),
+      const [intResp, routerResp, hw] = await Promise.all([
+        authFetch("/api/integrations"),
+        authFetch("/api/models/router"),
+        inspectWebGpuHardware(true),
       ]);
+      setHardwareReport(hw);
+      const catalog = await listWebLlmCatalog(hw);
+      setWebLlmCatalog(catalog);
       if (intResp.ok) {
         const d = (await intResp.json()) as { integrations?: IntegrationItem[] };
         setIntegrations(d.integrations ?? []);
@@ -101,6 +131,12 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    return subscribeWebLlmStatus((nextStatus) => {
+      setWebLlmStatus(nextStatus);
+    });
+  }, []);
 
   const modelProviders = useMemo(
     () =>
@@ -131,7 +167,7 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
     setBusyId(editingId);
     setFeedback(null);
     try {
-      const resp = await fetch("/api/integrations/connect", {
+      const resp = await authFetch("/api/integrations/connect", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -170,7 +206,7 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
     setTestingId(id);
     setFeedback(null);
     try {
-      const resp = await fetch("/api/integrations/test", {
+      const resp = await authFetch("/api/integrations/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id }),
@@ -201,7 +237,7 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
     setFetchingModelsId(id);
     setFeedback(null);
     try {
-      const resp = await fetch(`/api/models/list/${id}`);
+      const resp = await authFetch(`/api/models/list/${id}`);
       const data = (await resp.json()) as {
         models?: string[];
         live?: boolean;
@@ -229,7 +265,7 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
   const handleToggleEnabled = async (item: IntegrationItem) => {
     setBusyId(item.id);
     try {
-      const resp = await fetch("/api/integrations/toggle", {
+      const resp = await authFetch("/api/integrations/toggle", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: item.id, enabled: !item.enabled }),
@@ -243,30 +279,78 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
     }
   };
 
-  const handleDeleteConnection = async (item: IntegrationItem) => {
+  const handleDeleteConnection = async (item: IntegrationItem, fullUninstall = false) => {
     setBusyId(item.id);
     setFeedback(null);
     try {
-      const resp = await fetch("/api/integrations/delete", {
+      const endpoint = fullUninstall ? "/api/integrations/uninstall" : "/api/integrations/delete";
+      const resp = await authFetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: item.id }),
       });
-      const data = (await resp.json()) as { error?: string };
+      const data = (await resp.json()) as { error?: string; clearedLogs?: number };
       if (!resp.ok) throw new Error(data.error || "Could not remove provider.");
       if (routerPref.provider === item.id) {
-        onUpdateRouterPref({ mode: "auto", speedBias: routerPref.speedBias ?? "balanced" });
+        onUpdateRouterPref({
+          ...routerPref,
+          mode: "auto",
+          provider: undefined,
+          model: undefined,
+          speedBias: routerPref.speedBias ?? "balanced",
+        });
       }
-      setFeedback({ type: "ok", text: `Removed saved credentials for ${item.name}.` });
+      setFeedback({
+        type: "ok",
+        text: fullUninstall
+          ? `Uninstalled ${item.name} completely (credentials, permissions, telemetry, and ${data.clearedLogs ?? 0} log entries removed).`
+          : `Removed saved credentials for ${item.name}.`,
+      });
       await loadData();
       onStatusChanged?.();
     } catch (err) {
       setFeedback({
         type: "error",
-        text: err instanceof Error ? err.message : "Delete failed.",
+        text: err instanceof Error ? err.message : "Removal failed.",
       });
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleLoadWebLlm = async (modelId: string) => {
+    setWebLlmBusyId(modelId);
+    setFeedback(null);
+    try {
+      const ok = await loadWebLlmModel(modelId);
+      const catalog = await listWebLlmCatalog(hardwareReport ?? undefined);
+      setWebLlmCatalog(catalog);
+      setFeedback({
+        type: ok ? "ok" : "error",
+        text: ok
+          ? `Loaded ${modelId} into local WebGPU memory. Ready for offline and local inference.`
+          : getWebLlmStatus().lastError || "WebLLM model failed to initialize.",
+      });
+    } finally {
+      setWebLlmBusyId(null);
+    }
+  };
+
+  const handleUnloadWebLlm = async () => {
+    await cancelOrUnloadWebLlm();
+    setFeedback({ type: "ok", text: "Unloaded browser WebLLM model from GPU memory." });
+  };
+
+  const handleDeleteWebLlmCache = async (modelId: string) => {
+    setWebLlmBusyId(modelId);
+    try {
+      await deleteWebLlmCachedModel(modelId);
+      const hw = await inspectWebGpuHardware(true);
+      setHardwareReport(hw);
+      setWebLlmCatalog(await listWebLlmCatalog(hw));
+      setFeedback({ type: "ok", text: `Cleared cached browser weights for ${modelId}.` });
+    } finally {
+      setWebLlmBusyId(null);
     }
   };
 
@@ -276,7 +360,7 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
   ) => {
     const item = integrations.find((x) => x.id === id);
     if (!item || !chosenModel.trim()) return;
-    await fetch("/api/integrations/permissions", {
+    await authFetch("/api/integrations/permissions", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -359,6 +443,7 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
                 type="button"
                 onClick={() =>
                   onUpdateRouterPref({
+                    ...routerPref,
                     mode: "auto",
                     speedBias: routerPref.speedBias ?? "balanced",
                   })
@@ -379,6 +464,7 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
                   const first = connectedChatModels[0];
                   if (!first) return;
                   onUpdateRouterPref({
+                    ...routerPref,
                     mode: "locked",
                     provider: routerPref.provider || first.provider,
                     model: routerPref.model || first.model,
@@ -397,23 +483,88 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
             </div>
           </div>
 
+          {/* 3-Mode Operating Boundary Switch: Auto / Online / Offline */}
+          <div className="rounded-xl border border-neutral-800 bg-black p-3.5 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium text-white">Operating Mode Policy</span>
+              <div className="inline-flex items-center rounded-lg border border-neutral-800 bg-[#0d0d0f] p-0.5">
+                {(
+                  [
+                    { id: "auto", label: "Auto (Hybrid)", icon: Sparkles },
+                    { id: "online", label: "Online Only", icon: Wifi },
+                    { id: "offline", label: "Offline Local Only", icon: WifiOff },
+                  ] as const
+                ).map((opt) => {
+                  const Icon = opt.icon;
+                  const active = (routerPref.operatingMode ?? "auto") === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() =>
+                        onUpdateRouterPref({
+                          ...routerPref,
+                          operatingMode: opt.id as RouterOperatingMode,
+                        })
+                      }
+                      className={`inline-flex min-h-[32px] items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer transition-colors ${
+                        active
+                          ? opt.id === "offline"
+                            ? "bg-amber-400 text-black"
+                            : "bg-white text-black"
+                          : "text-neutral-400 hover:text-white"
+                      }`}
+                    >
+                      <Icon className="h-3 w-3" />
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <p className="text-[11px] text-neutral-400">
+              {(routerPref.operatingMode ?? "auto") === "offline"
+                ? "Strict Offline: All external cloud AI APIs and live web search are blocked. Replies run exclusively through Browser WebLLM, local Ollama, local llama.cpp, or deterministic local tools."
+                : (routerPref.operatingMode ?? "auto") === "online"
+                ? "Online Only: Prioritizes cloud models and live web search connectors."
+                : "Auto Hybrid: Uses local WebLLM (when loaded & preferred), local Ollama/llama.cpp, or cloud APIs cleanly based on availability and task complexity."}
+            </p>
+          </div>
+
           {routerPref.mode === "auto" ? (
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <span className="text-xs text-neutral-400 mr-1">Routing Priority:</span>
-              {(["fast", "balanced", "quality"] as const).map((bias) => (
-                <button
-                  key={bias}
-                  type="button"
-                  onClick={() => onUpdateRouterPref({ ...routerPref, speedBias: bias })}
-                  className={`min-h-[36px] rounded-lg border px-3 py-1 text-xs font-medium capitalize cursor-pointer ${
-                    (routerPref.speedBias ?? "balanced") === bias
-                      ? "border-white bg-white text-black"
-                      : "border-neutral-800 bg-black text-neutral-300 hover:border-neutral-700"
-                  }`}
-                >
-                  {bias === "fast" ? "Fastest Latency" : bias === "quality" ? "Highest Quality" : "Balanced"}
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-neutral-400 mr-1">Routing Priority:</span>
+                {(["fast", "balanced", "quality"] as const).map((bias) => (
+                  <button
+                    key={bias}
+                    type="button"
+                    onClick={() => onUpdateRouterPref({ ...routerPref, speedBias: bias })}
+                    className={`min-h-[36px] rounded-lg border px-3 py-1 text-xs font-medium capitalize cursor-pointer ${
+                      (routerPref.speedBias ?? "balanced") === bias
+                        ? "border-white bg-white text-black"
+                        : "border-neutral-800 bg-black text-neutral-300 hover:border-neutral-700"
+                    }`}
+                  >
+                    {bias === "fast" ? "Fastest Latency" : bias === "quality" ? "Highest Quality" : "Balanced"}
+                  </button>
+                ))}
+              </div>
+
+              <label className="inline-flex items-center gap-2 text-xs text-neutral-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(routerPref.preferLocalWebLlm)}
+                  onChange={(e) =>
+                    onUpdateRouterPref({
+                      ...routerPref,
+                      preferLocalWebLlm: e.target.checked,
+                    })
+                  }
+                  className="h-4 w-4 accent-white"
+                />
+                <span>Prefer loaded Browser WebLLM in Auto mode</span>
+              </label>
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
@@ -458,6 +609,194 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
               </div>
             </div>
           )}
+        </section>
+
+        {/* Browser Local AI Engine: Hardware Inspection + WebLLM Model Manager */}
+        <section className="rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <HardDrive className="h-4 w-4 text-sky-400 shrink-0" />
+              <div>
+                <h2 className="font-display text-sm sm:text-base font-semibold text-white">
+                  Browser Local AI Engine (WebGPU + WebLLM)
+                </h2>
+                <p className="text-[11px] text-neutral-400">
+                  Runs open-weight Qwen, Gemma, Llama &amp; DeepSeek MLC-WebGPU models locally inside your browser. (Use Ollama or llama.cpp below for native GGUF files.)
+                </p>
+              </div>
+            </div>
+
+            {webLlmStatus.state === "downloading" ||
+            webLlmStatus.state === "loading" ||
+            webLlmStatus.state === "ready" ||
+            webLlmStatus.state === "generating" ? (
+              <button
+                type="button"
+                onClick={() => void handleUnloadWebLlm()}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-950/20 px-3 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-950/40 cursor-pointer"
+              >
+                <Square className="h-3 w-3" />
+                <span>
+                  {webLlmStatus.state === "downloading" || webLlmStatus.state === "loading"
+                    ? "Cancel Download"
+                    : "Unload GPU Model"}
+                </span>
+              </button>
+            ) : null}
+          </div>
+
+          {hardwareReport && (
+            <div className="rounded-xl border border-neutral-800 bg-black p-3.5 text-xs space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span
+                  className={`font-semibold ${
+                    hardwareReport.supported ? "text-emerald-300" : "text-amber-300"
+                  }`}
+                >
+                  {hardwareReport.supported
+                    ? `WebGPU Supported · ${hardwareReport.browserLabel}`
+                    : `WebGPU Unavailable · ${hardwareReport.browserLabel}`}
+                </span>
+                <span className="font-mono text-[11px] text-neutral-400">
+                  {hardwareReport.adapterVendor} · {hardwareReport.adapterArchitecture}
+                  {hardwareReport.deviceMemoryGb ? ` · ~${hardwareReport.deviceMemoryGb} GB RAM` : ""}
+                  {hardwareReport.storageAvailableMb !== null
+                    ? ` · ${hardwareReport.storageAvailableMb} MB storage free`
+                    : ""}
+                </span>
+              </div>
+              <p className="text-[11px] text-neutral-400">
+                {hardwareReport.compatibilitySummary}
+              </p>
+            </div>
+          )}
+
+          {(webLlmStatus.state !== "unloaded" || webLlmStatus.lastError) && (
+            <div className="rounded-xl border border-neutral-800 bg-black p-3 space-y-1.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-white">
+                  Runtime Status:{" "}
+                  <span className="font-mono text-sky-300">{webLlmStatus.state}</span>
+                  {webLlmStatus.activeModelId ? ` (${webLlmStatus.activeModelId})` : ""}
+                </span>
+                <span className="font-mono text-[11px] text-neutral-400 tabular-nums">
+                  {Math.round(webLlmStatus.progress * 100)}%
+                </span>
+              </div>
+              {(webLlmStatus.state === "downloading" || webLlmStatus.state === "loading") && (
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-neutral-900">
+                  <div
+                    className="h-full bg-sky-400 transition-all duration-300"
+                    style={{ width: `${Math.max(3, Math.round(webLlmStatus.progress * 100))}%` }}
+                  />
+                </div>
+              )}
+              <div className="text-[11px] text-neutral-400 truncate">
+                {webLlmStatus.lastError || webLlmStatus.progressText}
+              </div>
+              {(webLlmStatus.lastLoadMs !== null ||
+                webLlmStatus.lastLatencyMs !== null ||
+                webLlmStatus.tokensPerSec !== null ||
+                webLlmStatus.measuredHeapMb !== null) && (
+                <div className="flex flex-wrap gap-3 pt-0.5 text-[10px] font-mono text-neutral-500 tabular-nums">
+                  {webLlmStatus.lastLoadMs !== null && <span>Load: {webLlmStatus.lastLoadMs}ms</span>}
+                  {webLlmStatus.lastLatencyMs !== null && <span>Latency: {webLlmStatus.lastLatencyMs}ms</span>}
+                  {webLlmStatus.tokensPerSec !== null && <span>Speed: {webLlmStatus.tokensPerSec} tok/s</span>}
+                  {webLlmStatus.measuredHeapMb !== null && <span>JS Heap: {webLlmStatus.measuredHeapMb} MB</span>}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {webLlmCatalog.map((m) => {
+              const isActive = webLlmStatus.activeModelId === m.modelId && webLlmStatus.state === "ready";
+              const isBusy =
+                webLlmBusyId === m.modelId ||
+                ((webLlmStatus.state === "downloading" || webLlmStatus.state === "loading") &&
+                  webLlmStatus.activeModelId === m.modelId);
+              return (
+                <div
+                  key={m.modelId}
+                  className="rounded-xl border border-neutral-800 bg-black p-3.5 space-y-2.5 text-xs"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-white truncate">{m.displayName}</div>
+                      <div className="font-mono text-[10px] text-neutral-500 truncate">
+                        {m.modelId}
+                      </div>
+                    </div>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium border shrink-0 ${
+                        isActive
+                          ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                          : m.compatibility === "compatible"
+                          ? "border-neutral-700 bg-neutral-900 text-neutral-200"
+                          : m.compatibility === "tight"
+                          ? "border-amber-500/40 bg-amber-950/30 text-amber-300"
+                          : "border-rose-500/35 bg-rose-950/20 text-rose-300"
+                      }`}
+                    >
+                      {isActive
+                        ? "Loaded"
+                        : m.compatibility === "compatible"
+                        ? "Compatible"
+                        : m.compatibility === "tight"
+                        ? "Tight Fit"
+                        : "Unsupported"}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2 text-[10px] font-mono text-neutral-400">
+                    <span>{m.family}</span>
+                    <span>· {m.parameterCount}</span>
+                    <span>· {m.quantization}</span>
+                    <span>· ~{m.vramRequiredMb} MB VRAM</span>
+                    <span>· {m.license}</span>
+                    <span>· {m.format}</span>
+                    {m.cached && <span className="text-emerald-400">· Cached</span>}
+                  </div>
+                  <div className="text-[11px] text-neutral-500">{m.compatibilityReason}</div>
+
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={isBusy || m.compatibility === "incompatible" || isActive}
+                      onClick={() => void handleLoadWebLlm(m.modelId)}
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-white px-3 py-1 text-[11px] font-semibold text-black hover:bg-neutral-200 disabled:opacity-40 cursor-pointer"
+                    >
+                      {isBusy ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Download className="h-3 w-3" />
+                      )}
+                      <span>
+                        {isActive
+                          ? "Active in Memory"
+                          : m.cached
+                          ? "Load Cached"
+                          : "Download & Load"}
+                      </span>
+                    </button>
+
+                    {m.cached && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleDeleteWebLlmCache(m.modelId)}
+                        title="Delete cached model weights from browser storage"
+                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-rose-500/35 px-2.5 py-1 text-[11px] text-rose-300 hover:bg-rose-500/15 cursor-pointer"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>Delete Cache</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </section>
 
         {feedback && (
@@ -595,13 +934,14 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
                             item.id !== "opensource_llm" &&
                             item.id !== "custom_api" &&
                             item.id !== "ollama" &&
+                            item.id !== "llama_cpp" &&
                             !item.connected
                           }
                           value={apiKey}
                           onChange={(e) => setApiKey(e.target.value)}
                           placeholder={
-                            item.id === "ollama"
-                              ? "Optional bearer token (leave blank for local Ollama)"
+                            item.id === "ollama" || item.id === "llama_cpp"
+                              ? "Optional bearer token (leave blank for local runtime)"
                               : item.connected
                               ? "Enter new API key (or leave blank to keep current)"
                               : "API Key / Bearer Token"
@@ -610,7 +950,10 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
                         />
                       )}
 
-                      {(item.id === "opensource_llm" || item.id === "custom_api" || item.id === "ollama") && (
+                      {(item.id === "opensource_llm" ||
+                        item.id === "custom_api" ||
+                        item.id === "ollama" ||
+                        item.id === "llama_cpp") && (
                         <input
                           type="url"
                           required
@@ -619,6 +962,8 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
                           placeholder={
                             item.id === "ollama"
                               ? "http://127.0.0.1:11434"
+                              : item.id === "llama_cpp"
+                              ? "http://127.0.0.1:8080"
                               : "https://your-llm-endpoint.example/v1"
                           }
                           className="w-full min-h-[40px] rounded-xl border border-neutral-800 bg-black px-3 py-2 text-xs text-white focus:border-neutral-500 focus:outline-none"
@@ -718,16 +1063,28 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
                             </button>
 
                             {item.connected && (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => void handleDeleteConnection(item)}
-                                title="Delete connection"
-                                aria-label={`Delete ${item.name} key`}
-                                className="inline-flex min-h-[38px] items-center justify-center rounded-xl border border-rose-500/35 px-2.5 py-1.5 text-xs text-rose-300 hover:bg-rose-500/20 cursor-pointer"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleDeleteConnection(item, false)}
+                                  title="Disconnect / Delete key"
+                                  aria-label={`Delete ${item.name} key`}
+                                  className="inline-flex min-h-[38px] items-center justify-center rounded-xl border border-neutral-700 px-2.5 py-1.5 text-xs text-neutral-300 hover:bg-neutral-900 cursor-pointer"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleDeleteConnection(item, true)}
+                                  title="Complete uninstall (revoke permissions & purge logs)"
+                                  aria-label={`Uninstall ${item.name}`}
+                                  className="inline-flex min-h-[38px] items-center justify-center rounded-xl border border-rose-500/35 px-2.5 py-1.5 text-xs text-rose-300 hover:bg-rose-500/20 cursor-pointer"
+                                >
+                                  Uninstall
+                                </button>
+                              </>
                             )}
                           </>
                         )}

@@ -29,7 +29,21 @@ import {
   promoteInnovationToSkill,
   updateInnovationRecord,
 } from "./innovationEngine.ts";
-import { getProviderTelemetrySnapshot } from "./modelRouter.ts";
+import {
+  getProviderTelemetrySnapshot,
+  isLoopbackLocalEndpoint,
+  resolveModelCandidates,
+} from "./modelRouter.ts";
+import {
+  connectIntegration,
+  inspectIntegrationDependencies,
+  uninstallIntegrationCompletely,
+} from "./integrationsVault.ts";
+import {
+  buildFullGithubSourceZipBuffer,
+  inspectGitPortabilityStatus,
+  validateAndImportProjectZip,
+} from "./githubExport.ts";
 
 const createdMemoryIds: string[] = [];
 
@@ -572,8 +586,9 @@ test("Central Brain skill library, Innovation Engine lifecycle, and Provider Tel
   }
 
   const telemetry = getProviderTelemetrySnapshot();
-  assert.equal(telemetry.length, 9);
+  assert.equal(telemetry.length, 10);
   assert.ok(telemetry.some((t) => t.provider === "gemini"));
+  assert.ok(telemetry.some((t) => t.provider === "llama_cpp"));
 
   // Snapshot innovation & skill files before mutating so .aether-data remains clean
   const dataDir = path.resolve(process.cwd(), ".aether-data");
@@ -627,6 +642,110 @@ test("Central Brain skill library, Innovation Engine lifecycle, and Provider Tel
     else if (fs.existsSync(skillFile)) fs.rmSync(skillFile, { force: true });
   }
 });
+
+test("Offline operating mode strictly blocks cloud providers while allowing loopback llama.cpp/Ollama, and uninstallIntegrationCompletely cleans provider safely", () => {
+  assert.equal(isLoopbackLocalEndpoint("http://127.0.0.1:8080"), true);
+  assert.equal(isLoopbackLocalEndpoint("http://localhost:11434"), true);
+  assert.equal(isLoopbackLocalEndpoint("https://api.openai.com/v1"), false);
+
+  const vaultFile = path.resolve(process.cwd(), ".aether-data", "integrations-vault.json");
+  const vaultBackup = fs.existsSync(vaultFile) ? fs.readFileSync(vaultFile, "utf8") : null;
+
+  try {
+    connectIntegration({
+      id: "llama_cpp",
+      endpointUrl: "http://127.0.0.1:8080",
+      modelName: "qwen2.5-3b-q4.gguf",
+    });
+
+    const offlineResult = resolveModelCandidates({
+      preference: {
+        operatingMode: "offline",
+        mode: "auto",
+        speedBias: "balanced",
+      },
+      hasImages: false,
+      needsDeepThinking: false,
+      isCoding: false,
+      forceOffline: false,
+    });
+    assert.ok(
+      offlineResult.candidates.every(
+        (c) => c.provider === "ollama" || c.provider === "llama_cpp"
+      )
+    );
+    assert.ok(offlineResult.candidates.some((c) => c.provider === "llama_cpp"));
+
+    const lockedCloudInOffline = resolveModelCandidates({
+      preference: {
+        operatingMode: "offline",
+        mode: "locked",
+        provider: "openai",
+        model: "gpt-4o-mini",
+      },
+      hasImages: false,
+      needsDeepThinking: false,
+      isCoding: false,
+      forceOffline: false,
+    });
+    assert.equal(
+      lockedCloudInOffline.candidates.some((c) => c.provider === "openai"),
+      false,
+      "Strict offline mode must never route to cloud providers even if manually locked"
+    );
+
+    const depReport = inspectIntegrationDependencies("llama_cpp");
+    assert.equal(depReport.safeToUninstall, true);
+    assert.ok(depReport.dependentFeatures.length >= 1);
+
+    const uninstalled = uninstallIntegrationCompletely("llama_cpp");
+    assert.equal(uninstalled.integration.connected, false);
+    assert.equal(uninstalled.preservedUserData, true);
+  } finally {
+    if (vaultBackup !== null) fs.writeFileSync(vaultFile, vaultBackup, "utf8");
+    else if (fs.existsSync(vaultFile)) fs.rmSync(vaultFile, { force: true });
+  }
+});
+
+test("GitHub portability inspector & ZIP validator verify clean exports and reject Zip-Slip traversal archives", async () => {
+  const gitStatus = await inspectGitPortabilityStatus();
+  assert.equal(gitStatus.essentialFilesPresent["package.json"], true);
+  assert.equal(gitStatus.essentialFilesPresent["server.ts"], true);
+  assert.equal(gitStatus.gitignoreChecks.hasEnvRule, true);
+  assert.equal(gitStatus.safeForGithubPush, true);
+
+  const { buffer, manifest } = await buildFullGithubSourceZipBuffer();
+  assert.equal(manifest.ecosystem, "AETHER");
+  assert.equal(manifest.secretsExcluded, true);
+
+  const dryRun = await validateAndImportProjectZip(buffer.toString("base64"), {
+    applyRestore: false,
+    runTypecheck: false,
+  });
+  assert.equal(dryRun.ok, true);
+  assert.equal(dryRun.appliedRestore, false);
+  assert.ok(dryRun.fileCount > 10);
+  assert.equal(dryRun.packageInfo?.hasReact, true);
+  assert.equal(dryRun.packageInfo?.hasWebLlm, true);
+
+  // Craft a malicious Zip-Slip archive and ensure it is strictly rejected
+  const badZip = new JSZip();
+  badZip.file("package.json", '{"name":"test","version":"1.0.0"}');
+  badZip.file("index.html", "<html></html>");
+  badZip.file("server.ts", "console.log(1)");
+  badZip.file("tsconfig.json", "{}");
+  badZip.file("vite.config.ts", "export default {}");
+  badZip.file("aa/bb/evil.txt", "pwned");
+  const badBuf = await badZip.generateAsync({ type: "nodebuffer" });
+  const badPatched = badBuf.toString("latin1").replace(/aa\/bb\/evil\.txt/g, "../outside.txt");
+  const badRes = await validateAndImportProjectZip(
+    Buffer.from(badPatched, "latin1").toString("base64"),
+    { applyRestore: false }
+  );
+  assert.equal(badRes.ok, false);
+  assert.ok(badRes.unsafeEntries.length >= 1);
+});
+
 
 
 

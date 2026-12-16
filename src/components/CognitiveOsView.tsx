@@ -105,9 +105,12 @@ interface GoalRecord {
 
 interface SpecialistRoleMeta {
   role: string;
-  specialty: string;
-  tools: string[];
-  worksOffline: boolean;
+  specialty?: string;
+  summary?: string;
+  tools?: string[];
+  sharedTools?: string[];
+  worksOffline?: boolean;
+  enabled?: boolean;
 }
 
 interface KgNode {
@@ -982,8 +985,9 @@ export const CognitiveOsView: React.FC<CognitiveOsViewProps> = ({
                     className="w-full rounded-xl border border-neutral-800 bg-black px-3 py-2 text-xs text-white"
                   >
                     {roles.map((r) => (
-                      <option key={r.role} value={r.role}>
-                        {r.role} — {r.specialty}
+                      <option key={r.role} value={r.role} disabled={r.enabled === false}>
+                        {r.role}
+                        {r.enabled === false ? " [DISABLED]" : ""} — {r.specialty || r.summary || "Specialist"}
                       </option>
                     ))}
                   </select>
@@ -1004,6 +1008,75 @@ export const CognitiveOsView: React.FC<CognitiveOsViewProps> = ({
                     </button>
                   </div>
                 </form>
+              </div>
+
+              {/* 12 Specialist Agent Role Controls */}
+              <div className="rounded-2xl border border-neutral-800 bg-[#09090b] p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-white">
+                      12 Specialist Agent Role Controls
+                    </h3>
+                    <p className="text-xs text-neutral-400">
+                      Enable or disable individual agent roles across Autonomous Worker &amp; Goal Planner.
+                    </p>
+                  </div>
+                  <span className="font-mono text-[11px] text-neutral-400">
+                    {roles.filter((r) => r.enabled !== false).length}/{roles.length} enabled
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {roles.map((r) => {
+                    const isEnabled = r.enabled !== false;
+                    return (
+                      <div
+                        key={r.role}
+                        className={`rounded-xl border p-3 flex flex-col justify-between gap-2 ${
+                          isEnabled
+                            ? "border-neutral-800 bg-black"
+                            : "border-neutral-800/60 bg-black/50 opacity-70"
+                        }`}
+                      >
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-white">{r.role}</span>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  const resp = await fetch("/api/worker/roles/toggle", {
+                                    method: "POST",
+                                    headers: getAuthHeaders({ "Content-Type": "application/json" }),
+                                    body: JSON.stringify({ role: r.role, enabled: !isEnabled }),
+                                  });
+                                  const data = await resp.json();
+                                  if (!resp.ok) throw new Error(data.error || "Toggle failed.");
+                                  setRoles(data.roles ?? []);
+                                  notify("ok", `${r.role} Agent ${!isEnabled ? "enabled" : "disabled"}.`);
+                                } catch (err) {
+                                  notify("err", err instanceof Error ? err.message : "Failed to toggle role.");
+                                }
+                              }}
+                              className={`rounded-lg px-2 py-0.5 text-[10px] font-semibold cursor-pointer ${
+                                isEnabled
+                                  ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25"
+                                  : "bg-neutral-800 text-neutral-300 border border-neutral-700 hover:bg-neutral-700"
+                              }`}
+                            >
+                              {isEnabled ? "Enabled" : "Disabled"}
+                            </button>
+                          </div>
+                          <p className="text-[11px] text-neutral-400">
+                            {r.specialty || r.summary}
+                          </p>
+                        </div>
+                        <div className="text-[10px] font-mono text-neutral-500 truncate">
+                          Tools: {(r.tools || r.sharedTools || []).join(", ")}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* Active Goals */}

@@ -30,6 +30,7 @@ import {
 } from "./selfHealing";
 import {
   listSpecialistAgentRoles,
+  setSpecialistAgentRoleEnabled,
   createAutonomousJob,
   deleteAutonomousJob,
 } from "./autonomousWorker";
@@ -193,6 +194,15 @@ test("autonomousWorker & goalPlanner: 12 specialist roles and hierarchical goal 
   });
   assert.equal(job.agentRole, "Mathematics");
   deleteAutonomousJob(job.id);
+
+  const disabledRoles = setSpecialistAgentRoleEnabled("Testing", false);
+  assert.equal(disabledRoles.find((r) => r.role === "Testing")?.enabled, false);
+  assert.throws(
+    () => createAutonomousJob({ goal: "Run check", agentRole: "Testing", runImmediately: false }),
+    /disabled/i
+  );
+  const reenabledRoles = setSpecialistAgentRoleEnabled("Testing", true);
+  assert.equal(reenabledRoles.find((r) => r.role === "Testing")?.enabled, true);
 });
 
 test("knowledgeGraph: triple extraction, node/edge persistence, and contradiction detection", () => {

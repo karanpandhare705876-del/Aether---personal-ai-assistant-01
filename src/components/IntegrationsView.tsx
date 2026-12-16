@@ -9,11 +9,25 @@ import {
   Power,
   Search,
   TrendingUp,
+  Trash2,
 } from "lucide-react";
 import {
   IntegrationItem,
   IntegrationProviderId,
 } from "../types/aether";
+import { authFetch } from "../utils/apiClient";
+
+interface IntegrationDependencyReport {
+  id: IntegrationProviderId;
+  name: string;
+  category: string;
+  connected: boolean;
+  enabled: boolean;
+  dependentFeatures: string[];
+  hasOtherConnectedInCategory: boolean;
+  safeToUninstall: boolean;
+  warnings: string[];
+}
 
 interface IntegrationsViewProps {
   onStatusChanged?: () => void;
@@ -49,11 +63,12 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   const [exchangeSymbol, setExchangeSymbol] = useState("BTCUSDT");
   const [exchangeSummary, setExchangeSummary] = useState<ExchangeSummaryData | null>(null);
   const [exchangeLoading, setExchangeLoading] = useState(false);
+  const [uninstallConfirm, setUninstallConfirm] = useState<IntegrationDependencyReport | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const intResp = await fetch("/api/integrations");
+      const intResp = await authFetch("/api/integrations");
       if (intResp.ok) {
         const data = (await intResp.json()) as { integrations?: IntegrationItem[] };
         setItems(data.integrations ?? []);
@@ -94,7 +109,14 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
     setEditingId(item.id);
     setApiKey("");
     setApiSecret("");
-    setEndpointUrl(item.endpointUrl ?? (item.id === "ollama" ? "http://127.0.0.1:11434" : ""));
+    setEndpointUrl(
+      item.endpointUrl ??
+        (item.id === "ollama"
+          ? "http://127.0.0.1:11434"
+          : item.id === "llama_cpp"
+          ? "http://127.0.0.1:8080"
+          : "")
+    );
     setModelName(item.modelName ?? "");
     setFeedback(null);
   };
@@ -105,7 +127,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
     setBusyId(editingId);
     setFeedback(null);
     try {
-      const resp = await fetch("/api/integrations/connect", {
+      const resp = await authFetch("/api/integrations/connect", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -146,7 +168,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
     setBusyId(id);
     setFeedback(null);
     try {
-      const resp = await fetch("/api/integrations/delete", {
+      const resp = await authFetch("/api/integrations/delete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id }),
@@ -165,10 +187,70 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
     }
   };
 
+  const handleInspectUninstall = async (id: IntegrationProviderId) => {
+    setBusyId(id);
+    setFeedback(null);
+    try {
+      const resp = await authFetch(`/api/integrations/${encodeURIComponent(id)}/dependencies`);
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        report?: IntegrationDependencyReport;
+        error?: string;
+      };
+      if (!resp.ok || !data.report) {
+        throw new Error(data.error || "Could not inspect integration dependencies.");
+      }
+      setUninstallConfirm(data.report);
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "Dependency check failed.",
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleConfirmUninstall = async () => {
+    if (!uninstallConfirm) return;
+    const id = uninstallConfirm.id;
+    setBusyId(id);
+    setFeedback(null);
+    try {
+      const resp = await authFetch("/api/integrations/uninstall", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        clearedLogs?: number;
+        error?: string;
+      };
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || "Complete uninstall failed.");
+      }
+      setUninstallConfirm(null);
+      setFeedback({
+        type: "ok",
+        text: `Uninstalled ${uninstallConfirm.name} completely (credentials, endpoint config, and ${data.clearedLogs ?? 0} log entries removed; unrelated user data preserved).`,
+      });
+      await loadAll();
+      onStatusChanged?.();
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "Complete uninstall failed.",
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleToggleEnabled = async (item: IntegrationItem) => {
     setBusyId(item.id);
     try {
-      await fetch("/api/integrations/toggle", {
+      await authFetch("/api/integrations/toggle", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: item.id, enabled: !item.enabled }),
@@ -184,7 +266,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
     setTestingId(id);
     setFeedback(null);
     try {
-      const resp = await fetch("/api/integrations/test", {
+      const resp = await authFetch("/api/integrations/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id }),
@@ -274,6 +356,44 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
               <AlertCircle className="h-4 w-4 text-rose-400 shrink-0" />
             )}
             <span>{feedback.text}</span>
+          </div>
+        )}
+
+        {uninstallConfirm && (
+          <div className="rounded-2xl border border-amber-500/40 bg-amber-950/20 p-4 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-semibold text-amber-200">
+                Inspect &amp; Uninstall: {uninstallConfirm.name}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setUninstallConfirm(null)}
+                  className="rounded-lg border border-neutral-700 bg-black px-3 py-1 text-neutral-300 hover:text-white cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={!uninstallConfirm.safeToUninstall || busyId === uninstallConfirm.id}
+                  onClick={() => void handleConfirmUninstall()}
+                  className="rounded-lg bg-rose-600 px-3 py-1 font-semibold text-white hover:bg-rose-500 disabled:opacity-40 cursor-pointer"
+                >
+                  Confirm Full Uninstall
+                </button>
+              </div>
+            </div>
+            <div className="text-neutral-300">
+              Dependent subsystems: {uninstallConfirm.dependentFeatures.join(", ") || "None"}
+            </div>
+            {uninstallConfirm.warnings.map((w, idx) => (
+              <div key={idx} className="text-amber-300">
+                • {w}
+              </div>
+            ))}
+            <div className="text-neutral-400">
+              Removes encrypted API keys, endpoint config, and provider logs while preserving your conversations, memory, and workspace files.
+            </div>
           </div>
         )}
 
@@ -435,14 +555,18 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                             required={
                               item.id !== "opensource_llm" &&
                               item.id !== "custom_api" &&
-                              item.id !== "ollama"
+                              item.id !== "ollama" &&
+                              item.id !== "llama_cpp"
                             }
                             value={apiKey}
                             onChange={(e) => setApiKey(e.target.value)}
                             placeholder={
                               item.id === "github" || item.id === "gitlab"
                                 ? "Personal Access Token"
-                                : item.id === "ollama" || item.id === "opensource_llm" || item.id === "custom_api"
+                                : item.id === "ollama" ||
+                                  item.id === "llama_cpp" ||
+                                  item.id === "opensource_llm" ||
+                                  item.id === "custom_api"
                                 ? "API Key / Bearer Token (optional)"
                                 : "API Key / Bearer Token"
                             }
@@ -462,23 +586,39 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                           {(item.id === "openai" ||
                             item.id === "elevenlabs" ||
                             item.id === "ollama" ||
+                            item.id === "llama_cpp" ||
                             item.id === "opensource_llm") && (
                             <input
                               type="text"
                               value={modelName}
                               onChange={(e) => setModelName(e.target.value)}
-                              placeholder={item.id === "ollama" ? "Ollama model tag (e.g. llama3.2, qwen2.5-coder)" : "Model ID (optional)"}
+                              placeholder={
+                                item.id === "ollama"
+                                  ? "Ollama model tag (e.g. llama3.2, qwen2.5-coder)"
+                                  : item.id === "llama_cpp"
+                                  ? "GGUF alias / model ID (e.g. local-gguf)"
+                                  : "Model ID (optional)"
+                              }
                               className="w-full min-h-[40px] rounded-xl border border-neutral-800 bg-black px-3 py-2 text-xs text-white focus:border-neutral-500 focus:outline-none"
                             />
                           )}
 
-                          {(item.id === "custom_api" || item.id === "opensource_llm" || item.id === "ollama") && (
+                          {(item.id === "custom_api" ||
+                            item.id === "opensource_llm" ||
+                            item.id === "ollama" ||
+                            item.id === "llama_cpp") && (
                             <input
                               type="url"
                               required
                               value={endpointUrl}
                               onChange={(e) => setEndpointUrl(e.target.value)}
-                              placeholder={item.id === "ollama" ? "http://127.0.0.1:11434" : "https://api.example.com/v1"}
+                              placeholder={
+                                item.id === "ollama"
+                                  ? "http://127.0.0.1:11434"
+                                  : item.id === "llama_cpp"
+                                  ? "http://127.0.0.1:8080"
+                                  : "https://api.example.com/v1"
+                              }
                               className="w-full min-h-[40px] rounded-xl border border-neutral-800 bg-black px-3 py-2 text-xs text-white focus:border-neutral-500 focus:outline-none"
                             />
                           )}
@@ -549,15 +689,29 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                                 <span>{item.connected ? "Update" : "Connect"}</span>
                               </button>
                               {item.connected && (
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => void handleDisconnect(item.id)}
-                                  aria-label={`Disconnect ${item.name}`}
-                                  className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-rose-500/35 px-2.5 py-1.5 text-xs text-rose-300 hover:bg-rose-500/15 cursor-pointer"
-                                >
-                                  <Unplug className="h-3.5 w-3.5" />
-                                </button>
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleDisconnect(item.id)}
+                                    title="Disconnect"
+                                    aria-label={`Disconnect ${item.name}`}
+                                    className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-neutral-700 px-2.5 py-1.5 text-xs text-neutral-300 hover:bg-neutral-900 cursor-pointer"
+                                  >
+                                    <Unplug className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleInspectUninstall(item.id)}
+                                    title="Inspect dependencies & completely uninstall"
+                                    aria-label={`Uninstall ${item.name}`}
+                                    className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-rose-500/35 px-2.5 py-1.5 text-xs text-rose-300 hover:bg-rose-500/15 cursor-pointer"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                    <span>Uninstall</span>
+                                  </button>
+                                </>
                               )}
                             </div>
                           )}

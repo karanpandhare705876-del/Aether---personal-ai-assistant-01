@@ -1,7 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createAutonomousJob } from "./autonomousWorker.ts";
-import { executeStructuredProviderTurn, resolveModelCandidates } from "./modelRouter.ts";
+import {
+  executeStructuredProviderTurn,
+  isOfflinePolicyActive,
+  resolveModelCandidates,
+} from "./modelRouter.ts";
 import { evaluateActionSafety, getEmergencyStopState } from "./safetyGuardian.ts";
 
 export interface GoalMilestone {
@@ -178,7 +182,7 @@ export async function createGoalPlan(params: {
       hasImages: false,
       needsDeepThinking: false,
       isCoding: /\b(code|app|api|web|build)\b/i.test(title + description),
-      forceOffline: false,
+      forceOffline: isOfflinePolicyActive(),
     });
     const primary = routing.candidates[0];
     if (primary) {

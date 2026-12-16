@@ -15,7 +15,11 @@ import {
   setSearchHistoryEnabled,
   type WebSearchResult,
 } from "./server/webSearch.ts";
-import { buildFullGithubSourceZipBuffer } from "./server/githubExport.ts";
+import {
+  buildFullGithubSourceZipBuffer,
+  inspectGitPortabilityStatus,
+  validateAndImportProjectZip,
+} from "./server/githubExport.ts";
 import { tryDeterministicLocalUtility } from "./server/localAssistant.ts";
 import {
   formatFriendlyAiError,
@@ -31,11 +35,13 @@ import {
   fetchExchangeReadOnlySummary,
   getPluginLogs,
   getIntegrationRecord,
+  inspectIntegrationDependencies,
   type IntegrationPermissions,
   type IntegrationProviderId,
   listIntegrations,
   testIntegrationConnection,
   toggleIntegrationEnabled,
+  uninstallIntegrationCompletely,
   updateIntegrationPermissions,
 } from "./server/integrationsVault.ts";
 import {
@@ -101,6 +107,7 @@ import {
   recordTwinInteraction,
   retryAutonomousJob,
   rollbackWorkflowVersion,
+  setSpecialistAgentRoleEnabled,
   startAutonomousScheduler,
 } from "./server/autonomousWorker.ts";
 import {
@@ -227,8 +234,11 @@ import {
   compareModelsAcrossProviders,
   executeRoutedChat,
   getProviderTelemetrySnapshot,
+  getServerOperatingMode,
+  isOfflinePolicyActive,
   listAvailableAiModels,
   type ModelRouterPreference,
+  setServerOperatingMode,
 } from "./server/modelRouter.ts";
 import {
   createSkill,
@@ -564,6 +574,7 @@ async function createApp(): Promise<express.Express> {
       "/api/goals",
       "/api/creation",
       "/api/system/repair",
+      "/api/system/import-zip",
     ],
     (req, res, next) => {
       if (req.method === "GET") {
@@ -606,6 +617,13 @@ async function createApp(): Promise<express.Express> {
   // Live Web Search, Safe Webpage Reader, Option Comparison & Toggleable History Endpoints
   app.post("/api/search", async (req, res) => {
     try {
+      if (isOfflinePolicyActive()) {
+        res.status(403).json({
+          error: "Strict Offline Mode is active: external web search requests are blocked.",
+          offlineBlocked: true,
+        });
+        return;
+      }
       const { query, fresh = false } = req.body as {
         query?: string;
         fresh?: boolean;
@@ -626,6 +644,13 @@ async function createApp(): Promise<express.Express> {
 
   app.post("/api/search/read", async (req, res) => {
     try {
+      if (isOfflinePolicyActive()) {
+        res.status(403).json({
+          error: "Strict Offline Mode is active: external webpage reading is blocked.",
+          offlineBlocked: true,
+        });
+        return;
+      }
       const { url } = req.body as { url?: string };
       if (!url || !url.trim()) {
         res.status(400).json({ error: "Public HTTP(S) URL is required." });
@@ -645,6 +670,13 @@ async function createApp(): Promise<express.Express> {
 
   app.post("/api/search/compare", async (req, res) => {
     try {
+      if (isOfflinePolicyActive()) {
+        res.status(403).json({
+          error: "Strict Offline Mode is active: external comparison research is blocked.",
+          offlineBlocked: true,
+        });
+        return;
+      }
       const { query, deepRead = true, fresh = false } = req.body as {
         query?: string;
         deepRead?: boolean;
@@ -839,6 +871,13 @@ async function createApp(): Promise<express.Express> {
   // Real Image Generation & Editing Endpoint
   app.post("/api/images/generate", async (req, res) => {
     try {
+      if (isOfflinePolicyActive()) {
+        res.status(403).json({
+          error: "Strict Offline Mode is active: external cloud image generation is blocked.",
+          offlineBlocked: true,
+        });
+        return;
+      }
       const {
         prompt,
         aspectRatio = "1:1",
@@ -1007,6 +1046,23 @@ async function createApp(): Promise<express.Express> {
         return;
       }
 
+      if (isOfflinePolicyActive()) {
+        if (provider !== "auto") {
+          res.status(403).json({
+            error: "Strict Offline Mode is active: external cloud TTS providers are blocked.",
+            offlineBlocked: true,
+          });
+          return;
+        }
+        res.json({
+          ok: false,
+          fallback: "browser-speech",
+          reason: "Strict Offline Mode is active: external cloud TTS is disabled; using local browser speech.",
+          offlineBlocked: true,
+        });
+        return;
+      }
+
       const resolvedIdentity: VoiceIdentityId = normalizeServerVoiceId(
         voiceIdentity || (voiceName === "Charon" ? "aether" : voiceName === "Aoede" ? "hinata" : "aeris")
       );
@@ -1044,6 +1100,14 @@ async function createApp(): Promise<express.Express> {
 
   app.post("/api/tts/verify", async (req, res) => {
     try {
+      if (isOfflinePolicyActive()) {
+        res.status(403).json({
+          ok: false,
+          message: "Strict Offline Mode is active: external cloud voice verification is blocked.",
+          offlineBlocked: true,
+        });
+        return;
+      }
       const {
         voiceIdentity = "aeris",
         provider = "auto",
@@ -1073,6 +1137,13 @@ async function createApp(): Promise<express.Express> {
   // Audio Transcription endpoint (Gemini primary + OpenAI Whisper fallback with 20+ language detection)
   app.post("/api/transcribe", async (req, res) => {
     try {
+      if (isOfflinePolicyActive()) {
+        res.status(403).json({
+          error: "Strict Offline Mode is active: external cloud audio transcription is blocked.",
+          offlineBlocked: true,
+        });
+        return;
+      }
       const { audioBase64, mimeType = "audio/webm", language = "auto" } = req.body as {
         audioBase64?: string;
         mimeType?: string;
@@ -1539,9 +1610,52 @@ async function createApp(): Promise<express.Express> {
     }
   });
 
+  app.get("/api/integrations/:id/dependencies", (req, res) => {
+    try {
+      const id = req.params.id as IntegrationProviderId;
+      const report = inspectIntegrationDependencies(id);
+      res.json({ ok: true, report });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Dependency inspection failed.";
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  app.post("/api/integrations/uninstall", (req, res) => {
+    try {
+      const { id } = req.body as { id?: IntegrationProviderId };
+      if (!id) {
+        res.status(400).json({ error: "Integration id is required." });
+        return;
+      }
+      const outcome = uninstallIntegrationCompletely(id);
+      res.json({ ok: true, ...outcome });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Uninstall failed.";
+      res.status(400).json({ error: msg });
+    }
+  });
+
   // Model Router & Live Model Discovery Endpoints
   app.get("/api/models/router", (_req, res) => {
-    res.json({ models: listAvailableAiModels() });
+    res.json({
+      operatingMode: getServerOperatingMode(),
+      models: listAvailableAiModels(),
+    });
+  });
+
+  app.get("/api/models/router/policy", (_req, res) => {
+    res.json({ ok: true, operatingMode: getServerOperatingMode() });
+  });
+
+  app.put("/api/models/router/policy", (req, res) => {
+    const { operatingMode } = (req.body || {}) as { operatingMode?: string };
+    if (operatingMode !== "auto" && operatingMode !== "online" && operatingMode !== "offline") {
+      res.status(400).json({ error: "operatingMode must be 'auto', 'online', or 'offline'." });
+      return;
+    }
+    const saved = setServerOperatingMode(operatingMode);
+    res.json({ ok: true, operatingMode: saved });
   });
 
   app.get("/api/models/list/:id", async (req, res) => {
@@ -1643,6 +1757,13 @@ async function createApp(): Promise<express.Express> {
 
   app.post("/api/intelligence/research", async (req, res) => {
     try {
+      if (isOfflinePolicyActive()) {
+        res.status(403).json({
+          error: "Strict Offline Mode is active: deep web research is blocked.",
+          offlineBlocked: true,
+        });
+        return;
+      }
       const { query, fresh = false, deepRead = true } = req.body as {
         query?: string;
         fresh?: boolean;
@@ -2453,6 +2574,40 @@ async function createApp(): Promise<express.Express> {
     }
   });
 
+  app.get("/api/system/git-status", async (_req, res) => {
+    try {
+      const status = await inspectGitPortabilityStatus();
+      res.json({ ok: true, status });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to inspect Git portability status.",
+      });
+    }
+  });
+
+  app.post("/api/system/import-zip", async (req, res) => {
+    try {
+      const body = req.body as {
+        zipBase64?: string;
+        applyRestore?: boolean;
+        runTypecheck?: boolean;
+      };
+      if (!body.zipBase64 || typeof body.zipBase64 !== "string") {
+        res.status(400).json({ error: "zipBase64 archive payload is required." });
+        return;
+      }
+      const report = await validateAndImportProjectZip(body.zipBase64, {
+        applyRestore: Boolean(body.applyRestore),
+        runTypecheck: Boolean(body.runTypecheck),
+      });
+      res.status(report.ok ? 200 : 400).json({ ok: report.ok, report });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Failed to validate or import ZIP.",
+      });
+    }
+  });
+
   app.post("/api/learning/universal/evaluate", (req, res) => {
     try {
       const body = req.body as {
@@ -2557,7 +2712,7 @@ async function createApp(): Promise<express.Express> {
       const body = req.body as { subject?: string; performWebLookup?: boolean };
       const outcome = await executeLearningWorkflowForSubject({
         subject: body.subject || "",
-        performWebLookup: body.performWebLookup !== false,
+        performWebLookup: body.performWebLookup !== false && !isOfflinePolicyActive(),
       });
       upsertBrainMemory({
         category: "learned_knowledge",
@@ -2601,6 +2756,13 @@ async function createApp(): Promise<express.Express> {
   });
 
   app.post("/api/offline/queue/sync", async (_req, res) => {
+    if (isOfflinePolicyActive()) {
+      res.status(403).json({
+        error: "Strict Offline Mode is active: queued external sync actions remain deferred until online/auto mode is restored.",
+        offlineBlocked: true,
+      });
+      return;
+    }
     const queue = listOfflineQueue();
     let syncedCount = 0;
     for (const item of queue) {
@@ -2728,6 +2890,22 @@ async function createApp(): Promise<express.Express> {
   // 12 Specialist Agent Roles
   app.get("/api/worker/roles", (_req, res) => {
     res.json({ ok: true, roles: listSpecialistAgentRoles() });
+  });
+
+  app.post("/api/worker/roles/toggle", (req, res) => {
+    try {
+      const { role, enabled } = req.body as { role?: string; enabled?: boolean };
+      if (!role || typeof enabled !== "boolean") {
+        res.status(400).json({ error: "role and boolean enabled are required." });
+        return;
+      }
+      const roles = setSpecialistAgentRoleEnabled(role, enabled);
+      res.json({ ok: true, roles });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Failed to update specialist agent role.",
+      });
+    }
   });
 
   // Goal & Workflow Intelligence Engine

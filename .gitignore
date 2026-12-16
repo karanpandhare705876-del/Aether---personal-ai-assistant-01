@@ -7,5 +7,9 @@ coverage/
 .env*
 !.env.example
 .aether-data/
+.aether-vault/
 .aether-models/
-
+*.pem
+*.key
+*.p12
+*.pfx

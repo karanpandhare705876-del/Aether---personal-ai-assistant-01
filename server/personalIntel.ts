@@ -1,6 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
-import { executeStructuredProviderTurn, resolveModelCandidates } from "./modelRouter.ts";
+import {
+  executeStructuredProviderTurn,
+  isOfflinePolicyActive,
+  resolveModelCandidates,
+} from "./modelRouter.ts";
 
 export interface HabitItem {
   id: string;
@@ -150,7 +154,7 @@ export async function summarizeMeetingTranscript(params: {
     hasImages: false,
     needsDeepThinking: false,
     isCoding: false,
-    forceOffline: false,
+    forceOffline: isOfflinePolicyActive(),
   });
   const primary = routing.candidates[0];
   if (primary) {
@@ -209,7 +213,7 @@ export async function translateText(params: {
     hasImages: false,
     needsDeepThinking: false,
     isCoding: false,
-    forceOffline: false,
+    forceOffline: isOfflinePolicyActive(),
   });
   const primary = routing.candidates[0];
   if (primary) {

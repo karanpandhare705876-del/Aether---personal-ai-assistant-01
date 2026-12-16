@@ -3,7 +3,11 @@ import path from "node:path";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import JSZip from "jszip";
-import { executeStructuredProviderTurn, resolveModelCandidates } from "./modelRouter.ts";
+import {
+  executeStructuredProviderTurn,
+  isOfflinePolicyActive,
+  resolveModelCandidates,
+} from "./modelRouter.ts";
 import { evaluateActionSafety, getEmergencyStopState } from "./safetyGuardian.ts";
 
 const execFileAsync = promisify(execFile);
@@ -1056,7 +1060,7 @@ export async function runIdeCodingAgentTask(params: {
     hasImages: false,
     needsDeepThinking: true,
     isCoding: true,
-    forceOffline: false,
+    forceOffline: isOfflinePolicyActive(),
   });
 
   let usedOnlineModel = false;

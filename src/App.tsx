@@ -76,6 +76,11 @@ import { AetherCoreStage } from "./components/AetherCoreStage";
 import { MainChatbot } from "./components/MainChatbot";
 import { FloatingAetherWidget } from "./components/FloatingAetherWidget";
 import { AetherLogo } from "./components/AetherLogo";
+import {
+  generateWithWebLlmStream,
+  interruptWebLlmGeneration,
+  isWebLlmReady,
+} from "./utils/webLlmEngine";
 
 const VoiceSettingsView = lazy(() =>
   import("./components/VoiceSettingsView").then((m) => ({
@@ -627,6 +632,19 @@ export default function App() {
         if (mounted) projectsHydratedRef.current = true;
       });
 
+    void fetch(apiUrl("/api/models/router/policy"))
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { ok?: boolean; operatingMode?: ModelRouterPreference["operatingMode"] } | null) => {
+        if (!mounted || !data?.ok || !data.operatingMode) return;
+        setModelRouterPref((prev) => {
+          if (prev.operatingMode === data.operatingMode) return prev;
+          const next = { ...prev, operatingMode: data.operatingMode };
+          aetherModelRouterStore.save(next);
+          return next;
+        });
+      })
+      .catch(() => {});
+
     return () => {
       mounted = false;
     };
@@ -958,6 +976,13 @@ export default function App() {
     (next: ModelRouterPreference) => {
       setModelRouterPref(next);
       aetherModelRouterStore.save(next);
+      if (next.operatingMode) {
+        void fetch(apiUrl("/api/models/router/policy"), {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ operatingMode: next.operatingMode }),
+        }).catch(() => {});
+      }
     },
     []
   );
@@ -1409,6 +1434,26 @@ export default function App() {
         feedbackEntriesRef.current
       );
       const curMemory = memoryPrefsRef.current;
+      const builtMemoryContext = aetherMemoryStore.buildPromptContext(
+        curMemory,
+        projectForContext,
+        lastPrompt
+      );
+      const routerPref = modelRouterPrefRef.current;
+      const operatingMode = routerPref.operatingMode ?? "auto";
+      const hasBinaryAttachment = historyMessages
+        .slice(-3)
+        .some((m) => m.attachments?.some((a) => Boolean(a.dataBase64)));
+      const browserOffline =
+        typeof navigator !== "undefined" && navigator.onLine === false;
+
+      const shouldUseLocalWebLlm =
+        isWebLlmReady() &&
+        operatingMode !== "online" &&
+        (operatingMode === "offline" ||
+          ((Boolean(routerPref.preferLocalWebLlm) || browserOffline) &&
+            !options.forceWebSearch &&
+            !hasBinaryAttachment));
 
       const startedPerf = performance.now();
       let firstTokenRecorded = false;
@@ -1455,6 +1500,123 @@ export default function App() {
       };
 
       try {
+        if (shouldUseLocalWebLlm) {
+          let serverKnowledgeBlock = "";
+          let serverBrainMemBlock = "";
+          if (!isTrivialGreetingPrompt && lastPrompt.trim()) {
+            try {
+              const [kbResp, memResp] = await Promise.all([
+                fetch(
+                  apiUrl(
+                    `/api/learning/universal/knowledge/search?q=${encodeURIComponent(
+                      lastPrompt.trim().slice(0, 200)
+                    )}&limit=4`
+                  ),
+                  { signal: controller.signal }
+                ),
+                fetch(apiUrl("/api/brain/memory"), { signal: controller.signal }),
+              ]);
+              if (kbResp.ok) {
+                const kbData = (await kbResp.json()) as {
+                  results?: Array<{ title?: string; summary?: string; content?: string }>;
+                };
+                if (Array.isArray(kbData.results) && kbData.results.length > 0) {
+                  serverKnowledgeBlock =
+                    "Universal Knowledge Base Matches:\n" +
+                    kbData.results
+                      .slice(0, 4)
+                      .map((r) => `[${r.title ?? "Document"}] ${(r.summary || r.content || "").slice(0, 500)}`)
+                      .join("\n");
+                }
+              }
+              if (memResp.ok) {
+                const memData = (await memResp.json()) as {
+                  memories?: Array<{ category?: string; content?: string }>;
+                };
+                if (Array.isArray(memData.memories) && memData.memories.length > 0) {
+                  serverBrainMemBlock =
+                    "AETHER Central Brain Memories:\n" +
+                    memData.memories
+                      .slice(0, 8)
+                      .map((m) => `[${m.category ?? "memory"}] ${m.content ?? ""}`)
+                      .join("\n");
+                }
+              }
+            } catch {
+              // Ignore local loopback fetch abort/failure
+            }
+          }
+
+          const companionName = activeCompanionRef.current === "aeris" ? "AERIS" : "AETHER";
+          const profile = userProfileRef.current;
+          const systemInstruction = [
+            `You are ${companionName}, part of one unified AETHER Universal Intelligence ecosystem sharing memory and knowledge across all interfaces.`,
+            profile.displayName ? `User Name: ${profile.displayName}` : "",
+            profile.roleOrFocus ? `User Focus: ${profile.roleOrFocus}` : "",
+            profile.preferredLanguage && profile.preferredLanguage !== "auto"
+              ? `Preferred Language: ${profile.preferredLanguage}`
+              : "Respond naturally in the user's language.",
+            profile.personalityMode ? `Tone Mode: ${profile.personalityMode}` : "",
+            curMemory.customBehavior ? `Custom Behavior: ${curMemory.customBehavior}` : "",
+            builtMemoryContext ? `Shared Memory:\n${builtMemoryContext}` : "",
+            serverBrainMemBlock,
+            knowledgeContext ? `Knowledge Base Matches:\n${knowledgeContext}` : "",
+            serverKnowledgeBlock,
+            feedbackGuidance ? `Quality Guidance:\n${feedbackGuidance}` : "",
+            "Note: You are currently running locally via Browser WebGPU (WebLLM) with zero external network requests.",
+          ]
+            .filter(Boolean)
+            .join("\n\n");
+
+          const localHistory = historyMessages.slice(-10).map((m) => ({
+            role: m.role,
+            content:
+              m.content +
+              (m.attachments && m.attachments.length > 0
+                ? "\n" +
+                  m.attachments
+                    .map((a) =>
+                      a.textContent
+                        ? `[Attached ${a.name}]:\n${a.textContent.slice(0, 3500)}`
+                        : `[Attached file: ${a.name}]`
+                    )
+                    .join("\n")
+                : ""),
+          }));
+
+          const webResult = await generateWithWebLlmStream({
+            systemInstruction,
+            messages: localHistory,
+            signal: controller.signal,
+            onChunk: (delta) => {
+              if (!isCurrentRequest()) return;
+              if (!firstTokenRecorded) {
+                firstTokenRecorded = true;
+                performanceManager.recordTtft(performance.now() - startedPerf);
+              }
+              accumulatedReply += delta;
+              pendingContent += delta;
+              scheduleDeltaFlush();
+            },
+          });
+
+          if (flushRafId) {
+            cancelAnimationFrame(flushRafId);
+            flushRafId = 0;
+          }
+          flushPendingDeltas();
+          if (isCurrentRequest()) {
+            patchAssistant((m) => ({
+              ...m,
+              activeProviderName: "Browser WebLLM (WebGPU Local)",
+              activeModel: webResult.modelId,
+              enginesUsed: ["WebLLM-WebGPU", "UnifiedMemoryCore"],
+            }));
+            performanceManager.recordTotalStream(performance.now() - startedPerf);
+          }
+          return isCurrentRequest() ? accumulatedReply.trim() || null : null;
+        }
+
         const resp = await fetch(apiUrl("/api/chat"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1463,18 +1625,15 @@ export default function App() {
             requestId,
             messages: historyPayload,
             deepThinking: options.deepThinking,
-            webSearch: options.webSearch,
-            forceWebSearch: Boolean(options.forceWebSearch),
-            memoryContext: aetherMemoryStore.buildPromptContext(
-              curMemory,
-              projectForContext,
-              lastPrompt
-            ),
+            webSearch: operatingMode === "offline" ? false : options.webSearch,
+            forceWebSearch: operatingMode === "offline" ? false : Boolean(options.forceWebSearch),
+            forceOffline: operatingMode === "offline",
+            memoryContext: builtMemoryContext,
             knowledgeContext,
             customBehavior: curMemory.customBehavior,
             feedbackGuidance,
             userProfile: userProfileRef.current,
-            modelRouterPref: modelRouterPrefRef.current,
+            modelRouterPref: routerPref,
             voiceIdentity: voiceSettingsRef.current.activeVoice,
             activeCompanion: activeCompanionRef.current,
           }),
@@ -2270,7 +2429,8 @@ export default function App() {
           body: JSON.stringify({
             messages: [{ role: "user", content: prompt }],
             deepThinking: false,
-            webSearch: true,
+            webSearch: modelRouterPref.operatingMode === "offline" ? false : true,
+            forceOffline: modelRouterPref.operatingMode === "offline",
             memoryContext: aetherMemoryStore.buildPromptContext(memoryPrefs, null),
             customBehavior: memoryPrefs.customBehavior,
             userProfile,
@@ -2526,6 +2686,7 @@ export default function App() {
             activeStreamRequestRef.current.clear();
             chatAbortRef.current?.abort();
             chatAbortRef.current = null;
+            void interruptWebLlmGeneration();
             inFlightSendRef.current = false;
             setIsChatStreaming(false);
             setActivity("idle");

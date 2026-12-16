@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@google/genai": "^3.9.0",
+    "@mlc-ai/web-llm": "^0.2.89",
     "@pixiv/three-vrm": "^3.6.1",
     "@tailwindcss/vite": "^4.3.3",
     "@types/three": "^0.187.0",

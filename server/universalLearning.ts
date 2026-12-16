@@ -913,6 +913,7 @@ export interface DocumentIngestSummary {
   duplicatesSkipped: number;
   rejectedEntries: number;
   ingestedTitles: string[];
+  extractedPreview?: string;
 }
 
 function decodeXmlEntities(str: string): string {
@@ -1115,39 +1116,100 @@ export async function ingestStructuredDocument(params: {
   };
 
   if (ext === ".zip" && params.base64Data) {
+    const MAX_ZIP_COMPRESSED_BYTES = 8 * 1024 * 1024;
+    const MAX_ZIP_UNCOMPRESSED_BYTES = 24 * 1024 * 1024;
     const buf = Buffer.from(params.base64Data, "base64");
-    if (buf.byteLength > 8 * 1024 * 1024) {
-      throw new Error("ZIP archive exceeds 8 MB ingestion limit.");
+    if (buf.byteLength > MAX_ZIP_COMPRESSED_BYTES) {
+      throw new Error("ZIP archive exceeds 8 MB compressed ingestion limit.");
     }
-    const zip = await JSZip.loadAsync(buf);
-    const entries = Object.values(zip.files).slice(0, 40);
-    for (const file of entries) {
-      if (file.dir) continue;
-      const rawEntryName = (
-        (file as unknown as { unsafeOriginalName?: string }).unsafeOriginalName || file.name
-      ).replace(/\\/g, "/");
-      const entryName = file.name.replace(/\\/g, "/");
-      // Guard against Zip-slip path traversal (check both raw un-normalized ZIP header name and normalized name)
-      if (
-        rawEntryName.includes("..") ||
-        entryName.includes("..") ||
-        path.isAbsolute(rawEntryName) ||
-        path.isAbsolute(entryName)
-      ) {
+
+    const extractedParts: string[] = [];
+    let cumulativeUncompressedBytes = 0;
+
+    const processZipBuffer = async (zipBuf: Buffer, label: string, depth: number): Promise<void> => {
+      let zip: JSZip;
+      try {
+        zip = await JSZip.loadAsync(zipBuf);
+      } catch {
+        if (depth === 0) {
+          throw new Error("Invalid or corrupted ZIP archive.");
+        }
         rejectedEntries++;
-        continue;
+        return;
       }
-      if (!/\.(txt|md|json|csv|ts|tsx|js|py)$/i.test(entryName)) {
-        rejectedEntries++;
-        continue;
+
+      const entries = Object.values(zip.files).slice(0, 40);
+      for (const file of entries) {
+        if (file.dir) continue;
+        const rawEntryName = (
+          (file as unknown as { unsafeOriginalName?: string }).unsafeOriginalName || file.name
+        ).replace(/\\/g, "/");
+        const entryName = file.name.replace(/\\/g, "/");
+        if (
+          rawEntryName.includes("..") ||
+          rawEntryName.includes("\0") ||
+          entryName.includes("..") ||
+          entryName.includes("\0") ||
+          path.isAbsolute(rawEntryName) ||
+          path.isAbsolute(entryName)
+        ) {
+          rejectedEntries++;
+          continue;
+        }
+
+        const entryBase = path.basename(entryName);
+        const entryExt = path.extname(entryBase).toLowerCase();
+        const isTextExt = /\.(txt|md|json|csv|ts|tsx|js|py)$/i.test(entryBase);
+        const isRichDocExt = entryExt === ".pdf" || entryExt === ".docx" || (entryExt === ".zip" && depth < 1);
+        if (!isTextExt && !isRichDocExt) {
+          rejectedEntries++;
+          continue;
+        }
+
+        const rawEntryBuf = await file.async("nodebuffer");
+        cumulativeUncompressedBytes += rawEntryBuf.byteLength;
+        if (cumulativeUncompressedBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
+          throw new Error("ZIP archive exceeded 24 MB cumulative uncompressed safety limit.");
+        }
+
+        if (entryExt === ".zip" && depth < 1) {
+          await processZipBuffer(rawEntryBuf, `${label} :: ${entryBase}`, depth + 1);
+          continue;
+        }
+
+        if (entryExt === ".docx") {
+          try {
+            const docText = await extractDocxText(rawEntryBuf);
+            extractedParts.push(`[${entryBase}]\n${docText.slice(0, 1200)}`);
+            recordTextChunk(`${label} :: ${entryBase}`, docText, "documentation");
+          } catch {
+            rejectedEntries++;
+          }
+          continue;
+        }
+
+        if (entryExt === ".pdf") {
+          try {
+            const pdfText = extractPdfText(rawEntryBuf);
+            extractedParts.push(`[${entryBase}]\n${pdfText.slice(0, 1200)}`);
+            recordTextChunk(`${label} :: ${entryBase}`, pdfText, "documentation");
+          } catch {
+            rejectedEntries++;
+          }
+          continue;
+        }
+
+        const text = rawEntryBuf.toString("utf8");
+        extractedParts.push(`[${entryBase}]\n${text.slice(0, 1200)}`);
+        recordTextChunk(
+          `${label} :: ${entryBase}`,
+          text,
+          /\.(ts|tsx|js|py)$/i.test(entryBase) ? "code" : "documentation"
+        );
       }
-      const text = await file.async("string");
-      recordTextChunk(
-        `${cleanName} :: ${path.basename(entryName)}`,
-        text,
-        /\.(ts|tsx|js|py)$/i.test(entryName) ? "code" : "documentation"
-      );
-    }
+    };
+
+    await processZipBuffer(buf, cleanName, 0);
     return {
       filename: cleanName,
       format: "zip",
@@ -1156,6 +1218,7 @@ export async function ingestStructuredDocument(params: {
       duplicatesSkipped,
       rejectedEntries,
       ingestedTitles,
+      extractedPreview: extractedParts.join("\n\n").slice(0, 24000),
     };
   }
 
@@ -1178,6 +1241,7 @@ export async function ingestStructuredDocument(params: {
       duplicatesSkipped,
       rejectedEntries,
       ingestedTitles,
+      extractedPreview: docText.slice(0, 40000),
     };
   }
 
@@ -1200,6 +1264,7 @@ export async function ingestStructuredDocument(params: {
       duplicatesSkipped,
       rejectedEntries,
       ingestedTitles,
+      extractedPreview: pdfText.slice(0, 40000),
     };
   }
 

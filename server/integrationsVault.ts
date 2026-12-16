@@ -13,6 +13,7 @@ export type IntegrationProviderId =
   | "mistral"
   | "deepseek"
   | "ollama"
+  | "llama_cpp"
   | "opensource_llm"
   | "elevenlabs"
   | "binance"
@@ -244,20 +245,29 @@ export function validateExternalEndpointUrl(rawUrl: string): URL {
   return parsed;
 }
 
-export function validateOllamaEndpointUrl(rawUrl: string): URL {
+export function validateLocalServiceEndpointUrl(
+  rawUrl: string,
+  serviceLabel = "Local AI"
+): URL {
   const parsed = new URL(rawUrl.trim());
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error("Ollama endpoint must use http:// or https://.");
+    throw new Error(`${serviceLabel} endpoint must use http:// or https://.`);
   }
   const host = parsed.hostname.toLowerCase();
   const isLoopback = host === "localhost" || host === "127.0.0.1" || host === "::1";
   if (parsed.protocol === "http:" && !isLoopback) {
-    throw new Error("Plain HTTP for Ollama is only permitted on localhost or 127.0.0.1; use HTTPS for remote hosts.");
+    throw new Error(
+      `Plain HTTP for ${serviceLabel} is only permitted on localhost or 127.0.0.1; use HTTPS for remote hosts.`
+    );
   }
   if (!isLoopback && isPrivateOrLoopbackHost(host)) {
     throw new Error("Private LAN or cloud metadata hosts are blocked.");
   }
   return parsed;
+}
+
+export function validateOllamaEndpointUrl(rawUrl: string): URL {
+  return validateLocalServiceEndpointUrl(rawUrl, "Ollama");
 }
 
 const DEFAULT_RECORDS: StoredIntegrationRecord[] = [
@@ -380,6 +390,20 @@ const DEFAULT_RECORDS: StoredIntegrationRecord[] = [
     endpointUrl: process.env.OLLAMA_BASE_URL?.trim() || "http://127.0.0.1:11434",
     modelName: "llama3.2",
     availableModels: ["llama3.2", "qwen2.5-coder", "deepseek-r1"],
+    permissions: { readData: true, generateContent: true, executeActions: false },
+    lastTestStatus: "untested",
+    usageCount: 0,
+    updatedAt: Date.now(),
+  },
+  {
+    id: "llama_cpp",
+    name: "llama.cpp Server (GGUF Local)",
+    category: "ai",
+    connected: Boolean(process.env.LLAMA_CPP_BASE_URL?.trim()),
+    enabled: true,
+    endpointUrl: process.env.LLAMA_CPP_BASE_URL?.trim() || "http://127.0.0.1:8080",
+    modelName: "local-gguf",
+    availableModels: ["local-gguf", "qwen2.5-3b-instruct-q4_k_m", "gemma-2-2b-it-q4_k_m"],
     permissions: { readData: true, generateContent: true, executeActions: false },
     lastTestStatus: "untested",
     usageCount: 0,
@@ -553,6 +577,7 @@ const ENV_KEY_LOOKUP: Partial<Record<IntegrationProviderId, () => string | undef
   mistral: () => process.env.MISTRAL_API_KEY?.trim() || undefined,
   deepseek: () => process.env.DEEPSEEK_API_KEY?.trim() || undefined,
   ollama: () => process.env.OLLAMA_BASE_URL?.trim() || undefined,
+  llama_cpp: () => process.env.LLAMA_CPP_BASE_URL?.trim() || undefined,
   elevenlabs: () => process.env.ELEVENLABS_API_KEY?.trim() || undefined,
   tavily_search: () => process.env.TAVILY_API_KEY?.trim() || undefined,
   brave_search: () => process.env.BRAVE_SEARCH_API_KEY?.trim() || undefined,
@@ -638,7 +663,8 @@ export function listIntegrations(): PublicIntegrationView[] {
       enabled: rec.enabled,
       managedByServer,
       maskedKey: rec.id === "gemini" ? undefined : rec.maskedKey,
-      endpointUrl: rec.id === "ollama" && hasEnv ? envVal : rec.endpointUrl,
+      endpointUrl:
+        (rec.id === "ollama" || rec.id === "llama_cpp") && hasEnv ? envVal : rec.endpointUrl,
       modelName: rec.modelName,
       availableModels: rec.availableModels,
       permissions: rec.permissions,
@@ -718,8 +744,13 @@ export function connectIntegration(params: {
   let validatedUrl = existing.endpointUrl;
   if (params.endpointUrl !== undefined && params.endpointUrl.trim()) {
     validatedUrl =
-      params.id === "ollama"
-        ? validateOllamaEndpointUrl(params.endpointUrl).toString().replace(/\/+$/, "")
+      params.id === "ollama" || params.id === "llama_cpp"
+        ? validateLocalServiceEndpointUrl(
+            params.endpointUrl,
+            params.id === "llama_cpp" ? "llama.cpp" : "Ollama"
+          )
+            .toString()
+            .replace(/\/+$/, "")
         : validateExternalEndpointUrl(params.endpointUrl).toString().replace(/\/+$/, "");
   }
 
@@ -727,7 +758,10 @@ export function connectIntegration(params: {
   const cleanSecret = params.apiSecret?.trim();
 
   if (
-    (params.id === "custom_api" || params.id === "opensource_llm" || params.id === "ollama") &&
+    (params.id === "custom_api" ||
+      params.id === "opensource_llm" ||
+      params.id === "ollama" ||
+      params.id === "llama_cpp") &&
     !validatedUrl
   ) {
     throw new Error(`A valid endpoint URL is required for ${existing.name}.`);
@@ -736,15 +770,21 @@ export function connectIntegration(params: {
     params.id !== "custom_api" &&
     params.id !== "opensource_llm" &&
     params.id !== "ollama" &&
+    params.id !== "llama_cpp" &&
     !cleanKey &&
     !existing.encryptedSecret
   ) {
     throw new Error(`An API key or token is required to connect ${existing.name}.`);
   }
 
+  const defRecord = DEFAULT_RECORDS.find((d) => d.id === params.id);
+  const baselinePerms = existing.connected
+    ? existing.permissions
+    : defRecord?.permissions ?? existing.permissions;
+
   // Exchange safety rule: never force-enable trade execution during connect
   const safePerms = {
-    ...existing.permissions,
+    ...baselinePerms,
     ...(params.permissions ?? {}),
   };
 
@@ -957,6 +997,44 @@ export async function discoverProviderModels(
     }
   }
 
+  if (id === "llama_cpp") {
+    const base = rec.endpointUrl || "http://127.0.0.1:8080";
+    try {
+      const validated = validateLocalServiceEndpointUrl(base, "llama.cpp");
+      const cleanBase = validated.toString().replace(/\/+$/, "");
+      const modelsUrl = cleanBase.endsWith("/v1") ? `${cleanBase}/models` : `${cleanBase}/v1/models`;
+      const headers: Record<string, string> = {};
+      if (secret?.apiKey) headers.Authorization = `Bearer ${secret.apiKey}`;
+      const resp = await fetchTimed(modelsUrl, { headers }, 5000);
+      if (!resp.ok) {
+        return {
+          models: rec.availableModels ?? ["local-gguf"],
+          live: false,
+          error: `llama.cpp server returned HTTP ${resp.status}.`,
+        };
+      }
+      const json = (await resp.json()) as { data?: Array<{ id?: string }> };
+      const models = (json.data ?? []).map((m) => m.id).filter((x): x is string => Boolean(x));
+      if (models.length > 0) {
+        rec.availableModels = models;
+        vaultMap.set("llama_cpp", rec);
+      }
+      return {
+        models: models.length > 0 ? models : rec.availableModels ?? ["local-gguf"],
+        live: true,
+      };
+    } catch (err) {
+      return {
+        models: rec.availableModels ?? ["local-gguf"],
+        live: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : "Local llama.cpp server not reachable at configured endpoint.",
+      };
+    }
+  }
+
   const openAiCompatibleBase: Partial<Record<IntegrationProviderId, string>> = {
     openai: rec.endpointUrl || "https://api.openai.com/v1",
     openrouter: rec.endpointUrl || "https://openrouter.ai/api/v1",
@@ -1091,6 +1169,27 @@ export async function testIntegrationConnection(
             : "Ollama daemon reachable; pull a model via `ollama pull llama3.2`.";
       } else {
         message = `Ollama responded HTTP ${resp.status}.`;
+      }
+    } else if (id === "llama_cpp") {
+      const base = existing.endpointUrl || "http://127.0.0.1:8080";
+      const validated = validateLocalServiceEndpointUrl(base, "llama.cpp");
+      const cleanBase = validated.toString().replace(/\/+$/, "");
+      const modelsUrl = cleanBase.endsWith("/v1") ? `${cleanBase}/models` : `${cleanBase}/v1/models`;
+      const secret = getDecryptedSecret("llama_cpp");
+      const headers: Record<string, string> = {};
+      if (secret?.apiKey) headers.Authorization = `Bearer ${secret.apiKey}`;
+      const resp = await fetchTimed(modelsUrl, { headers }, 5000);
+      if (resp.ok) {
+        const json = (await resp.json()) as { data?: Array<{ id?: string }> };
+        const ids = (json.data ?? []).map((m) => m.id).filter((x): x is string => Boolean(x));
+        if (ids.length > 0) discoveredModels = ids;
+        status = "ok";
+        message =
+          ids.length > 0
+            ? `Connected to llama.cpp server (${ids.length} GGUF model(s) loaded).`
+            : "llama.cpp server reachable.";
+      } else {
+        message = `llama.cpp server responded HTTP ${resp.status}.`;
       }
     } else if (
       id === "openai" ||
@@ -1467,3 +1566,165 @@ export async function fetchExchangeReadOnlySummary(
       : "Showing public market ticker; connect CoinEx credentials for account checks.",
   };
 }
+
+export interface IntegrationDependencyReport {
+  id: IntegrationProviderId;
+  name: string;
+  category: IntegrationCategory;
+  connected: boolean;
+  enabled: boolean;
+  dependentFeatures: string[];
+  hasOtherConnectedInCategory: boolean;
+  safeToUninstall: boolean;
+  warnings: string[];
+}
+
+export function inspectIntegrationDependencies(
+  id: IntegrationProviderId
+): IntegrationDependencyReport {
+  const rec = vaultMap.get(id);
+  if (!rec) throw new Error(`Unsupported integration: ${id}`);
+
+  const all = listIntegrations();
+  const othersInCategory = all.filter(
+    (item) => item.id !== id && item.category === rec.category && item.connected && item.enabled
+  );
+
+  const dependentFeatures: string[] = [];
+  const warnings: string[] = [];
+
+  if (rec.category === "ai") {
+    dependentFeatures.push("AETHER Brain Chat & Reasoning", "AERIS Companion Replies", "Model Router");
+    if (othersInCategory.length === 0 && rec.connected) {
+      warnings.push(
+        "This is the last connected server/cloud AI provider. Removing it leaves local WebLLM (browser WebGPU) or deterministic offline tools active."
+      );
+    }
+  } else if (rec.category === "voice") {
+    dependentFeatures.push("Neural Text-to-Speech (Voice Settings)");
+    if (othersInCategory.length === 0 && rec.connected) {
+      warnings.push("TTS will fall back to Gemini TTS (if configured) or Browser Speech Synthesis.");
+    }
+  } else if (rec.category === "research") {
+    dependentFeatures.push("OMNINET Live Web Search");
+    warnings.push("Public search connectors (Wikipedia, Hacker News, DuckDuckGo, GitHub) remain active.");
+  } else if (rec.category === "developer") {
+    dependentFeatures.push("MASTER IDE Repository & Git Sync");
+  } else if (rec.category === "exchange") {
+    dependentFeatures.push("Read-Only Market & Balance Inspector");
+  } else if (rec.category === "productivity") {
+    dependentFeatures.push("Calendar / Mail / Task Context Connectors");
+  }
+
+  if (id === "gemini") {
+    warnings.push("Google Gemini is managed by server environment variable GEMINI_API_KEY; disable it via toggle instead of deletion.");
+  }
+
+  return {
+    id: rec.id,
+    name: rec.name,
+    category: rec.category,
+    connected: Boolean(rec.connected || ENV_KEY_LOOKUP[id]?.()),
+    enabled: rec.enabled,
+    dependentFeatures,
+    hasOtherConnectedInCategory: othersInCategory.length > 0,
+    safeToUninstall: id !== "gemini",
+    warnings,
+  };
+}
+
+const integrationCleanupHooks = new Map<IntegrationProviderId, Set<() => void>>();
+
+export function registerIntegrationCleanupHook(
+  id: IntegrationProviderId,
+  callback: () => void
+): () => void {
+  let set = integrationCleanupHooks.get(id);
+  if (!set) {
+    set = new Set();
+    integrationCleanupHooks.set(id, set);
+  }
+  set.add(callback);
+  return () => {
+    set?.delete(callback);
+  };
+}
+
+export function uninstallIntegrationCompletely(id: IntegrationProviderId): {
+  integration: PublicIntegrationView;
+  dependencyReport: IntegrationDependencyReport;
+  clearedLogs: number;
+  hooksTriggered: number;
+  permissionsRevoked: boolean;
+  preservedUserData: boolean;
+} {
+  const existing = vaultMap.get(id);
+  if (!existing) throw new Error(`Unsupported integration: ${id}`);
+  if (id === "gemini") {
+    throw new Error("Server-managed Gemini configuration cannot be uninstalled; toggle it Off instead.");
+  }
+
+  const dependencyReport = inspectIntegrationDependencies(id);
+  const def = DEFAULT_RECORDS.find((d) => d.id === id);
+
+  // Remove provider-specific plugin logs & temporary cached discovery state
+  let clearedLogs = 0;
+  for (let i = pluginLogs.length - 1; i >= 0; i--) {
+    if (pluginLogs[i].providerId === id) {
+      pluginLogs.splice(i, 1);
+      clearedLogs++;
+    }
+  }
+
+  // Trigger registered runtime cleanup hooks (telemetry, cached models, listeners)
+  let hooksTriggered = 0;
+  const hooks = integrationCleanupHooks.get(id);
+  if (hooks) {
+    for (const cb of hooks) {
+      try {
+        cb();
+        hooksTriggered++;
+      } catch {
+        // Non-fatal hook cleanup error
+      }
+    }
+  }
+
+  const resetRecord: StoredIntegrationRecord = {
+    ...(def ?? existing),
+    connected: false,
+    enabled: false,
+    encryptedSecret: undefined,
+    maskedKey: undefined,
+    endpointUrl: def?.endpointUrl,
+    modelName: def?.modelName,
+    availableModels: def?.availableModels ? [...def.availableModels] : undefined,
+    permissions: { readData: false, generateContent: false, executeActions: false },
+    lastTestedAt: undefined,
+    lastTestStatus: "untested",
+    lastTestMessage: "Uninstalled cleanly (permissions revoked, logs cleared, user data preserved).",
+    lastLatencyMs: undefined,
+    usageCount: 0,
+    updatedAt: Date.now(),
+  };
+
+  vaultMap.set(id, resetRecord);
+  saveVaultToDisk();
+
+  recordPluginLog({
+    providerId: id,
+    action: "uninstall",
+    status: "ok",
+    message: `Completely removed ${existing.name} credentials, revoked permissions, and cleared ${clearedLogs} log(s); unrelated user data preserved.`,
+  });
+
+  return {
+    integration: listIntegrations().find((i) => i.id === id)!,
+    dependencyReport,
+    clearedLogs,
+    hooksTriggered,
+    permissionsRevoked: true,
+    preservedUserData: true,
+  };
+}
+
