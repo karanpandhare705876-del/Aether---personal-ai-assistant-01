@@ -33,6 +33,7 @@ export interface ChatMessageRowProps {
   activeCompanion: AssistantCompanionId;
   isConversationStreaming: boolean;
   deepThinking: boolean;
+  webSearchEnabled?: boolean;
   isSpeakingThis: boolean;
   isLoadingTtsThis: boolean;
   playbackStatus: VoicePlaybackStatus;
@@ -77,6 +78,7 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
   activeCompanion: _activeCompanion,
   isConversationStreaming,
   deepThinking,
+  webSearchEnabled = true,
   isSpeakingThis,
   isLoadingTtsThis,
   playbackStatus,
@@ -137,6 +139,7 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
   };
 
   const isUser = msg.role === "user";
+  let codeBlockIdx = 0;
 
   return (
     <article
@@ -258,40 +261,7 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
           </div>
         )}
 
-        {msg.error ? (
-          <div className="space-y-2.5">
-            <div className="flex items-start gap-2 text-sm text-rose-300">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-              <p>{msg.error}</p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={isConversationStreaming}
-                onClick={() =>
-                  onRegenerateResponse(msg.id, {
-                    deepThinking,
-                    webSearch: true,
-                  })
-                }
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-black hover:bg-neutral-200 disabled:opacity-50 cursor-pointer"
-              >
-                <RotateCw className="h-3.5 w-3.5" />
-                <span>Retry</span>
-              </button>
-              {msg.errorCode === "NO_PROVIDER_CONFIGURED" && (
-                <button
-                  type="button"
-                  onClick={onOpenIntegrations}
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-neutral-700 bg-black px-3 py-1.5 text-xs font-medium text-neutral-200 hover:border-neutral-500 hover:text-white cursor-pointer"
-                >
-                  <Plug className="h-3.5 w-3.5" />
-                  <span>Open Plugins & APIs</span>
-                </button>
-              )}
-            </div>
-          </div>
-        ) : isEditing && isUser ? (
+        {isEditing && isUser ? (
           <div className="space-y-2 min-w-[240px]">
             <textarea
               rows={3}
@@ -315,7 +285,7 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
                   if (!nextTxt) return;
                   onSaveEdit(msg.id, nextTxt, {
                     deepThinking,
-                    webSearch: true,
+                    webSearch: webSearchEnabled,
                   });
                 }}
                 className="rounded-lg bg-white px-3 py-1 text-xs font-semibold text-black hover:bg-neutral-200 disabled:opacity-40 cursor-pointer"
@@ -330,64 +300,112 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
           </p>
         ) : (
           <>
-            <div className="aether-prose aether-prose-mono">
-              {msg.content ? (
-                <ReactMarkdown
-                  remarkPlugins={[remarkGfm]}
-                  rehypePlugins={[rehypeHighlight]}
-                  components={{
-                    pre({ children }) {
-                      return <>{children}</>;
-                    },
-                    code({ className, children, ...props }) {
-                      const match = /language-(\w+)/.exec(className || "");
-                      const codeText = String(children).replace(/\n$/, "");
-                      const isBlock = Boolean(match) || codeText.includes("\n");
-                      if (!isBlock) {
+            {(msg.content || (msg.isStreaming && !msg.error)) && (
+              <div className="aether-prose aether-prose-mono max-w-full min-w-0">
+                {msg.content ? (
+                  <ReactMarkdown
+                    remarkPlugins={[remarkGfm]}
+                    rehypePlugins={[rehypeHighlight]}
+                    components={{
+                      pre({ children }) {
+                        return <>{children}</>;
+                      },
+                      table({ children }) {
                         return (
-                          <code className={className} {...props}>
-                            {children}
-                          </code>
-                        );
-                      }
-                      const lang = match?.[1] ?? "code";
-                      const key = `${msg.id}-${codeText.slice(0, 24)}`;
-                      return (
-                        <div className="my-3 overflow-hidden rounded-xl border border-neutral-800 bg-black">
-                          <div className="flex items-center justify-between border-b border-neutral-800 bg-[#0d0d0f] px-3 py-1.5 text-[11px] text-neutral-400">
-                            <span className="font-mono">{lang}</span>
-                            <button
-                              type="button"
-                              aria-label="Copy code block"
-                              onClick={() => onCopyCode(key, codeText)}
-                              className="inline-flex items-center gap-1 text-neutral-300 hover:text-white cursor-pointer"
-                            >
-                              {copiedCodeKey === key ? (
-                                <Check className="h-3.5 w-3.5 text-emerald-400" />
-                              ) : (
-                                <Copy className="h-3.5 w-3.5" />
-                              )}
-                            </button>
+                          <div className="my-3 w-full max-w-full overflow-x-auto rounded-lg border border-neutral-800">
+                            <table className="!my-0">{children}</table>
                           </div>
-                          <pre className="!m-0 !border-0 !rounded-none p-3.5 overflow-x-auto">
+                        );
+                      },
+                      code({ className, children, ...props }) {
+                        const match = /language-(\w+)/.exec(className || "");
+                        const codeText = String(children).replace(/\n$/, "");
+                        const isBlock = Boolean(match) || codeText.includes("\n");
+                        if (!isBlock) {
+                          return (
                             <code className={className} {...props}>
-                              {codeText}
+                              {children}
                             </code>
-                          </pre>
-                        </div>
-                      );
-                    },
-                  }}
-                >
-                  {msg.content}
-                </ReactMarkdown>
-              ) : msg.isStreaming ? (
-                <span className="inline-flex items-center gap-2 text-sm text-neutral-400">
-                  <Loader2 className="h-4 w-4 animate-spin text-white" />
-                  <span>Thinking...</span>
-                </span>
-              ) : null}
-            </div>
+                          );
+                        }
+                        const lang = match?.[1] ?? "code";
+                        const key = `${msg.id}-cb-${codeBlockIdx++}`;
+                        return (
+                          <div className="my-3 max-w-full overflow-hidden rounded-xl border border-neutral-800 bg-black">
+                            <div className="flex items-center justify-between border-b border-neutral-800 bg-[#0d0d0f] px-3 py-1.5 text-[11px] text-neutral-400">
+                              <span className="font-mono">{lang}</span>
+                              <button
+                                type="button"
+                                aria-label="Copy code block"
+                                onClick={() => onCopyCode(key, codeText)}
+                                className="inline-flex items-center gap-1 text-neutral-300 hover:text-white cursor-pointer"
+                              >
+                                {copiedCodeKey === key ? (
+                                  <Check className="h-3.5 w-3.5 text-emerald-400" />
+                                ) : (
+                                  <Copy className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                            </div>
+                            <pre className="!m-0 !border-0 !rounded-none p-3.5 overflow-x-auto">
+                              <code className={className} {...props}>
+                                {codeText}
+                              </code>
+                            </pre>
+                          </div>
+                        );
+                      },
+                    }}
+                  >
+                    {msg.content}
+                  </ReactMarkdown>
+                ) : msg.isStreaming ? (
+                  <span className="inline-flex items-center gap-2 text-sm text-neutral-400">
+                    <Loader2 className="h-4 w-4 animate-spin text-white" />
+                    <span>Thinking...</span>
+                  </span>
+                ) : null}
+              </div>
+            )}
+
+            {msg.error && (
+              <div className={`${msg.content ? "mt-3 border-t border-rose-500/25 pt-2.5" : ""} space-y-2.5`}>
+                <div className="flex items-start gap-2 text-sm text-rose-300">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                  <p>
+                    {msg.content.trim()
+                      ? `Response interrupted: ${msg.error}`
+                      : msg.error}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isConversationStreaming}
+                    onClick={() =>
+                      onRegenerateResponse(msg.id, {
+                        deepThinking,
+                        webSearch: webSearchEnabled,
+                      })
+                    }
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-black hover:bg-neutral-200 disabled:opacity-50 cursor-pointer"
+                  >
+                    <RotateCw className="h-3.5 w-3.5" />
+                    <span>Retry</span>
+                  </button>
+                  {msg.errorCode === "NO_PROVIDER_CONFIGURED" && (
+                    <button
+                      type="button"
+                      onClick={onOpenIntegrations}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-neutral-700 bg-black px-3 py-1.5 text-xs font-medium text-neutral-200 hover:border-neutral-500 hover:text-white cursor-pointer"
+                    >
+                      <Plug className="h-3.5 w-3.5" />
+                      <span>Open Plugins & APIs</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
             {isSpeakingThis && speechProgress?.msgId === msg.id && (
               <div className="mt-3 rounded-xl border border-sky-500/35 bg-sky-950/20 px-3 py-2 space-y-1.5">
@@ -532,6 +550,70 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
         )}
       </div>
 
+      {/* Per-Message Inference Diagnostics (Model, Provider, Operating Mode, Fallback Status) */}
+      {!isUser &&
+        !msg.isStreaming &&
+        (msg.content.trim() || msg.error) &&
+        (msg.activeModel ||
+          msg.activeProviderName ||
+          msg.operatingMode ||
+          msg.usedFallback !== undefined) && (
+          <div
+            data-testid="msg-diagnostics"
+            title={msg.fallbackReason || undefined}
+            className="mt-2 flex flex-col gap-0.5 border-l-2 border-neutral-800 pl-2.5 text-[11px] font-mono text-neutral-500"
+          >
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span>
+                Model:{" "}
+                <span className="text-neutral-300">
+                  {msg.activeModel || "unconfigured"}
+                </span>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Provider:{" "}
+                <span className="text-neutral-300">
+                  {msg.activeProviderName || msg.activeProvider || "unknown"}
+                </span>
+              </span>
+              {msg.operatingMode && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    Mode:{" "}
+                    <span className="uppercase text-neutral-300">
+                      {msg.operatingMode}
+                    </span>
+                  </span>
+                </>
+              )}
+              <span aria-hidden="true">·</span>
+              <span
+                className={
+                  msg.inferenceStatus === "error"
+                    ? "text-rose-400"
+                    : msg.usedFallback
+                    ? "text-amber-400"
+                    : "text-emerald-400"
+                }
+              >
+                {msg.inferenceStatus === "error"
+                  ? "Inference Failed (No Fallback)"
+                  : msg.usedFallback
+                  ? "Fallback Used"
+                  : "Direct LLM"}
+              </span>
+            </div>
+            {(msg.usedFallback || msg.inferenceStatus === "error") &&
+              msg.fallbackReason && (
+                <div className="text-[10.5px] leading-snug text-neutral-400">
+                  {msg.fallbackReason}
+                </div>
+              )}
+          </div>
+        )}
+
       {/* Assistant Monochrome 6-Icon Action Row matching screenshot: Copy, Like, Dislike, Speak, Share, More (⋮) */}
       {!isUser && !msg.isStreaming && (msg.content.trim() || msg.error) && (
         <div className="mt-1.5 flex flex-wrap items-center gap-1">
@@ -635,7 +717,7 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
                     setMoreOpen(false);
                     onRegenerateResponse(msg.id, {
                       deepThinking,
-                      webSearch: true,
+                      webSearch: webSearchEnabled,
                     });
                   }}
                   className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-white/10 cursor-pointer"

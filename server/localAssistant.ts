@@ -3,6 +3,7 @@ import {
   type WebSearchResult,
 } from "./webSearch.ts";
 import {
+  type CommunicationReplyOrigin,
   type ConversationTurnInput,
   generateIndependentCommunicationReply,
 } from "./communicationEngine.ts";
@@ -277,19 +278,19 @@ export function tryDeterministicLocalUtility(
   rawPrompt: string,
   webResults?: WebSearchResult[],
   options?: LocalUtilityOptions
-): { content: string; kind: "web" | "utility" | "greeting" } | null {
+): { content: string; kind: "web" | "utility" | "greeting"; origin: CommunicationReplyOrigin } | null {
   const prompt = rawPrompt.trim();
   const lower = prompt.toLowerCase();
 
   // 1. Unit conversion & percentage & linear equations
   const conv = tryUnitConversion(prompt);
-  if (conv) return { kind: "utility", content: conv };
+  if (conv) return { kind: "utility", origin: "deterministic_tool", content: conv };
 
   const pct = tryPercentageMath(prompt);
-  if (pct) return { kind: "utility", content: pct };
+  if (pct) return { kind: "utility", origin: "deterministic_tool", content: pct };
 
   const linear = tryLinearEquation(prompt);
-  if (linear) return { kind: "utility", content: linear };
+  if (linear) return { kind: "utility", origin: "deterministic_tool", content: linear };
 
   // 2. Mathematical calculation
   const mathCandidate = prompt
@@ -299,7 +300,11 @@ export function tryDeterministicLocalUtility(
   if (/[0-9]/.test(mathCandidate) && /[+\-*/^%()]/.test(mathCandidate)) {
     const result = evaluateMathExpression(mathCandidate);
     if (result !== null) {
-      return { kind: "utility", content: `\`${mathCandidate}\` = **${result}**` };
+      return {
+        kind: "utility",
+        origin: "deterministic_tool",
+        content: `\`${mathCandidate}\` = **${result}**`,
+      };
     }
   }
 
@@ -348,6 +353,7 @@ export function tryDeterministicLocalUtility(
 
     return {
       kind: "web",
+      origin: "web_grounded",
       content: sections.join("\n"),
     };
   }
@@ -361,6 +367,7 @@ export function tryDeterministicLocalUtility(
     const now = new Date();
     return {
       kind: "utility",
+      origin: "deterministic_tool",
       content: [
         `**Date:** ${now.toLocaleDateString("en-US", {
           weekday: "long",
@@ -383,11 +390,13 @@ export function tryDeterministicLocalUtility(
         const parsed = JSON.parse(body);
         return {
           kind: "utility",
+          origin: "deterministic_tool",
           content: "```json\n" + JSON.stringify(parsed, null, 2) + "\n```",
         };
       } catch (err) {
         return {
           kind: "utility",
+          origin: "deterministic_tool",
           content: `Invalid JSON input: ${err instanceof Error ? err.message : "parse error"}`,
         };
       }
@@ -396,6 +405,7 @@ export function tryDeterministicLocalUtility(
       const words = body ? body.split(/\s+/).length : 0;
       return {
         kind: "utility",
+        origin: "deterministic_tool",
         content: `${words} words · ${body.length} characters · ${body.split(/\n+/).length} line(s).`,
       };
     }
@@ -406,6 +416,7 @@ export function tryDeterministicLocalUtility(
     if (sentences.length > 0) {
       return {
         kind: "utility",
+        origin: "deterministic_tool",
         content: sentences.slice(0, 5).map((s) => `- ${s}`).join("\n"),
       };
     }
@@ -419,6 +430,7 @@ export function tryDeterministicLocalUtility(
   ) {
     return {
       kind: "greeting",
+      origin: "deterministic_tool",
       content: buildNaturalGreeting(lower, options),
     };
   }
@@ -434,6 +446,7 @@ export function tryDeterministicLocalUtility(
   });
   return {
     kind: commReply.usedWeb ? "web" : "utility",
+    origin: commReply.replyOrigin,
     content: commReply.content,
   };
 }

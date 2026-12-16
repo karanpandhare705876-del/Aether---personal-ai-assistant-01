@@ -61,6 +61,7 @@ import {
   Archive,
   Lock,
   Share2,
+  Globe,
 } from "lucide-react";
 import {
   AetherActivityState,
@@ -89,6 +90,10 @@ import {
   AppVoiceCommandType,
   classifyVoiceCommand,
 } from "../utils/aerisVoiceCommands";
+import {
+  computeMobileChatHeight,
+  ConversationScrollState,
+} from "../utils/chatStreamUtils";
 import { CameraCaptureModal } from "./CameraCaptureModal";
 import { ShareMessageModal } from "./ShareMessageModal";
 import { MemorySettingsModal } from "./MemorySettingsModal";
@@ -149,6 +154,8 @@ interface MainChatbotProps {
   activeCompanion: AssistantCompanionId;
   activeChatProjectId: string | null;
   isStreaming: boolean;
+  webSearchEnabled?: boolean;
+  onToggleWebSearch?: (next: boolean) => void;
   voiceSettings: VoiceSettingsState;
   workflows: AetherWorkflow[];
   notifications: AetherNotificationItem[];
@@ -263,6 +270,8 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
   activeCompanion,
   activeChatProjectId,
   isStreaming,
+  webSearchEnabled = true,
+  onToggleWebSearch,
   voiceSettings,
   workflows,
   notifications,
@@ -324,10 +333,23 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     [conversations, activeConversationId]
   );
   const messages = activeConversation?.messages ?? [];
-  const [visibleWindowCount, setVisibleWindowCount] = useState(60);
+  const convScrollStateRef = useRef<Map<string, ConversationScrollState>>(new Map());
+  const [visibleWindowCount, setVisibleWindowCount] = useState(
+    () => convScrollStateRef.current.get(activeConversationId)?.visibleCount ?? 60
+  );
+  const visibleWindowCountRef = useRef(visibleWindowCount);
+  visibleWindowCountRef.current = visibleWindowCount;
+  const activeConvIdRef = useRef(activeConversationId);
+  activeConvIdRef.current = activeConversationId;
+
+  const isOfflineMode = modelRouterPref.operatingMode === "offline";
+  const effectiveWebSearch = isOfflineMode ? false : webSearchEnabled;
+
   useEffect(() => {
-    setVisibleWindowCount(60);
+    const saved = convScrollStateRef.current.get(activeConversationId);
+    setVisibleWindowCount(saved?.visibleCount ?? 60);
   }, [activeConversationId]);
+
   const hiddenMessageCount = Math.max(0, messages.length - visibleWindowCount);
   const visibleMessages = useMemo(
     () => (hiddenMessageCount > 0 ? messages.slice(hiddenMessageCount) : messages),
@@ -345,13 +367,22 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
   const workspaceTab = controlledWorkspaceTab ?? internalWorkspaceTab;
   const setWorkspaceTab = useCallback(
     (next: ChatbotWorkspaceTab) => {
+      if (workspaceTab === "chat" && next !== "chat" && scrollRef.current) {
+        const el = scrollRef.current;
+        const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+        convScrollStateRef.current.set(activeConvIdRef.current, {
+          scrollTop: el.scrollTop,
+          isNearBottom: dist < 180,
+          visibleCount: visibleWindowCountRef.current,
+        });
+      }
       if (onWorkspaceTabChange) {
         onWorkspaceTabChange(next);
       } else {
         setInternalWorkspaceTab(next);
       }
     },
-    [onWorkspaceTabChange]
+    [onWorkspaceTabChange, workspaceTab]
   );
   const [internalSidebarOpen, setInternalSidebarOpen] = useState(false);
   const sidebarOpen = controlledSidebarOpen ?? internalSidebarOpen;
@@ -584,30 +615,36 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     setMemoryOpen(false);
   }, [workspaceTab]);
 
-  // Adapt container height cleanly when mobile virtual keyboards open/close
+  // Adapt container height cleanly when mobile virtual keyboards open/close or orientation changes
   useEffect(() => {
-    const vv = window.visualViewport;
-    if (!vv) return;
     const syncViewport = () => {
-      const topBarHeight = 56;
-      if (vv.height < window.innerHeight - 80) {
-        setViewportHeight(Math.max(260, vv.height - topBarHeight));
-        if (isNearBottomRef.current && scrollRef.current) {
-          requestAnimationFrame(() => {
-            if (scrollRef.current) {
-              scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-            }
-          });
-        }
-      } else {
-        setViewportHeight(null);
+      const vv = window.visualViewport;
+      const nextHeight = computeMobileChatHeight(
+        vv?.height ?? window.innerHeight,
+        window.innerHeight,
+        vv?.offsetTop ?? 0,
+        56
+      );
+      setViewportHeight(nextHeight);
+      if (isNearBottomRef.current && scrollRef.current) {
+        requestAnimationFrame(() => {
+          if (scrollRef.current && isNearBottomRef.current) {
+            scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+          }
+        });
       }
     };
-    vv.addEventListener("resize", syncViewport);
-    vv.addEventListener("scroll", syncViewport);
+    syncViewport();
+    const vv = window.visualViewport;
+    vv?.addEventListener("resize", syncViewport);
+    vv?.addEventListener("scroll", syncViewport);
+    window.addEventListener("resize", syncViewport);
+    window.addEventListener("orientationchange", syncViewport);
     return () => {
-      vv.removeEventListener("resize", syncViewport);
-      vv.removeEventListener("scroll", syncViewport);
+      vv?.removeEventListener("resize", syncViewport);
+      vv?.removeEventListener("scroll", syncViewport);
+      window.removeEventListener("resize", syncViewport);
+      window.removeEventListener("orientationchange", syncViewport);
     };
   }, []);
 
@@ -635,8 +672,8 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
   const tailMessageId = tailMessage?.id ?? null;
   const tailMessageRole = tailMessage?.role ?? null;
 
-  // Scroll to bottom on conversation/tab switch, or when a new tail message is appended while near bottom (or sent by user)
-  useEffect(() => {
+  // Restore saved scroll position on conversation/tab switch, or follow new tail message when near bottom (or sent by user)
+  useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el || workspaceTab !== "chat") return;
 
@@ -650,12 +687,29 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
 
     if (switchedConvOrTab) {
       if (scrollFollowRafRef.current) cancelAnimationFrame(scrollFollowRafRef.current);
+      const saved = convScrollStateRef.current.get(activeConversationId);
+      const restoreNow = () => {
+        const container = scrollRef.current;
+        if (!container) return;
+        if (saved && !saved.isNearBottom) {
+          const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+          const targetTop = Math.min(saved.scrollTop, maxScroll);
+          container.scrollTop = targetTop;
+          const distFromBottom =
+            container.scrollHeight - container.scrollTop - container.clientHeight;
+          const nearBottom = distFromBottom < 180;
+          isNearBottomRef.current = nearBottom;
+          setShowScrollBottom(distFromBottom > 140);
+        } else {
+          container.scrollTop = container.scrollHeight;
+          isNearBottomRef.current = true;
+          setShowScrollBottom(false);
+        }
+      };
+      restoreNow();
       scrollFollowRafRef.current = requestAnimationFrame(() => {
         scrollFollowRafRef.current = 0;
-        if (!scrollRef.current) return;
-        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-        isNearBottomRef.current = true;
-        setShowScrollBottom(false);
+        restoreNow();
       });
       return;
     }
@@ -668,12 +722,20 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
         scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
         isNearBottomRef.current = true;
         setShowScrollBottom(false);
+        convScrollStateRef.current.set(activeConversationId, {
+          scrollTop: scrollRef.current.scrollTop,
+          isNearBottom: true,
+          visibleCount: visibleWindowCountRef.current,
+        });
       });
     }
   }, [activeConversationId, workspaceTab, tailMessageId, tailMessageRole]);
 
-  // Follow streaming output smoothly with RAF throttling only while user remains near bottom
+  // Follow streaming output (text, citations, generated images, or error banner) smoothly with RAF throttling only while user remains near bottom
   const lastMsgContentLen = tailMessage?.content?.length ?? 0;
+  const lastMsgSourcesLen = tailMessage?.sources?.length ?? 0;
+  const lastMsgImagesLen = tailMessage?.generatedImages?.length ?? 0;
+  const lastMsgHasError = Boolean(tailMessage?.error);
   useEffect(() => {
     if (
       !isStreaming ||
@@ -688,9 +750,21 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
       scrollFollowRafRef.current = 0;
       if (scrollRef.current && isNearBottomRef.current) {
         scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+        convScrollStateRef.current.set(activeConvIdRef.current, {
+          scrollTop: scrollRef.current.scrollTop,
+          isNearBottom: true,
+          visibleCount: visibleWindowCountRef.current,
+        });
       }
     });
-  }, [isStreaming, lastMsgContentLen, workspaceTab]);
+  }, [
+    isStreaming,
+    lastMsgContentLen,
+    lastMsgSourcesLen,
+    lastMsgImagesLen,
+    lastMsgHasError,
+    workspaceTab,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -1494,7 +1568,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     await onSendMessage(
       trimmed || "Analyze the attached content.",
       atts,
-      { deepThinking, webSearch: true }
+      { deepThinking, webSearch: effectiveWebSearch }
     );
   };
 
@@ -2528,7 +2602,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
               </div>
             )}
 
-            <div className="relative flex-1 overflow-hidden">
+            <div className="relative flex-1 min-h-0 overflow-hidden">
               <div
                 ref={scrollRef}
                 data-testid="chat-scroll-container"
@@ -2536,11 +2610,17 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                   const el = e.currentTarget;
                   const distFromBottom =
                     el.scrollHeight - el.scrollTop - el.clientHeight;
-                  isNearBottomRef.current = distFromBottom < 180;
+                  const nearBottom = distFromBottom < 180;
+                  isNearBottomRef.current = nearBottom;
                   setShowScrollBottom(distFromBottom > 140);
+                  convScrollStateRef.current.set(activeConvIdRef.current, {
+                    scrollTop: el.scrollTop,
+                    isNearBottom: nearBottom,
+                    visibleCount: visibleWindowCountRef.current,
+                  });
                 }}
-                style={{ WebkitOverflowScrolling: "touch", overflowAnchor: "none" }}
-                className={`h-full overflow-y-auto overscroll-contain touch-pan-y px-3.5 py-5 space-y-6 bg-black ${
+                style={{ WebkitOverflowScrolling: "touch", overflowAnchor: "auto" }}
+                className={`h-full w-full min-w-0 overflow-y-auto overflow-x-hidden overscroll-contain touch-pan-y px-3.5 py-5 space-y-6 bg-black ${
                   isFullScreen ? "sm:px-10" : "sm:px-8"
                 }`}
               >
@@ -2589,7 +2669,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                     )}
                   </div>
                 ) : (
-                  <div className={`mx-auto space-y-6 ${isFullScreen ? "max-w-4xl" : "max-w-3xl"}`}>
+                  <div className={`mx-auto min-w-0 space-y-6 ${isFullScreen ? "max-w-4xl" : "max-w-3xl"}`}>
                     {proactiveCheckIn && (
                       <div className="flex items-start justify-between gap-3 rounded-2xl border border-neutral-800 bg-[#0d0d0f] px-4 py-3 text-xs">
                         <div className="space-y-1">
@@ -2634,7 +2714,16 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                                 prevScrollTop: scrollRef.current.scrollTop,
                               };
                             }
-                            setVisibleWindowCount((prev) => prev + 60);
+                            setVisibleWindowCount((prev) => {
+                              const next = prev + 60;
+                              const existing = convScrollStateRef.current.get(activeConvIdRef.current);
+                              convScrollStateRef.current.set(activeConvIdRef.current, {
+                                scrollTop: existing?.scrollTop ?? scrollRef.current?.scrollTop ?? 0,
+                                isNearBottom: existing?.isNearBottom ?? isNearBottomRef.current,
+                                visibleCount: next,
+                              });
+                              return next;
+                            });
                           }}
                           className="min-h-[40px] rounded-xl border border-neutral-800 bg-[#0d0d0f] px-4 py-2 text-xs font-medium text-neutral-300 hover:border-neutral-600 hover:text-white cursor-pointer font-mono tabular-nums"
                         >
@@ -2649,6 +2738,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                         activeCompanion={activeCompanion}
                         isConversationStreaming={isStreaming}
                         deepThinking={deepThinking}
+                        webSearchEnabled={effectiveWebSearch}
                         isSpeakingThis={speakingId === msg.id}
                         isLoadingTtsThis={loadingTtsId === msg.id}
                         playbackStatus={speakingId === msg.id ? playbackStatus : "idle"}
@@ -2975,6 +3065,37 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                             }`}
                           >
                             {deepThinking ? "ON" : "OFF"}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isOfflineMode) return;
+                            onToggleWebSearch?.(!webSearchEnabled);
+                          }}
+                          disabled={isOfflineMode}
+                          aria-label="Toggle Web Search"
+                          className="flex w-full min-h-[40px] items-center justify-between rounded-xl px-3 py-2 text-xs text-neutral-200 hover:bg-neutral-800 disabled:opacity-60 cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <Globe className="h-4 w-4 text-neutral-300" />
+                            <span>Web Search</span>
+                          </span>
+                          <span
+                            className={`text-[11px] font-semibold ${
+                              isOfflineMode
+                                ? "text-amber-400"
+                                : effectiveWebSearch
+                                ? "text-emerald-400"
+                                : "text-neutral-500"
+                            }`}
+                          >
+                            {isOfflineMode
+                              ? "OFF (Offline)"
+                              : effectiveWebSearch
+                              ? "ON"
+                              : "OFF"}
                           </span>
                         </button>
                       </div>
@@ -3477,7 +3598,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                       onClick={() => {
                         onRegenerateResponse(targetMsg.id, {
                           deepThinking,
-                          webSearch: true,
+                          webSearch: effectiveWebSearch,
                         });
                         setMessageContextMenu(null);
                       }}

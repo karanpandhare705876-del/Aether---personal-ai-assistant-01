@@ -125,7 +125,9 @@ test("Expanded dataset covers 18+ core disciplines, Knowledge Graph, Multimodal 
 });
 
 test("Structured document ingestion supports nested ZIPs, rejects Zip-slip traversal and corrupt archives", async () => {
-  const uniqueMarker = `AetherNestedToken_${Date.now()}`;
+  const stamp = Date.now();
+  const uniqueMarker = `AetherNestedToken_${stamp}`;
+  const zipFilename = `nested-audit-${stamp}.zip`;
   const innerZip = new JSZip();
   innerZip.file("inner-spec.txt", `Nested specification note containing ${uniqueMarker} for verification.`);
   const innerBuf = await innerZip.generateAsync({ type: "nodebuffer" });
@@ -137,7 +139,7 @@ test("Structured document ingestion supports nested ZIPs, rejects Zip-slip trave
   const outerB64 = await outerZip.generateAsync({ type: "base64" });
 
   const summary = await ingestStructuredDocument({
-    filename: "nested-audit.zip",
+    filename: zipFilename,
     base64Data: outerB64,
   });
   assert.ok(summary.created >= 2);
@@ -146,7 +148,7 @@ test("Structured document ingestion supports nested ZIPs, rejects Zip-slip trave
 
   // Duplicate ingest skips duplicates cleanly
   const dupSummary = await ingestStructuredDocument({
-    filename: "nested-audit.zip",
+    filename: zipFilename,
     base64Data: outerB64,
   });
   assert.equal(dupSummary.created, 0);

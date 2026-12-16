@@ -427,6 +427,24 @@ export function decomposeSearchQueries(
     }
   }
 
+  // Hinglish / Hindi transliterated filler stripping -> clean English/entity sub-query
+  const hinglishStripped = cleaned
+    .replace(/\bduniya\b/gi, "world")
+    .replace(
+      /\b(ka|ki|ke|ko|me|mein|se|par|pe|sabse|kon|kaun|kya|hai|hain|hota|hoti|batao|bataiye|dikhao|samjhao|karo|kardo|plz|please|bro|bhai|yaar)\b/gi,
+      " "
+    )
+    .replace(/[?!.,'"]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (
+    hinglishStripped &&
+    hinglishStripped.toLowerCase() !== cleaned.toLowerCase().replace(/[?!.,'"]+/g, "").trim() &&
+    hinglishStripped.split(/\s+/).length >= 2
+  ) {
+    pushUnique(hinglishStripped);
+  }
+
   // Targeted sub-query enrichment based on intent
   if (queries.length < 3) {
     const coreTerms = cleaned

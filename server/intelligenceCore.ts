@@ -10,6 +10,7 @@ import {
   isOfflinePolicyActive,
   type ModelRouterPreference,
   resolveModelCandidates,
+  type RouterOperatingMode,
 } from "./modelRouter.ts";
 import {
   evaluateActionSafety,
@@ -117,6 +118,7 @@ export interface ReasoningMetadata {
 }
 
 export interface OrchestratedPlan {
+  operatingMode: RouterOperatingMode;
   enginesActivated: string[];
   autoDeepThinking: boolean;
   shouldSearchWeb: boolean;
@@ -231,7 +233,7 @@ export function classifyPromptCapabilities(params: {
       params.prompt.trim()
     ) && /[0-9]/.test(params.prompt);
   const isIdentityOrCapability =
-    /\b(what is your name|what'?s your name|who are you|tumhara naam|aapka naam|nam kay he|naam kya|what can you do|what all can you do|tum kya kar sakt|tum kay ka?m kar sakt|what is aether|aether kya hai|aether brain)\b/i.test(
+    /\b(what is your name|what'?s your name|who are you|tumhara naam|aapka naam|nam kay he|naam kya|aap kaun|tu kon|what can you do|what all can you do|tum kya kar sakt|tum kay ka?m kar sakt|what is aether|aether kya hai|aether brain)\b/i.test(
       lower
     ) || /(तुम क्या कर सकती हो|तुला काय करता येतं|तुम्हारा नाम)/.test(params.prompt);
   const isConceptualOrAdvantages =
@@ -239,7 +241,7 @@ export function classifyPromptCapabilities(params: {
     /\b(explain|what is|define|advantages|benefits|disadvantages|kya hota hai|kya hoti hai|kya hai|sikhao|likho|seekh jao|seekh lo|seekho)\b/i.test(
       lower
     ) &&
-    !/\b(latest|recent|today'?s?|current|news|price|cost|weather|2025|2026|2027|vs|compare|best|top|recommend|taaza|samachar|khabar)\b/i.test(
+    !/\b(latest|recent|today'?s?|current|news|price|cost|weather|2025|2026|2027|vs|compare|best|top|recommend|taaza|samachar|khabar|who is|who are|richest|wealthiest|billionaire|net worth|president|prime minister|ceo of|founder of|capital of|population of|kon hai|kaun hai|sabse ameer)\b/i.test(
       lower
     );
 
@@ -257,7 +259,7 @@ export function classifyPromptCapabilities(params: {
     userExplicitlyWantsSearch ||
     isFreshSearchRequested(lower) ||
     isComparisonOrRecommendationQuery(lower) ||
-    /\b(latest|recent|today'?s?|current|news|price|prices|cost|pricing|release|version|2025|2026|2027|weather|mausam|temperature|forecast|stock|share price|bitcoin|crypto|cricket|ipl|score|who won|find|look up|research|best|top|recommend|taaza|samachar|khabar|keemat|bhav|aaj ki|aaj ka)\b/i.test(
+    /\b(latest|recent|today'?s?|current|news|price|prices|cost|pricing|release|version|2025|2026|2027|weather|mausam|temperature|forecast|stock|share price|bitcoin|crypto|cricket|ipl|score|who won|find|look up|research|best|top|recommend|taaza|samachar|khabar|keemat|bhav|aaj ki|aaj ka|who is|who are|richest|wealthiest|billionaire|net worth|president|prime minister|pm of|ceo of|founder of|capital of|population of|tallest|largest|fastest|winner|champion|rank|ranking|world ka|duniya ka|sabse ameer|sabse bada|sabse lamba|sabse tez|kon hai|kaun hai)\b/i.test(
       lower
     );
   const isResearch =
@@ -536,9 +538,13 @@ export async function orchestrateIntelligenceTurn(params: {
     forceOffline: isStrictOffline,
   });
 
+  const wantsFollowUpWebSearch =
+    commAnalysis.actionFollowUp?.type === "enable_web_search" &&
+    Boolean(commAnalysis.actionFollowUp.targetQuery);
+
   const shouldSearchWeb =
     !isStrictOffline &&
-    (params.forceWebSearch || classification.needsWebResearch) &&
+    (params.forceWebSearch || classification.needsWebResearch || wantsFollowUpWebSearch) &&
     !commAnalysis.isLanguageCoaching &&
     !commAnalysis.isIdentityQuery &&
     !commAnalysis.isCapabilitiesQuery &&
@@ -555,9 +561,15 @@ export async function orchestrateIntelligenceTurn(params: {
   let searchError: string | undefined;
 
   if (shouldSearchWeb) {
+    const rawSearchBase =
+      wantsFollowUpWebSearch && commAnalysis.actionFollowUp?.targetQuery
+        ? commAnalysis.actionFollowUp.targetQuery
+        : commAnalysis.normalizedPrompt;
     const bypassCache =
-      params.forceWebSearch || isFreshSearchRequested(commAnalysis.normalizedPrompt);
-    const cleanedWebPrompt = commAnalysis.normalizedPrompt
+      params.forceWebSearch ||
+      wantsFollowUpWebSearch ||
+      isFreshSearchRequested(rawSearchBase);
+    const cleanedWebPrompt = rawSearchBase
       .replace(
         /\b(ki|ka|ke)\s+(latest|recent|current|news|taaza|samachar|khabar|update|price|keemat)\b/gi,
         "$2"
@@ -567,10 +579,10 @@ export async function orchestrateIntelligenceTurn(params: {
       .replace(/\s+/g, " ")
       .trim();
     const searchQuery =
-      commAnalysis.isFollowUp && commAnalysis.resolvedTopic
+      !wantsFollowUpWebSearch && commAnalysis.isFollowUp && commAnalysis.resolvedTopic
         ? `${commAnalysis.resolvedTopic} ${cleanedWebPrompt}`.slice(0, 180)
         : cleanedWebPrompt;
-    const directUrlMatch = params.prompt.match(/https?:\/\/[^\s)]+/i);
+    const directUrlMatch = rawSearchBase.match(/https?:\/\/[^\s)]+/i);
     const [res, directPage] = await Promise.all([
       performLiveWebSearch(searchQuery, {
         signal: params.signal,
@@ -611,7 +623,7 @@ export async function orchestrateIntelligenceTurn(params: {
   const connectedProviderSummary =
     routing.candidates.length > 0
       ? routing.candidates.map((c) => `${c.providerName} (${c.model})`).join(", ")
-      : "Built-in Local Fallback (no external model API connected for this turn)";
+      : `None connected for '${routing.operatingMode}' mode`;
 
   const voiceId: VoiceIdentityId = normalizeServerVoiceId(params.voiceIdentity);
   const voiceDescriptor = VOICE_IDENTITIES[voiceId];
@@ -784,6 +796,10 @@ export async function orchestrateIntelligenceTurn(params: {
         .filter(Boolean)
         .join("\n")
     );
+  } else if (shouldSearchWeb && webResults.length === 0) {
+    systemParts.push(
+      `Live Web Search Status: Web Search is ON and already executed for this turn, but external search providers returned no results (${searchError || "no reachable results"}). Do NOT tell the user to enable Web Search again, and do NOT invent unverified current facts or live rankings.`
+    );
   }
 
   const binanceRec = getIntegrationRecord("binance");
@@ -820,6 +836,7 @@ export async function orchestrateIntelligenceTurn(params: {
   });
 
   return {
+    operatingMode: routing.operatingMode,
     enginesActivated: [
       ...classification.engines,
       "Human NLU & Context Engine",

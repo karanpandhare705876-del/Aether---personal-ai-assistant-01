@@ -81,6 +81,11 @@ import {
   interruptWebLlmGeneration,
   isWebLlmReady,
 } from "./utils/webLlmEngine";
+import {
+  parseSseBuffer,
+  safeParseSseJson,
+  shouldApplyInitialSessionHydration,
+} from "./utils/chatStreamUtils";
 
 const VoiceSettingsView = lazy(() =>
   import("./components/VoiceSettingsView").then((m) => ({
@@ -96,6 +101,7 @@ const WORKFLOWS_STORAGE_KEY = "aether-workflows-v1";
 const NOTIFICATIONS_STORAGE_KEY = "aether-notifications-v1";
 const INTERACTION_SETTINGS_KEY = "aether-interaction-settings-v1";
 const ANIMATION_SETTINGS_KEY = "aether-animation-settings-v1";
+const WEB_SEARCH_ENABLED_KEY = "aether-web-search-enabled-v1";
 
 interface BackendInterfaceCommand {
   isCommand?: boolean;
@@ -103,6 +109,7 @@ interface BackendInterfaceCommand {
   targetInterface?: "hologram" | "core" | "search";
   targetCommMode?: "text" | "voice" | "text_voice";
   targetVoiceResponse?: "auto_speak" | "text_only" | "on_request";
+  enableWebSearch?: boolean;
 }
 
 let aetherIdSeq = 0;
@@ -188,7 +195,6 @@ export default function App() {
   const [chatbotSidebarOpen, setChatbotSidebarOpen] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 768 : false
   );
-  const [chatbotSearchTick, setChatbotSearchTick] = useState(0);
   const [chatbotMenuTick, setChatbotMenuTick] = useState(0);
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [dashboardSettingsOpen, setDashboardSettingsOpen] = useState(false);
@@ -354,17 +360,32 @@ export default function App() {
     () => conversations[0]?.id ?? ""
   );
 
-  const [isChatStreaming, setIsChatStreaming] = useState(false);
-  const chatAbortRef = useRef<AbortController | null>(null);
+  const [webSearchEnabled, setWebSearchEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(WEB_SEARCH_ENABLED_KEY);
+      if (saved === "false") return false;
+      if (saved === "true") return true;
+    } catch {
+      // Ignore storage errors
+    }
+    return true;
+  });
+  const webSearchEnabledRef = useRef(webSearchEnabled);
+  webSearchEnabledRef.current = webSearchEnabled;
+
+  const [streamingConvIds, setStreamingConvIds] = useState<string[]>([]);
+  const isAnyChatStreaming = streamingConvIds.length > 0;
+  const isActiveConvStreaming = streamingConvIds.includes(activeConversationId);
+  const convAbortMapRef = useRef<Map<string, AbortController>>(new Map());
   const activeStreamRequestRef = useRef<Map<string, string>>(new Map());
   const activePageRef = useRef<ActivePage>(activePage);
   activePageRef.current = activePage;
   const conversationsHydratedRef = useRef(false);
   const projectsHydratedRef = useRef(false);
   const forceReplaceConversationsRef = useRef(false);
-  const inFlightSendRef = useRef(false);
-  const isChatStreamingRef = useRef(isChatStreaming);
-  isChatStreamingRef.current = isChatStreaming;
+  const inFlightConvsRef = useRef<Set<string>>(new Set());
+  const userInteractedConvRef = useRef(false);
+  const lastSubmitSigByConvRef = useRef<Map<string, { sig: string; at: number }>>(new Map());
   const conversationsRef = useRef(conversations);
   conversationsRef.current = conversations;
   const chatProjectsRef = useRef(chatProjects);
@@ -419,7 +440,6 @@ export default function App() {
       if (page === "dashboard") {
         setChatbotSidebarOpen(false);
         setFloatingOpen(false);
-        setChatbotSearchTick(0);
         setDashboardSettingsOpen(false);
         setIsFullScreen(false);
         if (typeof document !== "undefined" && document.fullscreenElement && document.exitFullscreen) {
@@ -441,7 +461,6 @@ export default function App() {
         setDashboardSettingsOpen(false);
         setFloatingOpen(false);
         setChatbotSidebarOpen(false);
-        setChatbotSearchTick(0);
         setActivePage(page);
         if (page === "chatbot") {
           setWorkspaceTab(targetTab);
@@ -457,7 +476,9 @@ export default function App() {
         }
       }
 
-      window.scrollTo({ top: 0, behavior: "smooth" });
+      if (typeof window !== "undefined" && window.scrollY > 0) {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
       requestAnimationFrame(() => {
         performanceManager.recordNavigation(performance.now() - start);
       });
@@ -563,12 +584,18 @@ export default function App() {
         const merged = new Map<string, ChatConversation>();
         const hasNonEmptyIncoming = cleanConvs.some((c) => c.messages.length > 0);
         for (const local of prev) {
-          if (hasNonEmptyIncoming && local.messages.length === 0 && local.title === "New Conversation") {
+          if (
+            !userInteractedConvRef.current &&
+            hasNonEmptyIncoming &&
+            local.messages.length === 0 &&
+            local.title === "New Conversation"
+          ) {
             continue;
           }
           merged.set(local.id, local);
         }
         for (const remote of cleanConvs) {
+          if (inFlightConvsRef.current.has(remote.id)) continue;
           const existing = merged.get(remote.id);
           if (!existing) {
             merged.set(remote.id, remote);
@@ -659,7 +686,7 @@ export default function App() {
   }, [coreMode]);
 
   useEffect(() => {
-    if (!userProfile.saveChatHistory || isChatStreaming) return;
+    if (!userProfile.saveChatHistory || isAnyChatStreaming) return;
     const timer = setTimeout(() => {
       const cutoff =
         userProfile.retentionDays > 0
@@ -701,7 +728,7 @@ export default function App() {
       }
     }, 650);
     return () => clearTimeout(timer);
-  }, [conversations, isChatStreaming, userProfile.saveChatHistory, userProfile.retentionDays]);
+  }, [conversations, isAnyChatStreaming, userProfile.saveChatHistory, userProfile.retentionDays]);
 
   useEffect(() => {
     try {
@@ -1067,9 +1094,22 @@ export default function App() {
     setActivity((cur) => (cur === "speaking" ? "idle" : cur));
   }, []);
 
+  const handleToggleWebSearch = useCallback((next: boolean) => {
+    setWebSearchEnabled(next);
+    webSearchEnabledRef.current = next;
+    try {
+      localStorage.setItem(WEB_SEARCH_ENABLED_KEY, next ? "true" : "false");
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
   const applyBackendInterfaceCommand = useCallback(
     (cmd: BackendInterfaceCommand | undefined) => {
       if (!cmd || !cmd.isCommand) return;
+      if (typeof cmd.enableWebSearch === "boolean") {
+        handleToggleWebSearch(cmd.enableWebSearch);
+      }
       if (cmd.targetInterface === "hologram") {
         handleChangeCompanion("aeris");
         navigateTo("dashboard");
@@ -1125,7 +1165,7 @@ export default function App() {
         }
       }
     },
-    [handleChangeCompanion, handleUpdateVoiceSettings, navigateTo]
+    [handleChangeCompanion, handleToggleWebSearch, handleUpdateVoiceSettings, navigateTo]
   );
 
   const handleAerisVoiceCommand = useCallback(
@@ -1390,13 +1430,13 @@ export default function App() {
       const isCurrentRequest = () =>
         activeStreamRequestRef.current.get(convId) === requestId;
 
-      inFlightSendRef.current = true;
-      setIsChatStreaming(true);
+      inFlightConvsRef.current.add(convId);
+      setStreamingConvIds((prev) => (prev.includes(convId) ? prev : [...prev, convId]));
       setActivity("thinking");
 
       const controller = new AbortController();
-      chatAbortRef.current?.abort();
-      chatAbortRef.current = controller;
+      convAbortMapRef.current.get(convId)?.abort();
+      convAbortMapRef.current.set(convId, controller);
 
       const historyPayload = historyMessages.slice(-12).map((m) => ({
         role: m.role,
@@ -1608,8 +1648,13 @@ export default function App() {
           if (isCurrentRequest()) {
             patchAssistant((m) => ({
               ...m,
+              activeProvider: "webllm",
               activeProviderName: "Browser WebLLM (WebGPU Local)",
               activeModel: webResult.modelId,
+              operatingMode,
+              usedFallback: false,
+              fallbackReason: undefined,
+              inferenceStatus: "llm",
               enginesUsed: ["WebLLM-WebGPU", "UnifiedMemoryCore"],
             }));
             performanceManager.recordTotalStream(performance.now() - startedPerf);
@@ -1652,7 +1697,8 @@ export default function App() {
 
         const handleEvent = (evType: string, rawData: string) => {
           if (!rawData || !isCurrentRequest()) return;
-          const payload = JSON.parse(rawData) as Record<string, unknown>;
+          const payload = safeParseSseJson(rawData);
+          if (!payload) return;
           if (evType === "state") {
             const st = payload.state;
             if (
@@ -1671,6 +1717,10 @@ export default function App() {
             }
             patchAssistant((m) => ({
               ...m,
+              activeProvider:
+                typeof payload.activeProvider === "string"
+                  ? payload.activeProvider
+                  : m.activeProvider,
               activeProviderName:
                 typeof payload.activeProviderName === "string"
                   ? payload.activeProviderName
@@ -1679,6 +1729,28 @@ export default function App() {
                 typeof payload.activeModel === "string"
                   ? payload.activeModel
                   : m.activeModel,
+              operatingMode:
+                payload.operatingMode === "auto" ||
+                payload.operatingMode === "online" ||
+                payload.operatingMode === "offline"
+                  ? payload.operatingMode
+                  : m.operatingMode,
+              usedFallback:
+                typeof payload.usedFallback === "boolean"
+                  ? payload.usedFallback
+                  : m.usedFallback,
+              fallbackReason:
+                typeof payload.fallbackReason === "string"
+                  ? payload.fallbackReason
+                  : m.fallbackReason,
+              inferenceStatus:
+                payload.inferenceStatus === "llm" ||
+                payload.inferenceStatus === "web_grounded" ||
+                payload.inferenceStatus === "deterministic" ||
+                payload.inferenceStatus === "fallback" ||
+                payload.inferenceStatus === "error"
+                  ? payload.inferenceStatus
+                  : m.inferenceStatus,
               detectedLanguage:
                 typeof payload.detectedLanguage === "string" &&
                 payload.detectedLanguage !== "auto"
@@ -1719,6 +1791,11 @@ export default function App() {
               searchQuery: String(payload.query ?? ""),
             }));
           } else if (evType === "error") {
+            const errCode =
+              typeof payload.errorCode === "string"
+                ? payload.errorCode
+                : undefined;
+            if (errCode === "DUPLICATE_REQUEST") return;
             hadTurnError = true;
             if (flushRafId) {
               cancelAnimationFrame(flushRafId);
@@ -1728,14 +1805,37 @@ export default function App() {
             const errMsg = String(
               payload.error ?? "Failed to generate response."
             );
-            const errCode =
-              typeof payload.errorCode === "string"
-                ? payload.errorCode
-                : undefined;
             patchAssistant((m) => ({
               ...m,
               error: errMsg,
               errorCode: errCode,
+              activeProvider:
+                typeof payload.activeProvider === "string"
+                  ? payload.activeProvider
+                  : m.activeProvider ?? "error",
+              activeProviderName:
+                typeof payload.activeProviderName === "string"
+                  ? payload.activeProviderName
+                  : m.activeProviderName,
+              activeModel:
+                typeof payload.activeModel === "string"
+                  ? payload.activeModel
+                  : m.activeModel,
+              operatingMode:
+                payload.operatingMode === "auto" ||
+                payload.operatingMode === "online" ||
+                payload.operatingMode === "offline"
+                  ? payload.operatingMode
+                  : m.operatingMode ?? operatingMode,
+              usedFallback:
+                typeof payload.usedFallback === "boolean"
+                  ? payload.usedFallback
+                  : false,
+              fallbackReason:
+                typeof payload.fallbackReason === "string"
+                  ? payload.fallbackReason
+                  : errMsg,
+              inferenceStatus: "error",
               isStreaming: false,
             }));
           }
@@ -1743,19 +1843,19 @@ export default function App() {
 
         while (true) {
           const { done, value } = await reader.read();
-          if (done || !isCurrentRequest()) break;
-          buffer += decoder.decode(value, { stream: true });
-          const blocks = buffer.split("\n\n");
-          buffer = blocks.pop() ?? "";
-          for (const block of blocks) {
-            const lines = block.split("\n");
-            let evType = "message";
-            let dataStr = "";
-            for (const line of lines) {
-              if (line.startsWith("event:")) evType = line.slice(6).trim();
-              else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
+          if (!isCurrentRequest()) break;
+          if (done) {
+            const flushed = parseSseBuffer(buffer, true);
+            for (const ev of flushed.events) {
+              handleEvent(ev.event, ev.data);
             }
-            if (dataStr) handleEvent(evType, dataStr);
+            break;
+          }
+          buffer += decoder.decode(value, { stream: true });
+          const parsed = parseSseBuffer(buffer, false);
+          buffer = parsed.remainder;
+          for (const ev of parsed.events) {
+            handleEvent(ev.event, ev.data);
           }
         }
         if (flushRafId) {
@@ -1784,20 +1884,20 @@ export default function App() {
         if (flushRafId) {
           cancelAnimationFrame(flushRafId);
         }
+        inFlightConvsRef.current.delete(convId);
+        setStreamingConvIds((prev) => prev.filter((id) => id !== convId));
+        if (convAbortMapRef.current.get(convId) === controller) {
+          convAbortMapRef.current.delete(convId);
+        }
         if (isCurrentRequest()) {
           flushPendingDeltas();
           patchAssistant((m) => ({ ...m, isStreaming: false }));
           activeStreamRequestRef.current.delete(convId);
-          inFlightSendRef.current = false;
-          setIsChatStreaming(false);
           const endState = hadTurnError ? "error" : "success";
           setActivity(endState);
           window.setTimeout(() => {
             setActivity((cur) => (cur === endState ? "idle" : cur));
           }, 1100);
-          if (chatAbortRef.current === controller) {
-            chatAbortRef.current = null;
-          }
         } else {
           // Ensure orphaned streaming placeholder never stays stuck with spinner
           setConversations((prev) =>
@@ -1828,11 +1928,20 @@ export default function App() {
       options: { deepThinking: boolean; webSearch: boolean },
       targetConvId?: string
     ) => {
-      if (isChatStreamingRef.current || inFlightSendRef.current) return;
-      inFlightSendRef.current = true;
-
       const curActiveConv = activeConversationRef.current;
       const convId = targetConvId ?? curActiveConv.id;
+      if (inFlightConvsRef.current.has(convId)) return;
+
+      const submitSig = `${text.trim()}::${attachments.map((a) => `${a.name}:${a.sizeBytes ?? 0}`).join("|")}`;
+      const prevSubmit = lastSubmitSigByConvRef.current.get(convId);
+      const nowMs = Date.now();
+      if (prevSubmit && prevSubmit.sig === submitSig && nowMs - prevSubmit.at < 900) {
+        return;
+      }
+      lastSubmitSigByConvRef.current.set(convId, { sig: submitSig, at: nowMs });
+      userInteractedConvRef.current = true;
+      inFlightConvsRef.current.add(convId);
+
       const currentConv =
         conversationsRef.current.find((c) => c.id === convId) ?? curActiveConv;
 
@@ -1912,9 +2021,11 @@ export default function App() {
 
   const handleGenerateInlineImage = useCallback(
     async (prompt: string) => {
-      if (isChatStreamingRef.current || inFlightSendRef.current) return;
-      inFlightSendRef.current = true;
       const convId = activeConversationRef.current.id;
+      if (inFlightConvsRef.current.has(convId)) return;
+      userInteractedConvRef.current = true;
+      inFlightConvsRef.current.add(convId);
+      setStreamingConvIds((prev) => (prev.includes(convId) ? prev : [...prev, convId]));
       const userMsg: ChatMessage = {
         id: createUniqueId("user-img"),
         role: "user",
@@ -1944,7 +2055,6 @@ export default function App() {
         )
       );
 
-      setIsChatStreaming(true);
       setActivity("thinking");
       try {
         const resp = await fetch(apiUrl("/api/images/generate"), {
@@ -2010,8 +2120,8 @@ export default function App() {
           )
         );
       } finally {
-        inFlightSendRef.current = false;
-        setIsChatStreaming(false);
+        inFlightConvsRef.current.delete(convId);
+        setStreamingConvIds((prev) => prev.filter((id) => id !== convId));
         setActivity("idle");
       }
     },
@@ -2027,10 +2137,13 @@ export default function App() {
         forceWebSearch?: boolean;
       }
     ) => {
-      if (isChatStreamingRef.current || inFlightSendRef.current) return;
       const conv = activeConversationRef.current;
+      if (inFlightConvsRef.current.has(conv.id)) return;
       const targetIdx = conv.messages.findIndex((m) => m.id === assistantMsgId);
       if (targetIdx <= 0) return;
+
+      userInteractedConvRef.current = true;
+      inFlightConvsRef.current.add(conv.id);
 
       const projectForConv = conv.projectId
         ? chatProjectsRef.current.find((p) => p.id === conv.projectId) ?? null
@@ -2077,10 +2190,13 @@ export default function App() {
       newText: string,
       options: { deepThinking: boolean; webSearch: boolean }
     ) => {
-      if (isChatStreamingRef.current || inFlightSendRef.current || !newText.trim()) return;
       const conv = activeConversationRef.current;
+      if (inFlightConvsRef.current.has(conv.id) || !newText.trim()) return;
       const targetIdx = conv.messages.findIndex((m) => m.id === userMsgId);
       if (targetIdx < 0) return;
+
+      userInteractedConvRef.current = true;
+      inFlightConvsRef.current.add(conv.id);
 
       const projectForConv = conv.projectId
         ? chatProjectsRef.current.find((p) => p.id === conv.projectId) ?? null
@@ -2127,6 +2243,7 @@ export default function App() {
   );
 
   const handleNewConversation = (projectId?: string) => {
+    userInteractedConvRef.current = true;
     const fresh = createEmptyConversation("New Conversation", projectId);
     setConversations((prev) => [fresh, ...prev]);
     setActiveConversationId(fresh.id);
@@ -2248,12 +2365,20 @@ export default function App() {
               }))
             );
             setConversations((prev) => {
-              if (prev.length === 1 && prev[0].messages.length === 0) {
+              if (
+                shouldApplyInitialSessionHydration({
+                  userInteracted: userInteractedConvRef.current,
+                  conversationCount: prev.length,
+                  activeMessagesLength: prev[0]?.messages.length ?? 0,
+                })
+              ) {
                 const firstUser = hydratedMsgs.find((m) => m.role === "user");
+                const targetId = s.activeConversationId || prev[0].id;
+                setActiveConversationId(targetId);
                 return [
                   {
                     ...prev[0],
-                    id: s.activeConversationId || prev[0].id,
+                    id: targetId,
                     title: firstUser
                       ? firstUser.content.slice(0, 42)
                       : prev[0].title,
@@ -2274,7 +2399,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (isChatStreaming) return;
+    if (isAnyChatStreaming) return;
     const timer = window.setTimeout(() => {
       const conv = activeConversation;
       const payload = {
@@ -2298,14 +2423,14 @@ export default function App() {
       }).catch(() => {});
     }, 550);
     return () => window.clearTimeout(timer);
-  }, [activeConversation, interactionSettings, isChatStreaming]);
+  }, [activeConversation, interactionSettings, isAnyChatStreaming]);
 
   // Idle -> Sleeping automatic state transition when dashboard stage is idle
   useEffect(() => {
     if (
       activePage !== "dashboard" ||
       activity !== "idle" ||
-      isChatStreaming ||
+      isAnyChatStreaming ||
       animationSettings.sleepTimeoutSec <= 0
     ) {
       return;
@@ -2314,20 +2439,21 @@ export default function App() {
       setActivity((cur) => (cur === "idle" ? "sleeping" : cur));
     }, animationSettings.sleepTimeoutSec * 1000);
     return () => window.clearTimeout(timer);
-  }, [activePage, activity, animationSettings.sleepTimeoutSec, isChatStreaming]);
+  }, [activePage, activity, animationSettings.sleepTimeoutSec, isAnyChatStreaming]);
 
   const handleUnifiedStageAsk = useCallback(
     async (prompt: string): Promise<string | null> => {
       const clean = prompt.trim();
-      if (!clean || isChatStreamingRef.current || inFlightSendRef.current) return null;
-      inFlightSendRef.current = true;
+      const conv = activeConversationRef.current;
+      if (!clean || inFlightConvsRef.current.has(conv.id)) return null;
+      userInteractedConvRef.current = true;
+      inFlightConvsRef.current.add(conv.id);
 
       const curInteraction = interactionSettingsRef.current;
       if (curInteraction.paused) {
         handleUpdateInteractionSettings({ ...curInteraction, paused: false });
       }
 
-      const conv = activeConversationRef.current;
       const projectForConv = conv.projectId
         ? chatProjectsRef.current.find((p) => p.id === conv.projectId) ?? null
         : null;
@@ -2350,10 +2476,16 @@ export default function App() {
         }
       }
 
+      const effectiveWebSearch =
+        modelRouterPrefRef.current.operatingMode === "offline"
+          ? false
+          : webSearchEnabledRef.current;
+
       const userMsg: ChatMessage = {
         id: createUniqueId("user"),
         role: "user",
         content: clean,
+        webSearch: effectiveWebSearch,
         createdAt: Date.now(),
       };
       const assistantId = createUniqueId("ai");
@@ -2361,6 +2493,7 @@ export default function App() {
         id: assistantId,
         role: "assistant",
         content: "",
+        webSearch: effectiveWebSearch,
         createdAt: Date.now(),
         isStreaming: true,
       };
@@ -2387,7 +2520,7 @@ export default function App() {
         conv.id,
         nextHistory,
         assistantId,
-        { deepThinking: false, webSearch: true },
+        { deepThinking: false, webSearch: effectiveWebSearch },
         projectForConv
       );
 
@@ -2429,7 +2562,10 @@ export default function App() {
           body: JSON.stringify({
             messages: [{ role: "user", content: prompt }],
             deepThinking: false,
-            webSearch: modelRouterPref.operatingMode === "offline" ? false : true,
+            webSearch:
+              modelRouterPref.operatingMode === "offline"
+                ? false
+                : webSearchEnabledRef.current,
             forceOffline: modelRouterPref.operatingMode === "offline",
             memoryContext: aetherMemoryStore.buildPromptContext(memoryPrefs, null),
             customBehavior: memoryPrefs.customBehavior,
@@ -2446,21 +2582,27 @@ export default function App() {
         let reply = "";
         while (true) {
           const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const blocks = buffer.split("\n\n");
-          buffer = blocks.pop() ?? "";
-          for (const block of blocks) {
-            const lines = block.split("\n");
-            let evType = "message";
-            let dataStr = "";
-            for (const line of lines) {
-              if (line.startsWith("event:")) evType = line.slice(6).trim();
-              else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
+          if (done) {
+            const flushed = parseSseBuffer(buffer, true);
+            for (const ev of flushed.events) {
+              if (ev.event === "chunk") {
+                const payload = safeParseSseJson(ev.data);
+                if (payload && typeof payload.text === "string") {
+                  reply += payload.text;
+                }
+              }
             }
-            if (dataStr && evType === "chunk") {
-              const payload = JSON.parse(dataStr) as { text?: string };
-              reply += payload.text ?? "";
+            break;
+          }
+          buffer += decoder.decode(value, { stream: true });
+          const parsed = parseSseBuffer(buffer, false);
+          buffer = parsed.remainder;
+          for (const ev of parsed.events) {
+            if (ev.event === "chunk") {
+              const payload = safeParseSseJson(ev.data);
+              if (payload && typeof payload.text === "string") {
+                reply += payload.text;
+              }
             }
           }
         }
@@ -2546,14 +2688,6 @@ export default function App() {
             : undefined
         }
         sidebarOpen={chatbotSidebarOpen}
-        onToggleChatbotSearch={
-          activePage === "chatbot"
-            ? () => {
-                setChatbotSidebarOpen(false);
-                setChatbotSearchTick((t) => t + 1);
-              }
-            : undefined
-        }
         onToggleChatbotMenu={
           activePage === "chatbot"
             ? () => setChatbotMenuTick((t) => t + 1)
@@ -2599,7 +2733,7 @@ export default function App() {
             animationSettings={animationSettings}
             onUpdateAnimationSettings={handleUpdateAnimationSettings}
             activeMessages={activeConversation.messages}
-            isChatStreaming={isChatStreaming}
+            isChatStreaming={isActiveConvStreaming}
             onQuickAsk={handleUnifiedStageAsk}
             onInterruptSpeech={handleInterruptSpeech}
             onClearConversation={() => handleNewConversation()}
@@ -2632,7 +2766,6 @@ export default function App() {
           onBack={handleBackToMain}
           sidebarOpen={chatbotSidebarOpen}
           onSetSidebarOpen={setChatbotSidebarOpen}
-          searchTriggerTick={chatbotSearchTick}
           chatMenuTriggerTick={chatbotMenuTick}
           isFullScreen={isFullScreen}
           conversations={conversations}
@@ -2645,7 +2778,9 @@ export default function App() {
           chatProjects={chatProjects}
           activeCompanion={activeCompanion}
           activeChatProjectId={activeChatProjectId}
-          isStreaming={isChatStreaming}
+          isStreaming={isActiveConvStreaming}
+          webSearchEnabled={webSearchEnabled}
+          onToggleWebSearch={handleToggleWebSearch}
           voiceSettings={voiceSettings}
           workflows={workflows}
           notifications={notifications}
@@ -2663,7 +2798,10 @@ export default function App() {
           onAerisVoiceCommand={handleAerisVoiceCommand}
           onAppVoiceCommand={handleAppVoiceCommand}
           onUpdateMemoryPrefs={handleUpdateMemoryPrefs}
-          onSelectConversation={setActiveConversationId}
+          onSelectConversation={(id) => {
+            userInteractedConvRef.current = true;
+            setActiveConversationId(id);
+          }}
           onNewConversation={handleNewConversation}
           onRenameConversation={(id, title) =>
             setConversations((prev) =>
@@ -2683,16 +2821,17 @@ export default function App() {
           onRegenerateResponse={handleRegenerateResponse}
           onEditAndResendMessage={handleEditAndResendMessage}
           onStopStreaming={() => {
-            activeStreamRequestRef.current.clear();
-            chatAbortRef.current?.abort();
-            chatAbortRef.current = null;
+            const targetConvId = activeConversationRef.current.id;
+            activeStreamRequestRef.current.delete(targetConvId);
+            convAbortMapRef.current.get(targetConvId)?.abort();
+            convAbortMapRef.current.delete(targetConvId);
+            inFlightConvsRef.current.delete(targetConvId);
+            setStreamingConvIds((prev) => prev.filter((id) => id !== targetConvId));
             void interruptWebLlmGeneration();
-            inFlightSendRef.current = false;
-            setIsChatStreaming(false);
             setActivity("idle");
             setConversations((prev) =>
               prev.map((c) =>
-                c.messages.some((m) => m.isStreaming)
+                c.id === targetConvId && c.messages.some((m) => m.isStreaming)
                   ? {
                       ...c,
                       messages: c.messages.map((m) =>

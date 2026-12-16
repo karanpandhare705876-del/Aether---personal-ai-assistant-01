@@ -1,7 +1,7 @@
 import { GoogleGenAI } from "@google/genai";
 
-let cachedAi: GoogleGenAI | null = null;
-let cachedTtsAi: GoogleGenAI | null = null;
+const cachedAiClients = new Map<string, GoogleGenAI>();
+const cachedTtsClients = new Map<string, GoogleGenAI>();
 
 export function getGeminiApiKey(): string | undefined {
   const key = process.env.GEMINI_API_KEY?.trim();
@@ -11,15 +11,16 @@ export function getGeminiApiKey(): string | undefined {
   return key;
 }
 
-export function getAiClient(): GoogleGenAI {
-  const apiKey = getGeminiApiKey();
+export function getAiClient(apiKeyOverride?: string): GoogleGenAI {
+  const apiKey = apiKeyOverride?.trim() || getGeminiApiKey();
   if (!apiKey) {
     throw new Error(
-      "Gemini API key is not configured. Add GEMINI_API_KEY in Settings > Secrets or your environment."
+      "Gemini API key is not configured. Add GEMINI_API_KEY in Settings > Secrets or connect Google Gemini in Plugins & APIs."
     );
   }
-  if (!cachedAi) {
-    cachedAi = new GoogleGenAI({
+  let client = cachedAiClients.get(apiKey);
+  if (!client) {
+    client = new GoogleGenAI({
       apiKey,
       httpOptions: {
         headers: {
@@ -27,19 +28,21 @@ export function getAiClient(): GoogleGenAI {
         },
       },
     });
+    cachedAiClients.set(apiKey, client);
   }
-  return cachedAi;
+  return client;
 }
 
-export function getTtsAiClient(): GoogleGenAI {
-  const apiKey = getGeminiApiKey();
+export function getTtsAiClient(apiKeyOverride?: string): GoogleGenAI {
+  const apiKey = apiKeyOverride?.trim() || getGeminiApiKey();
   if (!apiKey) {
     throw new Error(
-      "Gemini API key is not configured. Add GEMINI_API_KEY in Settings > Secrets or your environment."
+      "Gemini API key is not configured. Add GEMINI_API_KEY in Settings > Secrets or connect Google Gemini in Plugins & APIs."
     );
   }
-  if (!cachedTtsAi) {
-    cachedTtsAi = new GoogleGenAI({
+  let client = cachedTtsClients.get(apiKey);
+  if (!client) {
+    client = new GoogleGenAI({
       apiKey,
       apiVersion: "v1beta",
       httpOptions: {
@@ -48,6 +51,7 @@ export function getTtsAiClient(): GoogleGenAI {
         },
       },
     });
+    cachedTtsClients.set(apiKey, client);
   }
-  return cachedTtsAi;
+  return client;
 }

@@ -2,7 +2,6 @@ import React from "react";
 import {
   ArrowLeft,
   PanelLeft,
-  Search,
   Settings,
 } from "lucide-react";
 import { ActivePage, ChatbotWorkspaceTab, CoreVisualMode } from "../types/aether";
@@ -18,7 +17,6 @@ interface TopBarProps {
   onToggleIdentity?: () => void;
   onToggleSidebar?: () => void;
   sidebarOpen?: boolean;
-  onToggleChatbotSearch?: () => void;
   onToggleChatbotMenu?: () => void;
   isFullScreen?: boolean;
   onToggleFullScreen?: () => void;
@@ -34,7 +32,6 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleIdentity,
   onToggleSidebar,
   sidebarOpen = false,
-  onToggleChatbotSearch,
   isFullScreen = false,
   onOpenDashboardSettings,
 }) => {
@@ -114,22 +111,9 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         )}
 
-        {/* Right on Chatbot Page: Always-visible Search Bar Pill + Circular Sidebar Toggle */}
+        {/* Right on Chatbot Page: Circular Sidebar Toggle */}
         {isChatbot && (
           <div className="flex items-center gap-2 shrink-0 min-w-0">
-            {onToggleChatbotSearch && (
-              <button
-                type="button"
-                onClick={onToggleChatbotSearch}
-                data-testid="topbar-search-btn"
-                aria-label="Search chats and files"
-                title="Search"
-                className="inline-flex h-10 items-center gap-2 rounded-full border border-white/15 bg-[#16161a] px-3.5 text-[13px] font-medium text-neutral-300 hover:border-white/35 hover:bg-[#202026] hover:text-white transition-colors shrink-0 cursor-pointer"
-              >
-                <Search className="h-4 w-4 text-sky-400 shrink-0" />
-                <span className="whitespace-nowrap">Search</span>
-              </button>
-            )}
             {onToggleSidebar && (
               <button
                 type="button"

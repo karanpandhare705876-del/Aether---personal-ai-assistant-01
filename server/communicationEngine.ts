@@ -49,6 +49,12 @@ export type UserEmotionalCue =
   | "sad_low"
   | "seeking_help";
 
+export interface ActionFollowUpResolution {
+  type: "enable_web_search" | "enable_deep_thinking" | "continue_topic";
+  confirmed: boolean;
+  targetQuery?: string;
+}
+
 export interface HumanCommunicationAnalysis {
   rawPrompt: string;
   normalizedPrompt: string;
@@ -81,6 +87,7 @@ export interface HumanCommunicationAnalysis {
   correctedToTopic?: string;
   clarifyingQuestionNeeded: boolean;
   interfaceCommand?: InterfaceSwitchCommand;
+  actionFollowUp?: ActionFollowUpResolution;
   activeCompanion?: "aether" | "aeris";
   systemCommunicationDirective: string;
 }
@@ -214,6 +221,9 @@ function isMetaConversationTurn(text: string): boolean {
     ) ||
     /^(is\s+topic\s+ko\s+aur\s+explain\s+karo|explain\s+this\s+in\s+[a-z-]+|isko\s+(?:roman\s+)?[a-z-]+\s+mein\s+(?:samjhao|batao|explain(?:\s+karo)?))[!.\s]*$/i.test(
       norm
+    ) ||
+    /^(?:haan|han|haanji|hanji|yes|yeah|sure|ok|okay|bilkul|karo|kar\s+do|kardo|karo\s+on|on\s+karo|(?:usko|isko|ise|ye|yeh)\s+(?:on|chalu|enable)\s+karo|do\s+it|enable\s+it|turn\s+it\s+on|activate\s+it|switch\s+it\s+on|wahi\s+karo|search\s+karo|try\s+again|phir\s+se\s+karo|aage\s+badho|go\s+ahead)[!.\s]*$/i.test(
+      norm
     )
   ) {
     return true;
@@ -261,7 +271,7 @@ function detectTopicFromHistory(history: ConversationTurnInput[]): string | unde
     const isExplicitTopicTurn =
       /\b(naya topic|new topic|switch to|change topic to|forget)\b/i.test(norm);
     const looksLikeFollowUpQuestion =
-      /\b(why do|how does it|what about|too many|show one|example of that|more about|advantages|benefits|disadvantages|is topic|explain this|isko|iska|isme|usme|ispe|uspe|in it|in this|of that|of it|kam kaise|risk kitna|reduce risk|risk kam|solution|strategy|strategies|tarika|tareeka|upay|upaya|ek strategy|strategy batao)\b/i.test(
+      /\b(why do|how does it|what about|too many|show one|example of that|previous answer|more about|advantages|benefits|disadvantages|is topic|explain this|isko|iska|isme|usme|ispe|uspe|in it|in this|of that|of it|kam kaise|risk kitna|reduce risk|risk kam|solution|strategy|strategies|tarika|tareeka|upay|upaya|ek strategy|strategy batao)\b/i.test(
         norm
       );
 
@@ -299,6 +309,83 @@ function parseRequestedStepNumber(lower: string): number | undefined {
   if (/\b(?:second|2nd|step\s*2|dusra|doosra)\b/i.test(lower)) return 2;
   if (/\b(?:third|3rd|step\s*3|teesra)\b/i.test(lower)) return 3;
   if (/\b(?:fourth|4th|step\s*4|chautha)\b/i.test(lower)) return 4;
+  return undefined;
+}
+
+function detectPendingAssistantAction(
+  history: ConversationTurnInput[],
+  rawPrompt: string,
+  normalizedLower: string
+): ActionFollowUpResolution | undefined {
+  const words = normalizedLower.replace(/[?!.,'"]+/g, " ").trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0 || words.length > 7) return undefined;
+
+  const isExplicitActionPhrase =
+    /\b(karo\s+on|on\s+karo|chalu\s+karo|enable\s+(?:it|that|this|web\s*search|search|deep\s*thinking)|turn\s+(?:it|that|this|web\s*search|search)\s+on|turn\s+on\s+(?:it|that|web\s*search|search)|activate\s+(?:it|that|web\s*search|search)|switch\s+(?:it|that|web\s*search)\s+on|do\s+it|wahi\s+karo|kar\s+do|kardo|haan\s+karo|yes\s+do\s+it|web\s*search\s+(?:on|karo|chalu|enable)|search\s+karo|try\s+again|phir\s+se\s+karo|dubara\s+karo)\b/i.test(
+      normalizedLower
+    ) || /(ऑन करो|चालू करो|वही करो|कर दो)/.test(rawPrompt);
+
+  const isAffirmativeShortCue =
+    /^(?:haan|han|haanji|hanji|yes|yeah|yep|sure|ok|okay|bilkul|karo|continue|go\s+ahead|aage\s+badho|theek\s+hai|thik\s+hai|sahi\s+hai|chalega)(?:\s+(?:bro|bhai|yaar|aeris|please|plz))?[?!.\s]*$/i.test(
+      normalizedLower
+    );
+
+  if (!isExplicitActionPhrase && !isAffirmativeShortCue) return undefined;
+
+  const lastAssistant = [...history].reverse().find((t) => t.role === "assistant");
+  const lastAssistantText = lastAssistant?.content ?? "";
+
+  // Recover the most recent real user question/query before short confirmation turns
+  let lastSubstantiveUserQuery: string | undefined;
+  for (let i = history.length - 1; i >= 0; i--) {
+    const t = history[i];
+    if (t.role !== "user") continue;
+    if (isMetaConversationTurn(t.content)) continue;
+    const trimmed = t.content.trim();
+    if (trimmed.length >= 2) {
+      lastSubstantiveUserQuery = trimmed;
+      break;
+    }
+  }
+
+  const offersWebSearch =
+    /web\s*search|live\s*search|live\s*web|enable\s*\*?\*?web\s*search|search\s+the\s+web|online\s*search|live\s+verification|verify\s+online|web\s+search\s+on|वेब\s*सर्च/i.test(
+      lastAssistantText
+    );
+  const offersDeepThinking =
+    /deep\s*thinking|deeper\s*reasoning/i.test(lastAssistantText);
+  const offersContinuation =
+    /step\s*1\s*se|begin\s+step\s*1|shall\s+i\s+continue|want\s+me\s+to\s+continue|aage\s+batao|should\s+i\s+show/i.test(
+      lastAssistantText
+    );
+
+  if (offersWebSearch || /\b(web\s*search|search\s+karo|online\s+check)\b/i.test(normalizedLower)) {
+    return {
+      type: "enable_web_search",
+      confirmed: true,
+      targetQuery: lastSubstantiveUserQuery,
+    };
+  }
+
+  if (offersDeepThinking) {
+    return {
+      type: "enable_deep_thinking",
+      confirmed: true,
+      targetQuery: lastSubstantiveUserQuery,
+    };
+  }
+
+  if (
+    offersContinuation ||
+    (isExplicitActionPhrase && Boolean(lastSubstantiveUserQuery))
+  ) {
+    return {
+      type: "continue_topic",
+      confirmed: true,
+      targetQuery: lastSubstantiveUserQuery,
+    };
+  }
+
   return undefined;
 }
 
@@ -439,12 +526,16 @@ export function analyzeHumanCommunication(params: {
       lower
     );
 
+  const actionFollowUp = detectPendingAssistantAction(history, rawPrompt, lower);
+
   const isCasualAck =
+    !actionFollowUp &&
     /^(ok+|okay+|acha+|achha+|theek hai|thik hai|sahi hai|nice+|cool+|great+|awesome+|superb+|haha+|hehe+|lol+|thanks+|thank you+|shukriya+|dhanyawad+|hmm+|haan+|bilkul+|bye+|good bye|goodbye|see you)(?:\s+(?:bro|bhai|yaar|dost|aeris))?[?!.,\s]*$/i.test(
       lower
     );
 
   const isNaturalCasualSocial =
+    !actionFollowUp &&
     !isIdentityQuery &&
     !isCapabilitiesQuery &&
     !isBrainOrPlatformQuery &&
@@ -473,7 +564,8 @@ export function analyzeHumanCommunication(params: {
 
   const hasExplicitAnaphoraOrContinuation =
     !isNaturalCasualSocial &&
-    (isConfusionRetry ||
+    (Boolean(actionFollowUp) ||
+      isConfusionRetry ||
       requestedStepNumber !== undefined ||
       isImplicitTopicAttributeFollowUp ||
       /\b(aur ek|one more|another example|example do|next step|aage|why\??|how does that|how does it|what about that|what about it|what about the|explain (?:the )?(?:second|first|third|last|previous|that|this) one|explain this|tell me more about (?:it|that|this)|continue\b|go on\b|is topic ko|iska|isko|iske|ise|uska|isme|usme|ispe|uspe|in it|in this|isk[aeio]|usk[aeio]|tyache|its\s+[a-z]+|their\s+[a-z]+|that one|above|same thing|detail mein|aur explain|aur batao|in code|practical use|of that|of it|kam kaise|risk kitna|reduce risk|risk kam|iska solution|ek strategy|strategy batao)\b/i.test(
@@ -481,10 +573,11 @@ export function analyzeHumanCommunication(params: {
       ));
 
   const isStandaloneQuestion =
+    !actionFollowUp &&
     !hasExplicitAnaphoraOrContinuation &&
     !isTopicChange &&
     !isNaturalCasualSocial &&
-    (/\b(what is|what are|who is|who are|where is|when did|explain|define|tell me about|describe|latest|news|taaza|samachar|compare|how to build|kya hota hai|kya hoti hai|kya hai|likho)\b/i.test(
+    (/\b(what is|what are|who is|who are|where is|when did|explain|define|tell me about|describe|latest|news|taaza|samachar|compare|how to build|kya hota hai|kya hoti hai|kya hai|likho|kon hai|kaun hai|richest|wealthiest|net worth|president|prime minister|ceo of)\b/i.test(
       lower
     ) ||
       isIdentityQuery ||
@@ -514,7 +607,7 @@ export function analyzeHumanCommunication(params: {
     !interfaceCommand.isPureSwitchCommand &&
     !isStandaloneQuestion &&
     history.length > 0 &&
-    (hasExplicitAnaphoraOrContinuation || isShortContinuationCue);
+    (Boolean(actionFollowUp) || hasExplicitAnaphoraOrContinuation || isShortContinuationCue);
 
   const modelPred = predictIntentWithIndependentModel(normalizedPrompt);
 
@@ -527,6 +620,7 @@ export function analyzeHumanCommunication(params: {
   else if (isConfusionRetry) intent = "confusion_retry";
   else if (isLanguageCoaching) intent = "language_coaching";
   else if (isCapabilitiesQuery) intent = "capabilities_query";
+  else if (actionFollowUp) intent = "follow_up";
   else if (
     langResolved.switchDetection.isSwitchOnly ||
     langResolved.switchDetection.isFluencyQuery ||
@@ -617,6 +711,9 @@ export function analyzeHumanCommunication(params: {
     if (isAutonomousLearnCommand && learnSubject) {
       return learnSubject;
     }
+    if (actionFollowUp && (previousTopic || actionFollowUp.targetQuery)) {
+      return previousTopic || extractTopicPhrase(actionFollowUp.targetQuery || "") || actionFollowUp.targetQuery || "";
+    }
     const correctedToTopic = isUserCorrection ? extractCorrectedTopic(lower) : undefined;
     const currentPhrase = extractTopicPhrase(rawPrompt);
     if (correctedToTopic) return correctedToTopic;
@@ -653,6 +750,7 @@ export function analyzeHumanCommunication(params: {
       : "teaching_intermediate";
 
   const clarifyingQuestionNeeded =
+    !actionFollowUp &&
     !isConfusionRetry &&
     !isCapabilitiesQuery &&
     !isIdentityQuery &&
@@ -668,6 +766,9 @@ export function analyzeHumanCommunication(params: {
     `Detected Language: ${langDef.name} (${language} / ${langResolved.speechLocale}) | Register: ${register} | Intent: ${intent} (AETHER Local Model v${modelPred.modelVersion}, conf ${Math.round(modelPred.confidence * 100)}%)`,
     `Teaching Depth: ${depthLevel.toUpperCase()} | Method: ${teachingMethod} | Emotional Cue: ${emotionalCue}`,
     resolvedTopic ? `Resolved Topic Focus: "${resolvedTopic}"` : "",
+    actionFollowUp
+      ? `ACTION FOLLOW-UP CONFIRMED (${actionFollowUp.type}): User confirmed the previously suggested action (${actionFollowUp.type}) via "${rawPrompt}". Immediately execute it for "${actionFollowUp.targetQuery || resolvedTopic || "the prior request"}" and answer directly using retrieved results — do NOT re-ask to enable Web Search.`
+      : "",
     isCapabilitiesQuery
       ? "CAPABILITIES QUERY: Directly explain what you can help with (questions, learning, coding, research, languages, explanations) in the user's detected language. Do NOT mention prior questions like name or technical DB/API internals."
       : "",
@@ -718,6 +819,7 @@ export function analyzeHumanCommunication(params: {
     correctedToTopic,
     clarifyingQuestionNeeded,
     interfaceCommand: interfaceCommand.isCommand ? interfaceCommand : undefined,
+    actionFollowUp,
     activeCompanion: params.activeCompanion,
     systemCommunicationDirective: directiveParts.join("\n"),
   };
@@ -1130,7 +1232,7 @@ const AI_TRAINING_STEPS: Array<{ title: string; detail: string }> = [
 function formatAiTrainingReply(analysis: HumanCommunicationAnalysis): string | null {
   const norm = analysis.normalizedPrompt.toLowerCase();
   const combined = `${analysis.resolvedTopic} ${norm}`;
-  if (/\b(universal\s*ai|agi|artificial\s+general\s+intelligence)\b/i.test(combined)) {
+  if (/\b(universal\s*ai|agi|artificial\s+general\s+intelligence|llm|large language model)\b/i.test(combined)) {
     return null;
   }
   const isAiTopic = /\b(ai|artificial intelligence|model learns|ai training|ai model|machine learning)\b/i.test(
@@ -1583,11 +1685,18 @@ function isTechnicalArchitectureAsked(prompt: string): boolean {
   );
 }
 
+export type CommunicationReplyOrigin =
+  | "deterministic_tool"
+  | "knowledge_lesson"
+  | "web_grounded"
+  | "missing_llm_fallback";
+
 export interface ConversationPipelineResult {
   content: string;
   analysis: HumanCommunicationAnalysis;
   usedKb: boolean;
   usedWeb: boolean;
+  replyOrigin: CommunicationReplyOrigin;
   selfCorrected: boolean;
   correctionReason?: string;
   pipelineSteps: string[];
@@ -1596,6 +1705,7 @@ export interface ConversationPipelineResult {
 export function verifyAndCorrectResponse(params: {
   draft: string;
   analysis: HumanCommunicationAnalysis;
+  replyOrigin?: CommunicationReplyOrigin;
 }): {
   content: string;
   selfCorrected: boolean;
@@ -1649,11 +1759,11 @@ export function verifyAndCorrectResponse(params: {
     };
   }
 
-  // 4. Strip unrequested technical DB/API boilerplate unless user explicitly asked about technical architecture
+  // 4. Strip unrequested technical DB/API boilerplate unless user explicitly asked or it is an honest missing-LLM notice
   if (
+    params.replyOrigin !== "missing_llm_fallback" &&
     !isTechnicalArchitectureAsked(analysis.rawPrompt) &&
     /Universal Knowledge DB|external AI model key|Plugins & APIs|Intelligence Lab/i.test(content) &&
-    !/built-in offline library|built-in offline knowledge base/i.test(content) &&
     !analysis.resolvedTopic &&
     !/\b(aether|project|improve)\b/i.test(analysis.normalizedPrompt)
   ) {
@@ -1954,106 +2064,57 @@ function formatProjectImprovementReply(analysis: HumanCommunicationAnalysis): st
 }
 
 function synthesizeGeneralAnswer(
-  prompt: string,
+  _prompt: string,
   analysis: HumanCommunicationAnalysis
-): string {
+): { content: string; origin: CommunicationReplyOrigin } {
   const isHin = analysis.language === "hinglish";
   const isHi = analysis.language === "hi";
   const isMr = analysis.language === "mr";
   const subject = analysis.resolvedTopic || analysis.normalizedPrompt;
 
-  // Try a relaxed Universal Knowledge search first so anything near a stored domain surfaces useful facts
-  const relaxedHits = searchUniversalKnowledge(subject, 2);
+  // Try a relaxed Universal Knowledge search first so verified stored facts still surface cleanly
+  // (skip for explicit comparison prompts like "AI aur LLM mein kya difference hai?" so a single topic doesn't masquerade as a comparison)
+  const isComparisonQuery = /\b(vs|versus|compare|difference|fark|behtar)\b/i.test(
+    analysis.normalizedPrompt
+  );
+  const relaxedHits = isComparisonQuery ? [] : searchUniversalKnowledge(subject, 2);
   if (relaxedHits.length > 0 && relaxedHits[0].score >= 0.06) {
     const hit = relaxedHits[0];
     if (isHin) {
-      return `**${hit.entry.title}** (${hit.entry.domain}) ke context mein main point ye hai:\n\n${hit.entry.content}\n\n_(Source: ${hit.entry.citation})_`;
+      return {
+        content: `**${hit.entry.title}** (${hit.entry.domain}) ke context mein main point ye hai:\n\n${hit.entry.content}\n\n_(Source: ${hit.entry.citation})_`,
+        origin: "knowledge_lesson",
+      };
     }
-    return `Here is what applies to **${hit.entry.title}** (${hit.entry.domain}):\n\n${hit.entry.content}\n\n_(Source: ${hit.entry.citation})_`;
+    return {
+      content: `Here is what applies to **${hit.entry.title}** (${hit.entry.domain}):\n\n${hit.entry.content}\n\n_(Source: ${hit.entry.citation})_`,
+      origin: "knowledge_lesson",
+    };
   }
 
-  const lower = analysis.normalizedPrompt.toLowerCase();
-
-  // Comparison questions ("X vs Y", "which is better")
-  if (/\b(vs|versus|compare|difference|better|kaunsa|behtar|fark)\b/i.test(lower)) {
-    return isHin
-      ? [
-          `**${subject}** ko compare karne ke liye sabse achhe 4 criteria ye hote hain:`,
-          "1. **Use Case Fit:** Kaunsa option tumhare exact goal ke sabse kareeb hai.",
-          "2. **Learning Curve & Speed:** Kitni jaldi result ya working output milta hai.",
-          "3. **Cost, Limits & Ecosystem:** Free tier, community support, aur long-term flexibility.",
-          "4. **Reliability & Risk:** Production errors, security, ya maintenance load.",
-          "",
-          "Agar aap batayein ki aapka primary goal kya hai (learning, speed, budget, ya career), toh main clear winner recommend kar sakti hoon.",
-        ].join("\n")
-      : [
-          `To compare **${subject}** fairly, weigh these 4 criteria:`,
-          "1. **Goal Fit:** Which option matches your immediate task best.",
-          "2. **Ease & Speed:** Setup friction and time to working output.",
-          "3. **Cost & Ecosystem:** Pricing/free limits, library support, and community.",
-          "4. **Trade-offs:** Performance, maintenance, and long-term flexibility.",
-          "",
-          "Share your main priority (cost, speed, or learning) and I can give a concrete recommendation.",
-        ].join("\n");
-  }
-
-  // Troubleshooting / bug / error questions
-  if (/\b(error|bug|issue|problem|not working|fail|crash|slow|fix|nahi chal|thik|theek)\b/i.test(lower)) {
-    return isHin
-      ? [
-          `**${subject}** ko fix karne ka fastest tareeka 4 step mein debugging hai:`,
-          "1. **Exact Error / Symptom pakdo:** Console, terminal, ya screen par exact error message dekho.",
-          "2. **Last Change check karo:** Problem aane se turant pehle kaunsi file, command, ya setting badli thi.",
-          "3. **Minimal Reproduce:** Ek chhote input par test karke dekho ki bug data ka hai, logic ka, ya environment/API ka.",
-          "4. **Fix verify karo:** Patch lagane ke baad edge cases dobara check karo.",
-          "",
-          "Apna exact error message ya code snippet paste karo — main line-by-line solution bata dungi.",
-        ].join("\n")
-      : [
-          `Here is the quickest 4-step way to diagnose **${subject}**:`,
-          "1. **Read the exact error or symptom:** Isolate the first failing line or status code.",
-          "2. **Check recent changes:** Compare what changed right before it broke.",
-          "3. **Reproduce with minimal input:** Separate input data issues from environment or logic bugs.",
-          "4. **Patch & re-test:** Fix the root cause rather than masking symptoms.",
-          "",
-          "Paste the error text or snippet here and I'll walk through the exact fix.",
-        ].join("\n");
-  }
-
-  // How-to / Problem-solving / Advice
-  if (/\b(how to|kaise|tareeka|tips|advice|suggest|should i|kya karu|kya karein|guide)\b/i.test(lower)) {
-    return isHin
-      ? [
-          `**${subject}** par practical tareeke se aage badhne ke 4 clear steps:`,
-          "1. **Goal Clear Rakho:** Exact outcome define karo ki end mein tumhe kya result chahiye.",
-          "2. **Chhote Steps mein Todo:** Bade kaam ko 20–30 minute ke chhote tasks mein baanto.",
-          "3. **Pehle Basic Version Chalao:** Perfection ke bina pehla simple working output banao.",
-          "4. **Measure & Improve:** Jo kaam nahi kar raha usse hatao aur working part ko refine karo.",
-          "",
-          "Agar aap apni current situation ya constraints batao, toh main isse tumhare case ke hisaab se tailor kar dungi.",
-        ].join("\n")
-      : [
-          `Here is a practical 4-step approach for **${subject}**:`,
-          "1. **Define the outcome:** Be clear on what success looks like.",
-          "2. **Break it down:** Split the problem into small, testable milestones.",
-          "3. **Build or test the smallest version first:** Get feedback fast before optimizing.",
-          "4. **Review & refine:** Fix bottlenecks based on real results.",
-          "",
-          "Share your constraints or context if you want this tailored step-by-step.",
-        ].join("\n");
-  }
-
-  // Honest direct explanation response (no robotic "exact kya jaanna chahte hain?" dead-end!)
+  // Honest missing generative LLM notice (never blame an empty knowledge base!)
   if (isHi) {
-    return `**${subject}** के बारे में अभी मेरे पास बिल्ट-इन ज्ञानकोश में सीधे सत्यापित विवरण उपलब्ध नहीं है (और लाइव बाहरी LLM/वेब स्रोत इस टर्न में सक्रिय नहीं हैं)। यदि आप वेब सर्च चालू करें या संदर्भ के 1–2 वाक्य जोड़ें, तो मैं इसे तुरंत विस्तार से समझा सकती हूँ।`;
+    return {
+      content: `**${subject}** का पूरा और स्वाभाविक उत्तर देने के लिए अभी कोई सक्रिय **Generative LLM** (जैसे **Google Gemini API key**, **OpenAI/Anthropic/Groq**, या स्थानीय **WebLLM / Ollama / llama.cpp**) जुड़ा या लोड नहीं है। कृपया **Plugins & APIs** में एक AI मॉडल key जोड़ें या **AI Models & Smart Router** में स्थानीय WebLLM मॉडल लोड करें (या ताज़ा तथ्यों के लिए **Web Search** चालू करें)।`,
+      origin: "missing_llm_fallback",
+    };
   }
   if (isMr) {
-    return `**${subject}** बद्दल माझ्या बिल्ट-इन ज्ञानकोशात सध्या थेट सत्यापित माहिती नाही. वेब सर्च सुरू केल्यास किंवा १–२ ओळींचा संदर्भ दिल्यास मी लगेच स्पष्ट मदत करू शकते.`;
+    return {
+      content: `**${subject}** यावर सविस्तर व नैसर्गिक उत्तर देण्यासाठी सध्या कोणतेही सक्रिय **Generative LLM** (जसे **Gemini / OpenAI API key** किंवा स्थानिक **WebLLM / Ollama / llama.cpp**) जोडलेले किंवा लोड केलेले नाही. कृपया **Plugins & APIs** मध्ये API key जोडा किंवा **AI Models & Smart Router** मध्ये WebLLM लोड करा (किंवा **Web Search** सुरू करा).`,
+      origin: "missing_llm_fallback",
+    };
   }
   if (isHin) {
-    return `**${subject}** ke baare mein mera built-in offline knowledge base abhi direct verified facts store nahi karta (aur is turn par live cloud LLM ya web search connected nahi tha). Tum **Web Search ON** karke try kar sakte ho, ya **Plugins & APIs** mein AI model key connect kar sakte ho — ya 1 line context de do toh main reasoning aur examples se turant samjha dungi!`;
+    return {
+      content: `**${subject}** ka natural aur detail jawab dene ke liye abhi koi active **Generative LLM** connected ya loaded nahi hai (server par **Cloud LLM API key** jaise ` + "`GEMINI_API_KEY`" + ` / OpenAI / Groq missing hai aur koi local **WebLLM / Ollama / llama.cpp** model bhi active nahi hai). Live **Plugins & APIs** mein AI provider key connect karo, ya **AI Models & Smart Router** mein local WebLLM weights load karo — ya factual lookup ke liye **Web Search ON** kar sakte ho.`,
+      origin: "missing_llm_fallback",
+    };
   }
-  return `My built-in offline library doesn't have verified reference data specifically for **${subject}** yet (and no cloud LLM or live web search was active on this turn). Enable **Web Search** or connect a model provider in **Plugins & APIs** for live coverage, or share a brief line of context and I'll reason through it directly with you.`;
+  return {
+    content: `No active **Generative LLM** is currently configured or loaded to generate an open-ended answer for **${subject}** (no Cloud LLM key such as ` + "`GEMINI_API_KEY`" + `/OpenAI/Anthropic/Groq is set, and no local **WebLLM / Ollama / llama.cpp** model is running). Connect a model key in **Plugins & APIs**, load a local WebLLM model in **AI Models & Smart Router**, or enable **Web Search** for live web sources.`,
+    origin: "missing_llm_fallback",
+  };
 }
 
 function formatMeaningQueryReply(
@@ -2139,6 +2200,7 @@ function buildDraftCommunicationReply(params: {
   content: string;
   usedKb: boolean;
   usedWeb: boolean;
+  replyOrigin: CommunicationReplyOrigin;
 } {
   const analysis = params.analysis;
   const isHin = analysis.language === "hinglish";
@@ -2152,6 +2214,7 @@ function buildDraftCommunicationReply(params: {
       content: analysis.interfaceCommand.confirmationReply,
       usedKb: false,
       usedWeb: false,
+      replyOrigin: "deterministic_tool",
     };
   }
 
@@ -2163,6 +2226,7 @@ function buildDraftCommunicationReply(params: {
         : "Could you share a quick line of context on which topic, error, or code you mean? Once I know that, I can jump right in.",
       usedKb: false,
       usedWeb: false,
+      replyOrigin: "deterministic_tool",
     };
   }
 
@@ -2173,6 +2237,7 @@ function buildDraftCommunicationReply(params: {
       content: targetDef.switchConfirmation,
       usedKb: false,
       usedWeb: false,
+      replyOrigin: "deterministic_tool",
     };
   }
 
@@ -2183,6 +2248,7 @@ function buildDraftCommunicationReply(params: {
       content: targetDef.fluencyReply,
       usedKb: false,
       usedWeb: false,
+      replyOrigin: "deterministic_tool",
     };
   }
 
@@ -2195,12 +2261,14 @@ function buildDraftCommunicationReply(params: {
           : "I am AETHER Core, the central analytical intelligence powering this platform and the AERIS companion.",
         usedKb: false,
         usedWeb: false,
+        replyOrigin: "deterministic_tool",
       };
     }
     return {
       content: langDef.identityReply,
       usedKb: false,
       usedWeb: false,
+      replyOrigin: "deterministic_tool",
     };
   }
 
@@ -2213,12 +2281,14 @@ function buildDraftCommunicationReply(params: {
           : "As AETHER Core, I provide calm, structured analytical reasoning, technical architecture guidance, coding and debugging support, mathematics, and unified memory & knowledge synthesis.",
         usedKb: false,
         usedWeb: false,
+        replyOrigin: "deterministic_tool",
       };
     }
     return {
       content: langDef.capabilitiesReply,
       usedKb: false,
       usedWeb: false,
+      replyOrigin: "deterministic_tool",
     };
   }
 
@@ -2229,6 +2299,7 @@ function buildDraftCommunicationReply(params: {
       content: translationReply,
       usedKb: false,
       usedWeb: false,
+      replyOrigin: "deterministic_tool",
     };
   }
 
@@ -2239,6 +2310,7 @@ function buildDraftCommunicationReply(params: {
       content: meaningReply,
       usedKb: true,
       usedWeb: false,
+      replyOrigin: "knowledge_lesson",
     };
   }
 
@@ -2259,6 +2331,7 @@ function buildDraftCommunicationReply(params: {
           )}`,
           usedKb: false,
           usedWeb: false,
+          replyOrigin: "knowledge_lesson",
         };
       }
       const kbReply = buildKnowledgeGroundedTeachingReply(corrected, analysis);
@@ -2267,6 +2340,7 @@ function buildDraftCommunicationReply(params: {
           content: `${prefix} Updating focus to **${corrected}**:\n\n${kbReply}`,
           usedKb: true,
           usedWeb: false,
+          replyOrigin: "knowledge_lesson",
         };
       }
       return {
@@ -2275,6 +2349,7 @@ function buildDraftCommunicationReply(params: {
           : `${prefix} Updating our context to **${corrected}** now. What specific angle of ${corrected} would you like to cover?`,
         usedKb: false,
         usedWeb: false,
+        replyOrigin: "deterministic_tool",
       };
     }
 
@@ -2284,6 +2359,7 @@ function buildDraftCommunicationReply(params: {
         : `${prefix} I've dropped that assumption — tell me the exact detail you want and I'll adjust right away.`,
       usedKb: false,
       usedWeb: false,
+      replyOrigin: "deterministic_tool",
     };
   }
 
@@ -2291,7 +2367,7 @@ function buildDraftCommunicationReply(params: {
   if (analysis.isLanguageCoaching) {
     const coaching = checkGrammarAndSuggestCorrection(params.prompt, analysis.language);
     if (coaching) {
-      return { content: coaching, usedKb: false, usedWeb: false };
+      return { content: coaching, usedKb: false, usedWeb: false, replyOrigin: "deterministic_tool" };
     }
   }
 
@@ -2303,6 +2379,7 @@ function buildDraftCommunicationReply(params: {
         : "That makes sense — staring at a screen for hours drains focus fast. Take a quick 5–10 minute breather if you can, and whenever you're ready we can take it one small step at a time.",
       usedKb: false,
       usedWeb: false,
+      replyOrigin: "deterministic_tool",
     };
   }
 
@@ -2313,6 +2390,7 @@ function buildDraftCommunicationReply(params: {
         : "Being stuck on a stubborn issue is genuinely frustrating. Share what's going wrong here and we'll sort it out step by step.",
       usedKb: false,
       usedWeb: false,
+      replyOrigin: "deterministic_tool",
     };
   }
 
@@ -2323,6 +2401,7 @@ function buildDraftCommunicationReply(params: {
         : "Let's fix that! 😄 Want to chat, explore a cool topic, try a quick coding or trivia challenge, or learn something new?",
       usedKb: false,
       usedWeb: false,
+      replyOrigin: "deterministic_tool",
     };
   }
 
@@ -2333,6 +2412,7 @@ function buildDraftCommunicationReply(params: {
         : "Awesome news, congrats!! 🎉 That must feel really good — what are you up to next?",
       usedKb: false,
       usedWeb: false,
+      replyOrigin: "deterministic_tool",
     };
   }
 
@@ -2343,6 +2423,7 @@ function buildDraftCommunicationReply(params: {
         : "What happened? If you feel like sharing, I'm right here and listening.",
       usedKb: false,
       usedWeb: false,
+      replyOrigin: "deterministic_tool",
     };
   }
 
@@ -2353,6 +2434,7 @@ function buildDraftCommunicationReply(params: {
         : "Of course! Tell me what's going on and we'll figure it out together.",
       usedKb: false,
       usedWeb: false,
+      replyOrigin: "deterministic_tool",
     };
   }
 
@@ -2366,6 +2448,7 @@ function buildDraftCommunicationReply(params: {
           : "Just right here hanging out and talking with you! 😄 How's everything going on your side?",
         usedKb: false,
         usedWeb: false,
+        replyOrigin: "deterministic_tool",
       };
     }
     if (/^(bro+|bhai+|yaar+|dost+|buddy|mate|aeris|aether|hey bro|hi bro|hello bro|hello bhai|hi bhai|hi buddy|suno|oye|oyo?)[?!.,\s]*$/i.test(normLower)) {
@@ -2377,6 +2460,7 @@ function buildDraftCommunicationReply(params: {
           : "Hey bro! What's up? What's on your mind today?",
         usedKb: false,
         usedWeb: false,
+        replyOrigin: "deterministic_tool",
       };
     }
     if (/^(thanks+|thank you+|shukriya+|dhanyawad+)(?:\s+(?:bro|bhai|yaar|dost|aeris))?[?!.,\s]*$/i.test(normLower)) {
@@ -2386,6 +2470,7 @@ function buildDraftCommunicationReply(params: {
           : "Anytime! Always happy to help whenever you need anything.",
         usedKb: false,
         usedWeb: false,
+        replyOrigin: "deterministic_tool",
       };
     }
     if (/^(bye+|good bye|goodbye|see you)(?:\s+(?:bro|bhai|yaar|dost|aeris))?[?!.,\s]*$/i.test(normLower)) {
@@ -2395,6 +2480,7 @@ function buildDraftCommunicationReply(params: {
           : "Catch you later! Take care and ping me anytime you're back.",
         usedKb: false,
         usedWeb: false,
+        replyOrigin: "deterministic_tool",
       };
     }
     if (/^(ok+|okay+|acha+|achha+|theek hai|thik hai|sahi hai|nice+|cool+|great+|awesome+|superb+|haha+|hehe+|lol+|hmm+|haan+|bilkul+)(?:\s+(?:bro|bhai|yaar|dost|aeris))?[?!.,\s]*$/i.test(normLower)) {
@@ -2404,6 +2490,7 @@ function buildDraftCommunicationReply(params: {
           : "Got it! Let me know whenever you want to dive into something next.",
         usedKb: false,
         usedWeb: false,
+        replyOrigin: "deterministic_tool",
       };
     }
   }
@@ -2438,6 +2525,7 @@ function buildDraftCommunicationReply(params: {
       content: [opener, "", ...bullets].join("\n"),
       usedKb: false,
       usedWeb: true,
+      replyOrigin: "web_grounded",
     };
   }
 
@@ -2448,6 +2536,7 @@ function buildDraftCommunicationReply(params: {
       content: projectImproveReply,
       usedKb: true,
       usedWeb: false,
+      replyOrigin: "knowledge_lesson",
     };
   }
 
@@ -2456,6 +2545,7 @@ function buildDraftCommunicationReply(params: {
       content: formatAetherBrainReply(analysis),
       usedKb: true,
       usedWeb: false,
+      replyOrigin: "knowledge_lesson",
     };
   }
 
@@ -2466,6 +2556,7 @@ function buildDraftCommunicationReply(params: {
       content: tradingSubReply,
       usedKb: true,
       usedWeb: false,
+      replyOrigin: "knowledge_lesson",
     };
   }
 
@@ -2476,15 +2567,20 @@ function buildDraftCommunicationReply(params: {
       content: aiTrainingReply,
       usedKb: true,
       usedWeb: false,
+      replyOrigin: "knowledge_lesson",
     };
   }
 
-  // 12. Adaptive Lesson Match (prioritize resolvedTopic so topic changes/corrections never bind to discarded words!)
-  const matchedLesson =
-    ADAPTIVE_LESSONS.find((l) => l.keywords.test(analysis.resolvedTopic)) ??
-    (!analysis.isTopicChange && !analysis.isUserCorrection
-      ? ADAPTIVE_LESSONS.find((l) => l.keywords.test(analysis.normalizedPrompt))
-      : undefined);
+  // 12. Adaptive Lesson Match (skip generic lesson hijacking on explicit comparison prompts like "AI aur LLM mein kya difference hai?")
+  const isExplicitComparisonPrompt =
+    /\b(vs|versus|compare|difference|fark|behtar)\b/i.test(normLower) &&
+    !/\b(aether|aeris|trading)\b/i.test(normLower);
+  const matchedLesson = isExplicitComparisonPrompt
+    ? undefined
+    : ADAPTIVE_LESSONS.find((l) => l.keywords.test(analysis.resolvedTopic)) ??
+      (!analysis.isTopicChange && !analysis.isUserCorrection
+        ? ADAPTIVE_LESSONS.find((l) => l.keywords.test(analysis.normalizedPrompt))
+        : undefined);
   if (matchedLesson) {
     const topicPrefix = analysis.isTopicChange
       ? isHin
@@ -2495,12 +2591,15 @@ function buildDraftCommunicationReply(params: {
       content: `${topicPrefix}${formatAdaptiveLessonReply(matchedLesson, analysis)}`,
       usedKb: true,
       usedWeb: false,
+      replyOrigin: "knowledge_lesson",
     };
   }
 
   // 13. Knowledge DB Grounded Reply
   const kbSearchTarget = analysis.resolvedTopic || analysis.normalizedPrompt;
-  const kbReply = buildKnowledgeGroundedTeachingReply(kbSearchTarget, analysis);
+  const kbReply = isExplicitComparisonPrompt
+    ? null
+    : buildKnowledgeGroundedTeachingReply(kbSearchTarget, analysis);
   if (kbReply) {
     const prefix = analysis.isTopicChange
       ? isHin
@@ -2511,6 +2610,7 @@ function buildDraftCommunicationReply(params: {
       content: `${prefix}${kbReply}`,
       usedKb: true,
       usedWeb: false,
+      replyOrigin: "knowledge_lesson",
     };
   }
 
@@ -2541,6 +2641,7 @@ function buildDraftCommunicationReply(params: {
           ].join("\n"),
       usedKb: false,
       usedWeb: false,
+      replyOrigin: "deterministic_tool",
     };
   }
 
@@ -2557,6 +2658,7 @@ function buildDraftCommunicationReply(params: {
       content: langDef.howAreYouReply,
       usedKb: false,
       usedWeb: false,
+      replyOrigin: "deterministic_tool",
     };
   }
 
@@ -2567,6 +2669,7 @@ function buildDraftCommunicationReply(params: {
         : "Glad that helped! Whenever you're ready, tell me what you'd like to explore or practice next.",
       usedKb: false,
       usedWeb: false,
+      replyOrigin: "deterministic_tool",
     };
   }
 
@@ -2575,6 +2678,7 @@ function buildDraftCommunicationReply(params: {
       content: langDef.greetingReply,
       usedKb: false,
       usedWeb: false,
+      replyOrigin: "deterministic_tool",
     };
   }
 
@@ -2586,23 +2690,27 @@ function buildDraftCommunicationReply(params: {
         : `Right now local mode covers the verified Knowledge Library, interactive coding/math/AI lessons, and Live Web Search; connecting a model provider in Plugins & APIs enables full open-ended generation.`,
       usedKb: false,
       usedWeb: false,
+      replyOrigin: "deterministic_tool",
     };
   }
 
-  if (analysis.intent === "research_comparison") {
+  if (analysis.intent === "research_comparison" && !/\b(vs|versus|compare|difference|fark|behtar)\b/i.test(normLower)) {
     return {
       content: isHin
         ? `**${cleanSubject}** par live web results abhi retrieve nahi ho paaye (network ya search provider unavailable ho sakta hai). Web Search ON rakhkar dubara try karo, ya batao aapko kis specific fact par jaankari chahiye.`
         : `Live web results for **${cleanSubject}** could not be retrieved right now. Please retry with Web Search enabled or specify which aspect you want verified.`,
       usedKb: false,
       usedWeb: false,
+      replyOrigin: "missing_llm_fallback",
     };
   }
 
+  const synth = synthesizeGeneralAnswer(params.prompt, analysis);
   return {
-    content: synthesizeGeneralAnswer(params.prompt, analysis),
-    usedKb: false,
+    content: synth.content,
+    usedKb: synth.origin === "knowledge_lesson",
     usedWeb: false,
+    replyOrigin: synth.origin,
   };
 }
 
@@ -2646,6 +2754,7 @@ export function runConversationPipeline(params: {
   const verified = verifyAndCorrectResponse({
     draft: draft.content,
     analysis,
+    replyOrigin: draft.replyOrigin,
   });
 
   return {
@@ -2653,6 +2762,7 @@ export function runConversationPipeline(params: {
     analysis,
     usedKb: draft.usedKb,
     usedWeb: draft.usedWeb,
+    replyOrigin: draft.replyOrigin,
     selfCorrected: verified.selfCorrected,
     correctionReason: verified.correctionReason,
     pipelineSteps,
@@ -2672,6 +2782,7 @@ export function generateIndependentCommunicationReply(params: {
   analysis: HumanCommunicationAnalysis;
   usedKb: boolean;
   usedWeb: boolean;
+  replyOrigin: CommunicationReplyOrigin;
 } {
   const result = runConversationPipeline(params);
   return {
@@ -2679,6 +2790,7 @@ export function generateIndependentCommunicationReply(params: {
     analysis: result.analysis,
     usedKb: result.usedKb,
     usedWeb: result.usedWeb,
+    replyOrigin: result.replyOrigin,
   };
 }
 

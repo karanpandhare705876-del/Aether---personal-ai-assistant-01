@@ -43,9 +43,11 @@ export interface ChatMessageInput {
   attachments?: ChatAttachmentInput[];
 }
 
+export type RouterOperatingMode = "auto" | "online" | "offline";
+
 export interface ModelRouterPreference {
   mode: "auto" | "locked";
-  operatingMode?: "auto" | "online" | "offline";
+  operatingMode?: RouterOperatingMode;
   preferLocalWebLlm?: boolean;
   provider?: AiChatProviderId;
   model?: string;
@@ -303,11 +305,15 @@ export function resolveModelCandidates(params: {
   isCoding: boolean;
   forceOffline: boolean;
 }): {
+  operatingMode: RouterOperatingMode;
   locked: boolean;
   candidates: Array<{ provider: AiChatProviderId; model: string; providerName: string }>;
   lockedError?: string;
 } {
-  const operatingMode = isOfflinePolicyActive(params.preference, params.forceOffline)
+  const operatingMode: RouterOperatingMode = isOfflinePolicyActive(
+    params.preference,
+    params.forceOffline
+  )
     ? "offline"
     : params.preference?.operatingMode ?? serverOperatingMode;
 
@@ -355,6 +361,7 @@ export function resolveModelCandidates(params: {
     const target = modeFiltered.find((p) => p.id === pref.provider);
     if (!target) {
       return {
+        operatingMode,
         locked: true,
         candidates: [],
         lockedError:
@@ -365,6 +372,7 @@ export function resolveModelCandidates(params: {
     }
     if (!target.connected) {
       return {
+        operatingMode,
         locked: true,
         candidates: [],
         lockedError: `Locked model provider '${target.name}' is not connected. Connect its API key or switch Model Router to Auto.`,
@@ -372,12 +380,14 @@ export function resolveModelCandidates(params: {
     }
     if (!target.enabled || !target.canGenerate) {
       return {
+        operatingMode,
         locked: true,
         candidates: [],
         lockedError: `Locked model provider '${target.name}' is currently disabled or lacks Generate permission.`,
       };
     }
     return {
+      operatingMode,
       locked: true,
       candidates: [
         {
@@ -391,7 +401,7 @@ export function resolveModelCandidates(params: {
 
   const usable = modeFiltered.filter((p) => p.connected && p.enabled && p.canGenerate);
   if (usable.length === 0) {
-    return { locked: false, candidates: [] };
+    return { operatingMode, locked: false, candidates: [] };
   }
 
   // Score by task fit & latency bias
@@ -416,12 +426,48 @@ export function resolveModelCandidates(params: {
     .sort((a, b) => b.score - a.score);
 
   return {
+    operatingMode,
     locked: false,
     candidates: scored.map((s) => ({
       provider: s.id,
       providerName: s.name,
       model: s.model,
     })),
+  };
+}
+
+export function describeMissingLlmDependency(operatingMode: RouterOperatingMode): {
+  summary: string;
+  missingItems: string[];
+} {
+  if (operatingMode === "offline") {
+    return {
+      summary:
+        "No local generative LLM is running or loaded in Offline mode (Browser WebLLM weights are not downloaded/loaded, and neither Ollama nor llama.cpp localhost endpoint is configured).",
+      missingItems: [
+        "Browser WebLLM (load weights in AI Models & Smart Router)",
+        "Ollama localhost server (OLLAMA_BASE_URL or Plugins & APIs)",
+        "llama.cpp localhost server (LLAMA_CPP_BASE_URL or Plugins & APIs)",
+      ],
+    };
+  }
+  if (operatingMode === "online") {
+    return {
+      summary:
+        "No Cloud LLM API key is configured for Online mode (GEMINI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, MISTRAL_API_KEY, and DEEPSEEK_API_KEY are all unconfigured).",
+      missingItems: [
+        "GEMINI_API_KEY (env secret or Google Gemini in Plugins & APIs)",
+        "OpenAI / Anthropic / OpenRouter / Groq / DeepSeek API key in Plugins & APIs",
+      ],
+    };
+  }
+  return {
+    summary:
+      "No Cloud LLM API key is configured (GEMINI_API_KEY / OpenAI / Anthropic / Groq / DeepSeek) and no local generative LLM runtime (Browser WebLLM, Ollama, or llama.cpp) is active.",
+    missingItems: [
+      "Cloud LLM API key (GEMINI_API_KEY or OpenAI/Anthropic/Groq/OpenRouter/DeepSeek in Plugins & APIs)",
+      "OR local LLM runtime (Browser WebLLM, Ollama, or llama.cpp)",
+    ],
   };
 }
 
@@ -926,7 +972,8 @@ export async function executeRoutedChat(params: {
     await runWithRetryBeforeOutput(
       async () => {
         if (params.provider === "gemini") {
-          const ai = getAiClient();
+          const vaultGeminiKey = getDecryptedSecret("gemini")?.apiKey;
+          const ai = getAiClient(getGeminiApiKey() || vaultGeminiKey);
           const contents = buildGeminiContents(params.messages);
           if (params.webContext) {
             const lastIdx = contents.length - 1;
@@ -1003,6 +1050,7 @@ export async function executeRoutedChat(params: {
               params.model || "gemini-4-hydrogen",
               "gemini-4-hydrogen",
               "gemini-3.5-flash-lite",
+              "gemini-2.5-flash",
             ])
           );
           let lastGeminiErr: unknown;

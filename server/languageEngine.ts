@@ -623,6 +623,7 @@ export interface InterfaceSwitchCommand {
   targetInterface?: "hologram" | "core" | "search";
   targetCommMode?: "text" | "voice" | "text_voice";
   targetVoiceResponse?: "auto_speak" | "text_only" | "on_request";
+  enableWebSearch?: boolean;
   confirmationReply?: string;
 }
 

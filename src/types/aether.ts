@@ -416,8 +416,13 @@ export interface ChatMessage {
   reasoningMeta?: ReasoningMetadata;
   agentPerspectives?: AgentPerspective[];
   agentDisagreements?: string[];
+  activeProvider?: string;
   activeProviderName?: string;
   activeModel?: string;
+  operatingMode?: RouterOperatingMode;
+  usedFallback?: boolean;
+  fallbackReason?: string;
+  inferenceStatus?: "llm" | "web_grounded" | "deterministic" | "fallback" | "error";
   feedback?: "like" | "dislike";
   feedbackReason?: string;
   reported?: boolean;

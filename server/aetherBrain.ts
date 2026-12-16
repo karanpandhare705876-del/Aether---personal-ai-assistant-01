@@ -15,9 +15,11 @@ import { tryDeterministicLocalUtility } from "./localAssistant.ts";
 import {
   type ChatMessageInput,
   classifyRouterError,
+  describeMissingLlmDependency,
   executeRoutedChat,
   isOfflinePolicyActive,
   type ModelRouterPreference,
+  type RouterOperatingMode,
 } from "./modelRouter.ts";
 import { recordUserContextSnapshot } from "./proactiveEngine.ts";
 import {
@@ -55,6 +57,13 @@ export type BrainActivityStage =
   | "working"
   | "thinking";
 
+export type BrainInferenceStatus =
+  | "llm"
+  | "web_grounded"
+  | "deterministic"
+  | "fallback"
+  | "error";
+
 export interface AetherBrainTurnParams {
   messages: ChatMessageInput[];
   deepThinking?: boolean;
@@ -76,6 +85,10 @@ export interface AetherBrainTurnParams {
     activeProvider: string;
     activeProviderName: string;
     activeModel: string;
+    operatingMode: RouterOperatingMode;
+    usedFallback: boolean;
+    fallbackReason?: string;
+    inferenceStatus: BrainInferenceStatus;
     detectedLanguage: string;
     enginesUsed: string[];
     reasoningMeta: OrchestratedPlan["reasoningMeta"];
@@ -106,6 +119,10 @@ export interface AetherBrainTurnResult {
   activeProvider: string;
   activeProviderName: string;
   activeModel: string;
+  operatingMode: RouterOperatingMode;
+  usedFallback: boolean;
+  fallbackReason?: string;
+  inferenceStatus: BrainInferenceStatus;
   detectedLanguage: string;
   enginesUsed: string[];
   webResults: WebSearchResult[];
@@ -811,9 +828,13 @@ export async function executeAetherBrainTurn(
     params.forceOffline
   );
 
+  const wantsPreFollowUpWebSearch =
+    preComm.actionFollowUp?.type === "enable_web_search" &&
+    Boolean(preComm.actionFollowUp.targetQuery);
+
   const willSearchWeb =
     !isStrictOffline &&
-    (Boolean(params.forceWebSearch) || preCap.needsWebResearch) &&
+    (Boolean(params.forceWebSearch) || preCap.needsWebResearch || wantsPreFollowUpWebSearch) &&
     !preComm.isLanguageCoaching &&
     !preComm.isIdentityQuery &&
     !preComm.isCapabilitiesQuery &&
@@ -860,6 +881,10 @@ export async function executeAetherBrainTurn(
       activeProvider: "builtin",
       activeProviderName: "AETHER Brain",
       activeModel: plan.selectedModel,
+      operatingMode: plan.operatingMode,
+      usedFallback: false,
+      fallbackReason: "Request aborted.",
+      inferenceStatus: "error",
       detectedLanguage: plan.detectedLanguage,
       enginesUsed: plan.enginesActivated,
       webResults: [],
@@ -869,6 +894,20 @@ export async function executeAetherBrainTurn(
   }
 
   if (plan.lockedModelError) {
+    params.onMeta?.({
+      providerMode: "error",
+      activeProvider: "locked",
+      activeProviderName: "Model Router",
+      activeModel: plan.selectedModel,
+      operatingMode: plan.operatingMode,
+      usedFallback: false,
+      fallbackReason: plan.lockedModelError,
+      inferenceStatus: "error",
+      detectedLanguage: plan.detectedLanguage,
+      enginesUsed: plan.enginesActivated,
+      reasoningMeta: plan.reasoningMeta,
+      brainMemoriesUsed: brainMemories.length,
+    });
     return {
       ok: false,
       reply: "",
@@ -876,6 +915,10 @@ export async function executeAetherBrainTurn(
       activeProvider: "locked",
       activeProviderName: "Model Router",
       activeModel: plan.selectedModel,
+      operatingMode: plan.operatingMode,
+      usedFallback: false,
+      fallbackReason: plan.lockedModelError,
+      inferenceStatus: "error",
       detectedLanguage: plan.detectedLanguage,
       enginesUsed: plan.enginesActivated,
       webResults: [],
@@ -886,6 +929,16 @@ export async function executeAetherBrainTurn(
 
   const commAnalysis = plan.communicationAnalysis ?? preComm;
   const cmd = commAnalysis.interfaceCommand;
+  const isEnableWebAction = commAnalysis.actionFollowUp?.type === "enable_web_search";
+  const actionTargetQuery = commAnalysis.actionFollowUp?.targetQuery?.trim() || "";
+  const outboundCmd =
+    isEnableWebAction && !isStrictOffline
+      ? {
+          ...(cmd ?? { isCommand: true, isPureSwitchCommand: false }),
+          isCommand: true,
+          enableWebSearch: true,
+        }
+      : cmd;
   const brainMemoriesCount = brainMemories.length;
 
   try {
@@ -902,6 +955,49 @@ export async function executeAetherBrainTurn(
     });
   } catch {
     // Non-fatal context tracking
+  }
+
+  // Strict Offline refusal if user asks to turn Web Search ON while operatingMode === "offline"
+  if (isEnableWebAction && isStrictOffline) {
+    const enginesUsed = [...new Set([...plan.enginesActivated, "AETHER Central Brain"])];
+    const offlineReply =
+      commAnalysis.language === "hinglish"
+        ? "Abhi **Strict Offline Mode** active hai, isliye main Web Search ON nahi kar sakti. Pehle **AI Models & Smart Router** mein Operating Mode ko **Auto** ya **Online Only** par switch karo, phir main turant live search karke jawab de dungi."
+        : commAnalysis.language === "hi"
+        ? "अभी **Strict Offline Mode** सक्रिय है, इसलिए मैं वेब सर्च चालू नहीं कर सकती। कृपया **AI Models & Smart Router** में जाकर Operating Mode को **Auto** या **Online Only** पर बदलें।"
+        : "Web Search cannot be enabled right now because **Strict Offline Mode** is active. Switch the Operating Mode to **Auto** or **Online Only** in **AI Models & Smart Router**, and I will look that up live right away.";
+    const reason = "Strict Offline Mode blocks outbound Web Search.";
+    params.onMeta?.({
+      providerMode: "offline-builtin",
+      activeProvider: "builtin",
+      activeProviderName: "AETHER Brain · Offline Guard",
+      activeModel: plan.selectedModel || "aether-brain-v2",
+      operatingMode: plan.operatingMode,
+      usedFallback: true,
+      fallbackReason: reason,
+      inferenceStatus: "deterministic",
+      detectedLanguage: plan.detectedLanguage,
+      enginesUsed,
+      reasoningMeta: plan.reasoningMeta,
+      interfaceCommand: cmd,
+      brainMemoriesUsed: brainMemoriesCount,
+    });
+    params.onChunk?.(offlineReply);
+    return {
+      ok: true,
+      reply: offlineReply,
+      providerMode: "offline-builtin",
+      activeProvider: "builtin",
+      activeProviderName: "AETHER Brain · Offline Guard",
+      activeModel: plan.selectedModel || "aether-brain-v2",
+      operatingMode: plan.operatingMode,
+      usedFallback: true,
+      fallbackReason: reason,
+      inferenceStatus: "deterministic",
+      detectedLanguage: plan.detectedLanguage,
+      enginesUsed,
+      webResults: [],
+    };
   }
 
   // Stage 2: Autonomous Learning Workflow ("3D animation seekh jao")
@@ -924,15 +1020,20 @@ export async function executeAetherBrainTurn(
 
     const reply = formatAutonomousLearningReply(outcome, commAnalysis);
     const enginesUsed = [...new Set([...plan.enginesActivated, "AETHER Central Brain", "Universal Learning Engine", "Node VM Sandbox"])];
+    const reason = "Executed AETHER Autonomous Learning workflow directly.";
     params.onMeta?.({
       providerMode: "offline-builtin",
       activeProvider: "builtin",
       activeProviderName: "AETHER Brain · Universal Learning",
       activeModel: plan.selectedModel || "aether-brain-v2",
+      operatingMode: plan.operatingMode,
+      usedFallback: true,
+      fallbackReason: reason,
+      inferenceStatus: "deterministic",
       detectedLanguage: plan.detectedLanguage,
       enginesUsed,
       reasoningMeta: plan.reasoningMeta,
-      interfaceCommand: cmd,
+      interfaceCommand: outboundCmd,
       learningOutcome: outcome,
       brainMemoriesUsed: brainMemoriesCount,
     });
@@ -944,6 +1045,10 @@ export async function executeAetherBrainTurn(
       activeProvider: "builtin",
       activeProviderName: "AETHER Brain · Universal Learning",
       activeModel: plan.selectedModel || "aether-brain-v2",
+      operatingMode: plan.operatingMode,
+      usedFallback: true,
+      fallbackReason: reason,
+      inferenceStatus: "deterministic",
       detectedLanguage: plan.detectedLanguage,
       enginesUsed,
       webResults: plan.webResults,
@@ -954,15 +1059,20 @@ export async function executeAetherBrainTurn(
   // Stage 3: Pure Interface / Communication Mode Switch Command
   if (cmd?.isPureSwitchCommand && cmd.confirmationReply) {
     const enginesUsed = [...new Set([...plan.enginesActivated, "AETHER Central Brain"])];
+    const reason = "Handled deterministic interface/mode switch command.";
     params.onMeta?.({
       providerMode: "offline-builtin",
       activeProvider: "builtin",
       activeProviderName: "AETHER Unified Interface Switch",
       activeModel: plan.selectedModel || "aether-brain-v2",
+      operatingMode: plan.operatingMode,
+      usedFallback: true,
+      fallbackReason: reason,
+      inferenceStatus: "deterministic",
       detectedLanguage: plan.detectedLanguage,
       enginesUsed,
       reasoningMeta: plan.reasoningMeta,
-      interfaceCommand: cmd,
+      interfaceCommand: outboundCmd,
       brainMemoriesUsed: brainMemoriesCount,
     });
     params.onChunk?.(cmd.confirmationReply);
@@ -973,6 +1083,10 @@ export async function executeAetherBrainTurn(
       activeProvider: "builtin",
       activeProviderName: "AETHER Unified Interface Switch",
       activeModel: plan.selectedModel || "aether-brain-v2",
+      operatingMode: plan.operatingMode,
+      usedFallback: true,
+      fallbackReason: reason,
+      inferenceStatus: "deterministic",
       detectedLanguage: plan.detectedLanguage,
       enginesUsed,
       webResults: [],
@@ -996,7 +1110,7 @@ export async function executeAetherBrainTurn(
   } else if (plan.searchError) {
     params.onSearchError?.({
       error: plan.searchError,
-      query: lastUserMsg,
+      query: isEnableWebAction && actionTargetQuery ? actionTargetQuery : lastUserMsg,
     });
   }
 
@@ -1047,6 +1161,10 @@ export async function executeAetherBrainTurn(
         activeProvider: candidate.provider,
         activeProviderName: candidate.providerName,
         activeModel: candidate.model,
+        operatingMode: plan.operatingMode,
+        usedFallback: false,
+        fallbackReason: "Request aborted.",
+        inferenceStatus: "error",
         detectedLanguage: plan.detectedLanguage,
         enginesUsed: enginesWithBrain,
         webResults: liveResults,
@@ -1067,10 +1185,13 @@ export async function executeAetherBrainTurn(
         activeProvider: candidate.provider,
         activeProviderName: candidate.providerName,
         activeModel: candidate.model,
+        operatingMode: plan.operatingMode,
+        usedFallback: false,
+        inferenceStatus: "llm",
         detectedLanguage: plan.detectedLanguage,
         enginesUsed: enginesWithBrain,
         reasoningMeta: plan.reasoningMeta,
-        interfaceCommand: cmd,
+        interfaceCommand: outboundCmd,
         brainMemoriesUsed: brainMemoriesCount,
       });
 
@@ -1082,6 +1203,8 @@ export async function executeAetherBrainTurn(
         messages,
         webContext: webContextBlock,
         autoDeepThinking: plan.autoDeepThinking,
+        preference: params.modelRouterPref,
+        forceOffline: isStrictOffline,
         signal: params.signal,
         onThought: params.onThought,
         onChunk: (chunk) => {
@@ -1101,6 +1224,9 @@ export async function executeAetherBrainTurn(
         activeProvider: candidate.provider,
         activeProviderName: candidate.providerName,
         activeModel: candidate.model,
+        operatingMode: plan.operatingMode,
+        usedFallback: false,
+        inferenceStatus: "llm",
         detectedLanguage: plan.detectedLanguage,
         enginesUsed: enginesWithBrain,
         webResults: liveResults,
@@ -1114,6 +1240,10 @@ export async function executeAetherBrainTurn(
           activeProvider: candidate.provider,
           activeProviderName: candidate.providerName,
           activeModel: candidate.model,
+          operatingMode: plan.operatingMode,
+          usedFallback: false,
+          fallbackReason: "Request aborted.",
+          inferenceStatus: "error",
           detectedLanguage: plan.detectedLanguage,
           enginesUsed: enginesWithBrain,
           webResults: liveResults,
@@ -1126,6 +1256,22 @@ export async function executeAetherBrainTurn(
       // CRITICAL: If partial chunks were already streamed to the SSE client, do NOT try another provider
       // or Stage 6 local fallback, because concatenating a second full reply causes duplicate/mixed answers.
       if (hasStreamedAnyChunk) {
+        const msg = `${lastFailedProviderLabel} interrupted mid-stream: ${lastRouterError.message}`;
+        params.onMeta?.({
+          providerMode: "error",
+          activeProvider: candidate.provider,
+          activeProviderName: candidate.providerName,
+          activeModel: candidate.model,
+          operatingMode: plan.operatingMode,
+          usedFallback: false,
+          fallbackReason: msg,
+          inferenceStatus: "error",
+          detectedLanguage: plan.detectedLanguage,
+          enginesUsed: enginesWithBrain,
+          reasoningMeta: plan.reasoningMeta,
+          interfaceCommand: outboundCmd,
+          brainMemoriesUsed: brainMemoriesCount,
+        });
         return {
           ok: false,
           reply: partialStreamedText,
@@ -1133,14 +1279,34 @@ export async function executeAetherBrainTurn(
           activeProvider: candidate.provider,
           activeProviderName: candidate.providerName,
           activeModel: candidate.model,
+          operatingMode: plan.operatingMode,
+          usedFallback: false,
+          fallbackReason: msg,
+          inferenceStatus: "error",
           detectedLanguage: plan.detectedLanguage,
           enginesUsed: enginesWithBrain,
           webResults: liveResults,
-          error: `${lastFailedProviderLabel} interrupted mid-stream: ${lastRouterError.message}`,
+          error: msg,
           errorCode: lastRouterError.code,
         };
       }
       if (isLocked) {
+        const msg = `${lastFailedProviderLabel} failed: ${lastRouterError.message}`;
+        params.onMeta?.({
+          providerMode: "error",
+          activeProvider: candidate.provider,
+          activeProviderName: candidate.providerName,
+          activeModel: candidate.model,
+          operatingMode: plan.operatingMode,
+          usedFallback: false,
+          fallbackReason: msg,
+          inferenceStatus: "error",
+          detectedLanguage: plan.detectedLanguage,
+          enginesUsed: enginesWithBrain,
+          reasoningMeta: plan.reasoningMeta,
+          interfaceCommand: outboundCmd,
+          brainMemoriesUsed: brainMemoriesCount,
+        });
         return {
           ok: false,
           reply: "",
@@ -1148,19 +1314,159 @@ export async function executeAetherBrainTurn(
           activeProvider: candidate.provider,
           activeProviderName: candidate.providerName,
           activeModel: candidate.model,
+          operatingMode: plan.operatingMode,
+          usedFallback: false,
+          fallbackReason: msg,
+          inferenceStatus: "error",
           detectedLanguage: plan.detectedLanguage,
           enginesUsed: enginesWithBrain,
           webResults: liveResults,
-          error: `${lastFailedProviderLabel} failed: ${lastRouterError.message}`,
+          error: msg,
           errorCode: lastRouterError.code,
         };
       }
     }
   }
 
-  // Stage 6: AETHER Independent Local Intelligence & Web Grounding Core
+  // CRITICAL: When LLM provider(s) were configured & attempted and ALL failed, NEVER silently mask the
+  // failure with an offline fallback or empty-KB excuse — report the exact upstream provider error.
+  if (plan.candidates.length > 0 && lastRouterError !== null) {
+    const errMsg = `${lastFailedProviderLabel || "Configured AI provider"} failed: ${lastRouterError.message}`;
+    params.onMeta?.({
+      providerMode: "error",
+      activeProvider: "error",
+      activeProviderName: lastFailedProviderLabel || "Configured AI Provider",
+      activeModel: plan.selectedModel,
+      operatingMode: plan.operatingMode,
+      usedFallback: false,
+      fallbackReason: errMsg,
+      inferenceStatus: "error",
+      detectedLanguage: plan.detectedLanguage,
+      enginesUsed: enginesWithBrain,
+      reasoningMeta: plan.reasoningMeta,
+      interfaceCommand: outboundCmd,
+      brainMemoriesUsed: brainMemoriesCount,
+    });
+    return {
+      ok: false,
+      reply: "",
+      providerMode: "error",
+      activeProvider: "error",
+      activeProviderName: lastFailedProviderLabel || "Configured AI Provider",
+      activeModel: plan.selectedModel,
+      operatingMode: plan.operatingMode,
+      usedFallback: false,
+      fallbackReason: errMsg,
+      inferenceStatus: "error",
+      detectedLanguage: plan.detectedLanguage,
+      enginesUsed: enginesWithBrain,
+      webResults: liveResults,
+      error: errMsg,
+      errorCode: lastRouterError.code,
+    };
+  }
+
+  // Stage 6: No LLM candidate executed for this turn
   params.onState?.("thinking");
-  const localUtility = tryDeterministicLocalUtility(lastUserMsg, liveResults, {
+  const missingDependency = describeMissingLlmDependency(plan.operatingMode);
+
+  // If live Web Search actually ran (including confirmed "Karo on" follow-up) but returned 0 results,
+  // report Web Search ON status and the real provider/network limitation honestly.
+  if (!hasStreamedAnyChunk && plan.shouldSearchWeb && liveResults.length === 0) {
+    const queryLabel = actionTargetQuery || commAnalysis.resolvedTopic || lastUserMsg;
+    const isHinLang = commAnalysis.language === "hinglish";
+    const isHiLang = commAnalysis.language === "hi";
+    const reasonText =
+      plan.searchError ||
+      "External live search providers returned no reachable results in this environment.";
+    const honestSearchFailureReply = isEnableWebAction
+      ? isHinLang
+        ? `Web Search ab **ON** ho gaya hai aur maine **"${queryLabel}"** ke liye live web search chalaya, lekin abhi koi external result retrieve nahi ho paaya (${reasonText}). Jab external network/search provider available hoga, tab live facts aur citations dikha dungi — bina verified source ke main guess nahi karungi.`
+        : isHiLang
+        ? `वेब सर्च अब **ON** है और मैंने **"${queryLabel}"** के लिए लाइव वेब खोज चलाई, लेकिन अभी कोई बाहरी परिणाम प्राप्त नहीं हो सका (${reasonText})।`
+        : `**Web Search** is now **ON** and I ran a live web lookup for **"${queryLabel}"**, but no results could be retrieved (${reasonText}). Once outbound search access succeeds, I can pull verified figures and citations instead of guessing.`
+      : isHinLang
+      ? `**Web Search ON** hai aur **"${queryLabel}"** par live web lookup chalaya gaya, lekin abhi live search providers se result nahi mil paaya (${reasonText}). Bina verified live source ke main outdated ya guessed number nahi dungi.`
+      : isHiLang
+      ? `**Web Search ON** है और **"${queryLabel}"** के लिए लाइव वेब खोज की गई, लेकिन अभी लाइव स्रोतों से परिणाम नहीं मिल पाए (${reasonText})।`
+      : `**Web Search** is enabled and a live web lookup ran for **"${queryLabel}"**, but external search providers returned no results (${reasonText}). I will not guess live facts without a verified source.`;
+
+    const fallbackReason = `No generative LLM active (${missingDependency.summary}) and live Web Search returned 0 results.`;
+    params.onMeta?.({
+      providerMode: "offline-builtin",
+      activeProvider: "builtin",
+      activeProviderName: "AETHER Brain · Live Web Lookup",
+      activeModel: plan.selectedModel || "aether-independent-core",
+      operatingMode: plan.operatingMode,
+      usedFallback: true,
+      fallbackReason,
+      inferenceStatus: "web_grounded",
+      detectedLanguage: plan.detectedLanguage,
+      enginesUsed: enginesWithBrain,
+      reasoningMeta: plan.reasoningMeta,
+      interfaceCommand: outboundCmd,
+      brainMemoriesUsed: brainMemoriesCount,
+    });
+    params.onChunk?.(honestSearchFailureReply);
+    return {
+      ok: true,
+      reply: honestSearchFailureReply,
+      providerMode: "offline-builtin",
+      activeProvider: "builtin",
+      activeProviderName: "AETHER Brain · Live Web Lookup",
+      activeModel: plan.selectedModel || "aether-independent-core",
+      operatingMode: plan.operatingMode,
+      usedFallback: true,
+      fallbackReason,
+      inferenceStatus: "web_grounded",
+      detectedLanguage: plan.detectedLanguage,
+      enginesUsed: enginesWithBrain,
+      webResults: [],
+    };
+  }
+
+  // STRICT ONLINE MODE GUARD: When Online mode is active and 0 Cloud LLM API keys are configured,
+  // do NOT substitute offline deterministic fallbacks for ordinary AI questions — fail honestly unless
+  // live Web Search already retrieved external web results.
+  if (plan.operatingMode === "online" && plan.candidates.length === 0 && liveResults.length === 0) {
+    params.onMeta?.({
+      providerMode: "error",
+      activeProvider: "none",
+      activeProviderName: "Online Mode · No Cloud LLM Configured",
+      activeModel: "unconfigured",
+      operatingMode: "online",
+      usedFallback: false,
+      fallbackReason: missingDependency.summary,
+      inferenceStatus: "error",
+      detectedLanguage: plan.detectedLanguage,
+      enginesUsed: enginesWithBrain,
+      reasoningMeta: plan.reasoningMeta,
+      interfaceCommand: outboundCmd,
+      brainMemoriesUsed: brainMemoriesCount,
+    });
+    return {
+      ok: false,
+      reply: "",
+      providerMode: "error",
+      activeProvider: "none",
+      activeProviderName: "Online Mode · No Cloud LLM Configured",
+      activeModel: "unconfigured",
+      operatingMode: "online",
+      usedFallback: false,
+      fallbackReason: missingDependency.summary,
+      inferenceStatus: "error",
+      detectedLanguage: plan.detectedLanguage,
+      enginesUsed: enginesWithBrain,
+      webResults: liveResults,
+      error: `${missingDependency.summary} Add a Cloud API key (Gemini, OpenAI, Anthropic, Groq, OpenRouter, or DeepSeek) in Plugins & APIs or switch Operating Mode to Auto / Offline.`,
+      errorCode: "NO_PROVIDER_CONFIGURED",
+    };
+  }
+
+  const effectiveStage6Prompt =
+    isEnableWebAction && actionTargetQuery ? actionTargetQuery : lastUserMsg;
+
+  const localUtility = tryDeterministicLocalUtility(effectiveStage6Prompt, liveResults, {
     voiceIdentity: normalizedVoice,
     activeCompanion: params.activeCompanion,
     personalityMode: params.userProfile?.personalityMode,
@@ -1168,59 +1474,65 @@ export async function executeAetherBrainTurn(
     history: historyTurns,
   });
 
-  if (
-    !hasStreamedAnyChunk &&
-    localUtility &&
-    (localUtility.kind !== "greeting" ||
-      params.forceOffline ||
-      plan.candidates.length === 0 ||
-      (!isLocked && lastRouterError !== null))
-  ) {
-    const providerMode = liveResults.length > 0 ? "online-web-fallback" : "offline-builtin";
-    const activeProviderName =
-      liveResults.length > 0
-        ? "AETHER Brain · Live Web Grounding"
-        : "AETHER Brain · Independent Core";
+  if (!hasStreamedAnyChunk && localUtility) {
+    const isWeb = localUtility.origin === "web_grounded" || liveResults.length > 0;
+    const isMissingLlm = localUtility.origin === "missing_llm_fallback";
+    const providerMode = isWeb ? "online-web-fallback" : "offline-builtin";
+    const inferenceStatus: BrainInferenceStatus = isWeb
+      ? "web_grounded"
+      : isMissingLlm
+      ? "fallback"
+      : "deterministic";
+    const fallbackReason = isWeb
+      ? "No generative LLM active; synthesized from live Web Search results."
+      : isMissingLlm
+      ? missingDependency.summary
+      : localUtility.origin === "knowledge_lesson"
+      ? "No generative LLM active; answered via AETHER verified knowledge lesson."
+      : "No generative LLM active; handled by AETHER deterministic local engine.";
+    const activeProviderName = isWeb
+      ? "AETHER Brain · Live Web Grounding"
+      : isMissingLlm
+      ? "AETHER Brain · Missing LLM Notice"
+      : "AETHER Brain · Deterministic Local Core";
+    const activeModel = isMissingLlm
+      ? "none-configured"
+      : plan.selectedModel || "aether-independent-core";
+
+    const finalContent = isMissingLlm
+      ? `${localUtility.content}\n\n_(Mode: **${plan.operatingMode.toUpperCase()}** · Missing LLM dependency: ${missingDependency.missingItems.join(" | ")})_`
+      : localUtility.content;
+
     params.onMeta?.({
       providerMode,
       activeProvider: "builtin",
       activeProviderName,
-      activeModel: plan.selectedModel || "aether-independent-core",
+      activeModel,
+      operatingMode: plan.operatingMode,
+      usedFallback: true,
+      fallbackReason,
+      inferenceStatus,
       detectedLanguage: plan.detectedLanguage,
       enginesUsed: enginesWithBrain,
       reasoningMeta: plan.reasoningMeta,
-      interfaceCommand: cmd,
+      interfaceCommand: outboundCmd,
       brainMemoriesUsed: brainMemoriesCount,
     });
-    params.onChunk?.(localUtility.content);
+    params.onChunk?.(finalContent);
     return {
       ok: true,
-      reply: localUtility.content,
+      reply: finalContent,
       providerMode,
       activeProvider: "builtin",
       activeProviderName,
-      activeModel: plan.selectedModel || "aether-independent-core",
+      activeModel,
+      operatingMode: plan.operatingMode,
+      usedFallback: true,
+      fallbackReason,
+      inferenceStatus,
       detectedLanguage: plan.detectedLanguage,
       enginesUsed: enginesWithBrain,
       webResults: liveResults,
-    };
-  }
-
-  if (plan.candidates.length === 0) {
-    return {
-      ok: false,
-      reply: "",
-      providerMode: "error",
-      activeProvider: "builtin",
-      activeProviderName: "AETHER Brain",
-      activeModel: plan.selectedModel,
-      detectedLanguage: plan.detectedLanguage,
-      enginesUsed: enginesWithBrain,
-      webResults: liveResults,
-      error: isStrictOffline
-        ? "Offline mode is active and no local generative model (WebLLM in browser, Ollama, or llama.cpp) is currently running. Load a WebLLM model in AI Models & Smart Router or start Ollama/llama.cpp locally."
-        : "No online language model is configured yet. Connect an AI provider (Gemini, OpenAI, Anthropic, OpenRouter, Groq, or DeepSeek) in Plugins & APIs, or load a local WebLLM model in AI Models & Smart Router.",
-      errorCode: "NO_PROVIDER_CONFIGURED",
     };
   }
 
@@ -1228,16 +1540,18 @@ export async function executeAetherBrainTurn(
     ok: false,
     reply: "",
     providerMode: "error",
-    activeProvider: "error",
-    activeProviderName: lastFailedProviderLabel || "Online Provider",
-    activeModel: plan.selectedModel,
+    activeProvider: "none",
+    activeProviderName: "AETHER Brain",
+    activeModel: "unconfigured",
+    operatingMode: plan.operatingMode,
+    usedFallback: false,
+    fallbackReason: missingDependency.summary,
+    inferenceStatus: "error",
     detectedLanguage: plan.detectedLanguage,
     enginesUsed: enginesWithBrain,
     webResults: liveResults,
-    error: `${lastFailedProviderLabel || "Online language model"} could not complete this request: ${
-      lastRouterError?.message || "Connection failed"
-    }`,
-    errorCode: lastRouterError?.code || "PROVIDER_ERROR",
+    error: missingDependency.summary,
+    errorCode: "NO_PROVIDER_CONFIGURED",
   };
 }
 

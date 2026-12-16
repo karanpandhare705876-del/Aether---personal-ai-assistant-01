@@ -848,6 +848,13 @@ async function createApp(): Promise<express.Express> {
         writeSse(res, "error", {
           error: turnResult.error || "Failed to generate response.",
           errorCode: turnResult.errorCode || "PROVIDER_ERROR",
+          activeProvider: turnResult.activeProvider,
+          activeProviderName: turnResult.activeProviderName,
+          activeModel: turnResult.activeModel,
+          operatingMode: turnResult.operatingMode,
+          usedFallback: turnResult.usedFallback,
+          fallbackReason: turnResult.fallbackReason,
+          inferenceStatus: turnResult.inferenceStatus,
         });
         res.end();
         return;

@@ -281,6 +281,7 @@ const DEFAULT_RECORDS: StoredIntegrationRecord[] = [
     availableModels: [
       "gemini-4-hydrogen",
       "gemini-3.5-flash-lite",
+      "gemini-2.5-flash",
       "gemini-3.1-flash-lite-image",
       "gemini-3.5-transcribe",
     ],
