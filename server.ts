@@ -226,6 +226,7 @@ import {
   classifyRouterError,
   compareModelsAcrossProviders,
   executeRoutedChat,
+  getProviderTelemetrySnapshot,
   listAvailableAiModels,
   type ModelRouterPreference,
 } from "./server/modelRouter.ts";
@@ -238,6 +239,16 @@ import {
   type SkillLibraryItem,
   updateSkillWithVersion,
 } from "./server/learningEngine.ts";
+import {
+  createInnovationProposal,
+  discoverInnovationsFromSignals,
+  getInnovationSummary,
+  type InnovationRecord,
+  type InnovationStatus,
+  listInnovations,
+  promoteInnovationToSkill,
+  updateInnovationRecord,
+} from "./server/innovationEngine.ts";
 import {
   analyzeIdeProjectDiagnostics,
   commitIdeProject,
@@ -671,6 +682,9 @@ async function createApp(): Promise<express.Express> {
     res.json({ ok: true, ...clearSearchHistory() });
   });
 
+  // In-flight and recent requestId deduplication cache (prevents double-submit / retry duplication)
+  const activeChatRequests = new Map<string, number>();
+
   // Unified AETHER Central Brain Chat Endpoint (Understanding + Memory + Learning + Model Router + Web Search)
   app.post("/api/chat", async (req, res) => {
     res.setHeader("Content-Type", "text/event-stream");
@@ -684,8 +698,10 @@ async function createApp(): Promise<express.Express> {
       }
     });
 
+    let cleanRequestId = "";
     try {
       const {
+        requestId,
         messages,
         deepThinking = false,
         webSearch = true,
@@ -700,6 +716,7 @@ async function createApp(): Promise<express.Express> {
         voiceIdentity = "mikasa",
         activeCompanion = "aeris",
       } = req.body as {
+        requestId?: string;
         messages?: ChatMessageInput[];
         deepThinking?: boolean;
         webSearch?: boolean;
@@ -722,6 +739,25 @@ async function createApp(): Promise<express.Express> {
         });
         res.end();
         return;
+      }
+
+      cleanRequestId =
+        typeof requestId === "string" && requestId.trim() ? requestId.trim() : "";
+      if (cleanRequestId) {
+        const now = Date.now();
+        for (const [k, ts] of activeChatRequests.entries()) {
+          if (now - ts > 30000) activeChatRequests.delete(k);
+        }
+        if (activeChatRequests.has(cleanRequestId)) {
+          cleanRequestId = "";
+          writeSse(res, "error", {
+            error: "Duplicate request ignored.",
+            errorCode: "DUPLICATE_REQUEST",
+          });
+          res.end();
+          return;
+        }
+        activeChatRequests.set(cleanRequestId, now);
       }
 
       const turnResult = await executeAetherBrainTurn({
@@ -793,6 +829,10 @@ async function createApp(): Promise<express.Express> {
         writeSse(res, "error", { error: info.friendlyMessage, errorCode: "PROVIDER_ERROR" });
       }
       res.end();
+    } finally {
+      if (cleanRequestId) {
+        activeChatRequests.delete(cleanRequestId);
+      }
     }
   });
 
@@ -2584,11 +2624,81 @@ async function createApp(): Promise<express.Express> {
     res.json({ ok: true });
   });
 
+  // AETHER Central Brain — Future Innovation Engine
+  app.get("/api/brain/innovations", (_req, res) => {
+    res.json({
+      ok: true,
+      summary: getInnovationSummary(),
+      innovations: listInnovations(),
+    });
+  });
+
+  app.post("/api/brain/innovations", (req, res) => {
+    try {
+      const body = req.body as {
+        title?: string;
+        domain?: InnovationRecord["domain"];
+        problemStatement?: string;
+        proposedArchitecture?: string;
+        feasibilityScore?: number;
+        limitations?: string[];
+      };
+      const result = createInnovationProposal({
+        title: body.title || "",
+        domain: body.domain,
+        problemStatement: body.problemStatement || "",
+        proposedArchitecture: body.proposedArchitecture || "",
+        feasibilityScore: body.feasibilityScore,
+        limitations: body.limitations,
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to propose innovation." });
+    }
+  });
+
+  app.post("/api/brain/innovations/discover", (req, res) => {
+    const { focus } = (req.body || {}) as { focus?: string };
+    const discovered = discoverInnovationsFromSignals(focus);
+    res.json({
+      ok: true,
+      discovered,
+      summary: getInnovationSummary(),
+      innovations: listInnovations(),
+    });
+  });
+
+  app.patch("/api/brain/innovations/:id", (req, res) => {
+    try {
+      const body = req.body as {
+        status?: InnovationStatus;
+        experiment?: { hypothesis: string; outcome: "pass" | "inconclusive" | "fail"; notes: string };
+      };
+      const innovation = updateInnovationRecord(req.params.id, body);
+      res.json({ ok: true, innovation });
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : "Innovation update failed." });
+    }
+  });
+
+  app.post("/api/brain/innovations/:id/promote-skill", (req, res) => {
+    try {
+      const promoted = promoteInnovationToSkill(req.params.id);
+      res.json({ ok: true, ...promoted });
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : "Innovation promotion failed." });
+    }
+  });
+
   app.get("/api/system/diagnostics", (_req, res) => {
     res.json({
       ok: true,
       diagnostics: runModuleHealthDiagnostics(),
       selfHealing: getSelfHealingSnapshot(),
+      providerTelemetry: getProviderTelemetrySnapshot(),
+      brainStatus: getAetherBrainStatus(),
+      innovationSummary: getInnovationSummary(),
+      activeChatRequests: activeChatRequests.size,
     });
   });
 

@@ -59,6 +59,84 @@ export interface RoutedModelCandidate {
   pricingNote?: string;
 }
 
+export interface ProviderRuntimeTelemetry {
+  provider: AiChatProviderId;
+  requests: number;
+  successes: number;
+  errors: number;
+  ttftMsAvg: number;
+  latencyMsAvg: number;
+  lastTtftMs: number | null;
+  lastLatencyMs: number | null;
+  lastError?: string;
+  lastCheckedAt: number;
+}
+
+const providerTelemetryMap = new Map<AiChatProviderId, ProviderRuntimeTelemetry>();
+
+function recordProviderTelemetry(input: {
+  provider: AiChatProviderId;
+  ok: boolean;
+  ttftMs: number | null;
+  latencyMs: number;
+  error?: string;
+}): void {
+  const prev = providerTelemetryMap.get(input.provider) ?? {
+    provider: input.provider,
+    requests: 0,
+    successes: 0,
+    errors: 0,
+    ttftMsAvg: 0,
+    latencyMsAvg: 0,
+    lastTtftMs: null,
+    lastLatencyMs: null,
+    lastCheckedAt: 0,
+  };
+  const nextReq = prev.requests + 1;
+  const nextSuccess = prev.successes + (input.ok ? 1 : 0);
+  const nextErrors = prev.errors + (input.ok ? 0 : 1);
+  const nextTtftAvg =
+    input.ttftMs !== null
+      ? prev.lastTtftMs === null
+        ? input.ttftMs
+        : Math.round(prev.ttftMsAvg * 0.7 + input.ttftMs * 0.3)
+      : prev.ttftMsAvg;
+  const nextLatencyAvg =
+    prev.requests === 0
+      ? input.latencyMs
+      : Math.round(prev.latencyMsAvg * 0.7 + input.latencyMs * 0.3);
+
+  providerTelemetryMap.set(input.provider, {
+    provider: input.provider,
+    requests: nextReq,
+    successes: nextSuccess,
+    errors: nextErrors,
+    ttftMsAvg: nextTtftAvg,
+    latencyMsAvg: nextLatencyAvg,
+    lastTtftMs: input.ttftMs ?? prev.lastTtftMs,
+    lastLatencyMs: input.latencyMs,
+    lastError: input.ok ? undefined : input.error,
+    lastCheckedAt: Date.now(),
+  });
+}
+
+export function getProviderTelemetrySnapshot(): ProviderRuntimeTelemetry[] {
+  return AI_CHAT_PROVIDERS.map(
+    (id) =>
+      providerTelemetryMap.get(id) ?? {
+        provider: id,
+        requests: 0,
+        successes: 0,
+        errors: 0,
+        ttftMsAvg: 0,
+        latencyMsAvg: 0,
+        lastTtftMs: null,
+        lastLatencyMs: null,
+        lastCheckedAt: 0,
+      }
+  );
+}
+
 const AI_CHAT_PROVIDERS: AiChatProviderId[] = [
   "gemini",
   "openai",
@@ -373,7 +451,11 @@ async function streamOpenAiCompatibleProvider(params: {
   );
 
   const timeoutCtrl = new AbortController();
+  let emitted = false;
   const timer = setTimeout(() => timeoutCtrl.abort(), 45000);
+  const ttfbTimer = setTimeout(() => {
+    if (!emitted) timeoutCtrl.abort();
+  }, 15000);
   const onParentAbort = () => timeoutCtrl.abort();
   params.signal?.addEventListener("abort", onParentAbort, { once: true });
 
@@ -403,6 +485,8 @@ async function streamOpenAiCompatibleProvider(params: {
       };
       const text = json.choices?.[0]?.message?.content?.trim();
       if (!text) throw new Error(`${params.providerId} returned empty output.`);
+      emitted = true;
+      clearTimeout(ttfbTimer);
       params.onChunk(text);
       return;
     }
@@ -410,7 +494,6 @@ async function streamOpenAiCompatibleProvider(params: {
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
     let buf = "";
-    let emitted = false;
 
     while (true) {
       const { done, value } = await reader.read();
@@ -431,11 +514,13 @@ async function streamOpenAiCompatibleProvider(params: {
           };
           const thoughtPiece = chunkJson.choices?.[0]?.delta?.reasoning_content;
           if (thoughtPiece) {
+            if (!emitted) clearTimeout(ttfbTimer);
             emitted = true;
             params.onThought?.(thoughtPiece);
           }
           const piece = chunkJson.choices?.[0]?.delta?.content;
           if (piece) {
+            if (!emitted) clearTimeout(ttfbTimer);
             emitted = true;
             params.onChunk(piece);
           }
@@ -449,6 +534,7 @@ async function streamOpenAiCompatibleProvider(params: {
       throw new Error(`${params.providerId} stream ended without content.`);
     }
   } finally {
+    clearTimeout(ttfbTimer);
     clearTimeout(timer);
     params.signal?.removeEventListener("abort", onParentAbort);
   }
@@ -519,7 +605,11 @@ async function streamAnthropicProvider(params: {
   });
 
   const timeoutCtrl = new AbortController();
+  let emitted = false;
   const timer = setTimeout(() => timeoutCtrl.abort(), 45000);
+  const ttfbTimer = setTimeout(() => {
+    if (!emitted) timeoutCtrl.abort();
+  }, 15000);
   const onParentAbort = () => timeoutCtrl.abort();
   params.signal?.addEventListener("abort", onParentAbort, { once: true });
 
@@ -550,7 +640,6 @@ async function streamAnthropicProvider(params: {
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
     let buf = "";
-    let emitted = false;
 
     while (true) {
       const { done, value } = await reader.read();
@@ -569,6 +658,7 @@ async function streamAnthropicProvider(params: {
             delta?: { type?: string; text?: string };
           };
           if (parsed.type === "content_block_delta" && parsed.delta?.text) {
+            if (!emitted) clearTimeout(ttfbTimer);
             emitted = true;
             params.onChunk(parsed.delta.text);
           }
@@ -580,6 +670,7 @@ async function streamAnthropicProvider(params: {
 
     if (!emitted) throw new Error("Anthropic stream completed with no text.");
   } finally {
+    clearTimeout(ttfbTimer);
     clearTimeout(timer);
     params.signal?.removeEventListener("abort", onParentAbort);
   }
@@ -678,13 +769,20 @@ export async function executeRoutedChat(params: {
   onChunk: (text: string) => void;
 }): Promise<void> {
   const startedAt = Date.now();
+  let firstByteMs: number | null = null;
   let emittedAny = false;
   const emitChunk = (text: string) => {
-    if (text) emittedAny = true;
+    if (text) {
+      if (!emittedAny) firstByteMs = Date.now() - startedAt;
+      emittedAny = true;
+    }
     params.onChunk(text);
   };
   const emitThought = (text: string) => {
-    if (text) emittedAny = true;
+    if (text) {
+      if (!emittedAny) firstByteMs = Date.now() - startedAt;
+      emittedAny = true;
+    }
     params.onThought?.(text);
   };
 
@@ -706,6 +804,9 @@ export async function executeRoutedChat(params: {
           const runGemini = async (modelToRun: string, withThinking: boolean) => {
             const timeoutCtrl = new AbortController();
             const timer = setTimeout(() => timeoutCtrl.abort(), 45000);
+            const ttfbTimer = setTimeout(() => {
+              if (!emittedAny) timeoutCtrl.abort();
+            }, 15000);
             const onParentAbort = () => timeoutCtrl.abort();
             params.signal?.addEventListener("abort", onParentAbort, { once: true });
 
@@ -738,20 +839,24 @@ export async function executeRoutedChat(params: {
                   for (const part of parts) {
                     const p = part as { text?: string; thought?: boolean };
                     if (p.thought && p.text) {
+                      clearTimeout(ttfbTimer);
                       emitThought(p.text);
                     } else if (p.text) {
+                      clearTimeout(ttfbTimer);
                       emitChunk(p.text);
                     }
                   }
                 } else if (chunk.text) {
+                  clearTimeout(ttfbTimer);
                   emitChunk(chunk.text);
                 }
               }
 
               if (timeoutCtrl.signal.aborted && !params.signal?.aborted && !emittedAny) {
-                throw new Error("Gemini request timed out after 45 seconds.");
+                throw new Error("Gemini request timed out waiting for response.");
               }
             } finally {
+              clearTimeout(ttfbTimer);
               clearTimeout(timer);
               params.signal?.removeEventListener("abort", onParentAbort);
             }
@@ -834,22 +939,37 @@ export async function executeRoutedChat(params: {
       2
     );
 
+    const latencyMs = Date.now() - startedAt;
+    recordProviderTelemetry({
+      provider: params.provider,
+      ok: true,
+      ttftMs: firstByteMs,
+      latencyMs,
+    });
     incrementIntegrationUsage(params.provider);
     recordPluginLog({
       providerId: params.provider,
       action: "chat_completion",
       status: "ok",
       message: `Completed response using ${params.model}.`,
-      latencyMs: Date.now() - startedAt,
+      latencyMs,
     });
   } catch (err) {
+    const latencyMs = Date.now() - startedAt;
     const msg = err instanceof Error ? err.message : "Model execution error";
+    recordProviderTelemetry({
+      provider: params.provider,
+      ok: false,
+      ttftMs: firstByteMs,
+      latencyMs,
+      error: msg,
+    });
     recordPluginLog({
       providerId: params.provider,
       action: "chat_completion",
       status: "error",
       message: msg,
-      latencyMs: Date.now() - startedAt,
+      latencyMs,
     });
     throw err;
   }

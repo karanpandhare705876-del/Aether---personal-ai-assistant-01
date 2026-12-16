@@ -1,4 +1,13 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   Plus,
   ArrowLeft,
@@ -16,6 +25,7 @@ import {
   X,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Copy,
   Trash2,
   FileText,
@@ -23,6 +33,7 @@ import {
   Search,
   Pencil,
   PanelLeft,
+  Paperclip,
   ShieldCheck,
   Sparkles,
   Folder,
@@ -33,6 +44,7 @@ import {
   MessageSquare,
   Wand2,
   MoreHorizontal,
+  MoreVertical,
   Pause,
   Play,
   Monitor,
@@ -124,6 +136,8 @@ interface MainChatbotProps {
   sidebarOpen?: boolean;
   onSetSidebarOpen?: (open: boolean) => void;
   searchTriggerTick?: number;
+  chatMenuTriggerTick?: number;
+  isFullScreen?: boolean;
   conversations: ChatConversation[];
   activeConversationId: string;
   memoryPrefs: AetherMemoryPreferences;
@@ -232,10 +246,12 @@ const TabLoader = () => (
 export const MainChatbot: React.FC<MainChatbotProps> = ({
   workspaceTab: controlledWorkspaceTab,
   onWorkspaceTabChange,
-  onBack,
+  onBack: _onBack,
   sidebarOpen: controlledSidebarOpen,
   onSetSidebarOpen,
   searchTriggerTick = 0,
+  chatMenuTriggerTick = 0,
+  isFullScreen = false,
   conversations,
   activeConversationId,
   memoryPrefs,
@@ -308,9 +324,9 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     [conversations, activeConversationId]
   );
   const messages = activeConversation?.messages ?? [];
-  const [visibleWindowCount, setVisibleWindowCount] = useState(40);
+  const [visibleWindowCount, setVisibleWindowCount] = useState(60);
   useEffect(() => {
-    setVisibleWindowCount(40);
+    setVisibleWindowCount(60);
   }, [activeConversationId]);
   const hiddenMessageCount = Math.max(0, messages.length - visibleWindowCount);
   const visibleMessages = useMemo(
@@ -379,6 +395,11 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
   } | null>(null);
   const [selectTextModal, setSelectTextModal] = useState<string | null>(null);
   const [memoryOpen, setMemoryOpen] = useState(false);
+  const [findInChatOpen, setFindInChatOpen] = useState(false);
+  const [findInChatQuery, setFindInChatQuery] = useState("");
+  const [findInChatCursor, setFindInChatCursor] = useState(0);
+  const [uploadedFilesModalOpen, setUploadedFilesModalOpen] = useState(false);
+  const findInChatInputRef = useRef<HTMLInputElement | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
   const longPressOpenedRef = useRef(false);
@@ -386,6 +407,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
   const messageMenuRef = useRef<HTMLDivElement | null>(null);
 
   const prevSearchTriggerTickRef = useRef(searchTriggerTick);
+  const prevChatMenuTriggerTickRef = useRef(chatMenuTriggerTick);
 
   useEffect(() => {
     if (searchTriggerTick > prevSearchTriggerTickRef.current && searchTriggerTick > 0) {
@@ -398,6 +420,60 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     }
     prevSearchTriggerTickRef.current = searchTriggerTick;
   }, [searchTriggerTick]);
+
+  useEffect(() => {
+    if (chatMenuTriggerTick > prevChatMenuTriggerTickRef.current && chatMenuTriggerTick > 0) {
+      const convId = activeConversation?.id;
+      if (convId) {
+        const vw = typeof window !== "undefined" ? window.innerWidth : 390;
+        const x = Math.max(12, vw - 268);
+        setChatContextMenu({ convId, x, y: 60, subview: "main" });
+      }
+    }
+    prevChatMenuTriggerTickRef.current = chatMenuTriggerTick;
+  }, [chatMenuTriggerTick, activeConversation?.id]);
+
+  const findMatches = useMemo(() => {
+    const q = findInChatQuery.trim().toLowerCase();
+    if (!findInChatOpen || !q) return [] as string[];
+    return messages
+      .filter((m) => m.content.toLowerCase().includes(q))
+      .map((m) => m.id);
+  }, [findInChatOpen, findInChatQuery, messages]);
+
+  const activeFindMessageId =
+    findMatches.length > 0
+      ? findMatches[Math.min(findInChatCursor, findMatches.length - 1)]
+      : null;
+
+  useEffect(() => {
+    setFindInChatCursor(0);
+  }, [findInChatQuery, activeConversationId]);
+
+  useEffect(() => {
+    if (!findInChatOpen || !activeFindMessageId) return;
+    const idx = messages.findIndex((m) => m.id === activeFindMessageId);
+    if (idx >= 0 && messages.length - idx > visibleWindowCount) {
+      setVisibleWindowCount(messages.length - idx + 5);
+    }
+    const timer = window.setTimeout(() => {
+      document
+        .getElementById(`chat-msg-${activeFindMessageId}`)
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [findInChatOpen, activeFindMessageId, messages, visibleWindowCount]);
+
+  const conversationUploadedFiles = useMemo(() => {
+    const list: Array<{ msgId: string; att: ChatAttachment; createdAt: number }> = [];
+    for (const m of messages) {
+      if (!m.attachments) continue;
+      for (const att of m.attachments) {
+        list.push({ msgId: m.id, att, createdAt: m.createdAt });
+      }
+    }
+    return list;
+  }, [messages]);
 
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
@@ -453,6 +529,18 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
   const plusMenuRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const isNearBottomRef = useRef(true);
+  const lastAnchoredConvRef = useRef<{ convId: string; tab: string }>({
+    convId: activeConversationId,
+    tab: "chat",
+  });
+  const lastTailMessageIdRef = useRef<string | null>(
+    messages[messages.length - 1]?.id ?? null
+  );
+  const pendingPrependAnchorRef = useRef<{
+    prevScrollHeight: number;
+    prevScrollTop: number;
+  } | null>(null);
+  const scrollFollowRafRef = useRef<number>(0);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -462,6 +550,9 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
   const lastSpokenAssistantIdRef = useRef<string | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const submitLockRef = useRef(false);
+  const lastDispatchedRef = useRef<{ text: string; at: number }>({ text: "", at: 0 });
+  const micAudioCtxRef = useRef<AudioContext | null>(null);
+  const micAmpRafRef = useRef<number>(0);
 
   voiceLoopRef.current = voiceConversationMode;
 
@@ -501,6 +592,13 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
       const topBarHeight = 56;
       if (vv.height < window.innerHeight - 80) {
         setViewportHeight(Math.max(260, vv.height - topBarHeight));
+        if (isNearBottomRef.current && scrollRef.current) {
+          requestAnimationFrame(() => {
+            if (scrollRef.current) {
+              scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+            }
+          });
+        }
       } else {
         setViewportHeight(null);
       }
@@ -521,27 +619,86 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     el.style.height = `${Math.min(140, Math.max(44, el.scrollHeight))}px`;
   }, [input]);
 
-  // Always anchor to bottom when switching conversation/adding message
-  useEffect(() => {
-    if (scrollRef.current && workspaceTab === "chat") {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-      isNearBottomRef.current = true;
-      setShowScrollBottom(false);
+  // Preserve exact visual scroll position synchronously when earlier history prepends
+  useLayoutEffect(() => {
+    const pending = pendingPrependAnchorRef.current;
+    const el = scrollRef.current;
+    if (!pending || !el) return;
+    pendingPrependAnchorRef.current = null;
+    const delta = el.scrollHeight - pending.prevScrollHeight;
+    if (delta !== 0) {
+      el.scrollTop = Math.max(0, pending.prevScrollTop + delta);
     }
-  }, [messages.length, activeConversationId, workspaceTab]);
+  }, [visibleMessages.length, activeConversationId]);
 
-  // Follow streaming output smoothly only while user remains near bottom
-  const lastMsgContentLen = messages[messages.length - 1]?.content?.length ?? 0;
+  const tailMessage = messages[messages.length - 1];
+  const tailMessageId = tailMessage?.id ?? null;
+  const tailMessageRole = tailMessage?.role ?? null;
+
+  // Scroll to bottom on conversation/tab switch, or when a new tail message is appended while near bottom (or sent by user)
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || workspaceTab !== "chat") return;
+
+    const switchedConvOrTab =
+      lastAnchoredConvRef.current.convId !== activeConversationId ||
+      lastAnchoredConvRef.current.tab !== workspaceTab;
+    const newTailAppended = tailMessageId !== lastTailMessageIdRef.current;
+
+    lastAnchoredConvRef.current = { convId: activeConversationId, tab: workspaceTab };
+    lastTailMessageIdRef.current = tailMessageId;
+
+    if (switchedConvOrTab) {
+      if (scrollFollowRafRef.current) cancelAnimationFrame(scrollFollowRafRef.current);
+      scrollFollowRafRef.current = requestAnimationFrame(() => {
+        scrollFollowRafRef.current = 0;
+        if (!scrollRef.current) return;
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+        isNearBottomRef.current = true;
+        setShowScrollBottom(false);
+      });
+      return;
+    }
+
+    if (newTailAppended && (tailMessageRole === "user" || isNearBottomRef.current)) {
+      if (scrollFollowRafRef.current) cancelAnimationFrame(scrollFollowRafRef.current);
+      scrollFollowRafRef.current = requestAnimationFrame(() => {
+        scrollFollowRafRef.current = 0;
+        if (!scrollRef.current) return;
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+        isNearBottomRef.current = true;
+        setShowScrollBottom(false);
+      });
+    }
+  }, [activeConversationId, workspaceTab, tailMessageId, tailMessageRole]);
+
+  // Follow streaming output smoothly with RAF throttling only while user remains near bottom
+  const lastMsgContentLen = tailMessage?.content?.length ?? 0;
   useEffect(() => {
     if (
-      isStreaming &&
-      isNearBottomRef.current &&
-      scrollRef.current &&
-      workspaceTab === "chat"
+      !isStreaming ||
+      !isNearBottomRef.current ||
+      !scrollRef.current ||
+      workspaceTab !== "chat"
     ) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+      return;
     }
+    if (scrollFollowRafRef.current) return;
+    scrollFollowRafRef.current = requestAnimationFrame(() => {
+      scrollFollowRafRef.current = 0;
+      if (scrollRef.current && isNearBottomRef.current) {
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+      }
+    });
   }, [isStreaming, lastMsgContentLen, workspaceTab]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollFollowRafRef.current) {
+        cancelAnimationFrame(scrollFollowRafRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent | TouchEvent) => {
@@ -589,9 +746,57 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     }
   }, [isStreaming, recording, onSpeechAmplitude, onActivityChange]);
 
+  const stopMicAmplitudeMeter = () => {
+    if (micAmpRafRef.current) {
+      cancelAnimationFrame(micAmpRafRef.current);
+      micAmpRafRef.current = 0;
+    }
+    if (micAudioCtxRef.current) {
+      void micAudioCtxRef.current.close().catch(() => {});
+      micAudioCtxRef.current = null;
+    }
+    onSpeechAmplitude(0);
+  };
+
+  const startMicAmplitudeMeter = (stream: MediaStream) => {
+    stopMicAmplitudeMeter();
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      micAudioCtxRef.current = ctx;
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 128;
+      source.connect(analyser);
+      const bins = new Uint8Array(analyser.frequencyBinCount);
+      const sample = () => {
+        if (!mediaStreamRef.current) {
+          onSpeechAmplitude(0);
+          return;
+        }
+        analyser.getByteTimeDomainData(bins);
+        let sumSq = 0;
+        for (let i = 0; i < bins.length; i++) {
+          const norm = (bins[i] - 128) / 128;
+          sumSq += norm * norm;
+        }
+        const rms = Math.sqrt(sumSq / bins.length);
+        onSpeechAmplitude(Math.min(1, rms * 4.5));
+        micAmpRafRef.current = requestAnimationFrame(sample);
+      };
+      micAmpRafRef.current = requestAnimationFrame(sample);
+    } catch {
+      // Non-fatal if AudioContext cannot start
+    }
+  };
+
   const stopActiveMicEngine = (cancelDiscard = false) => {
     micCancelledRef.current = cancelDiscard;
     isStartingMicRef.current = false;
+    stopMicAmplitudeMeter();
     if (recognitionRef.current) {
       const rec = recognitionRef.current;
       recognitionRef.current = null;
@@ -1251,6 +1456,17 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     const trimmed = textToSend.trim();
     if ((!trimmed && atts.length === 0) || isStreaming) return;
 
+    const now = Date.now();
+    if (
+      atts.length === 0 &&
+      trimmed &&
+      lastDispatchedRef.current.text === trimmed &&
+      now - lastDispatchedRef.current.at < 1200
+    ) {
+      return;
+    }
+    lastDispatchedRef.current = { text: trimmed, at: now };
+
     const classified = atts.length === 0 ? classifyVoiceCommand(trimmed) : null;
     if (classified && trimmed.split(/\s+/).length <= 6) {
       if (classified.kind === "spatial" && onAerisVoiceCommand) {
@@ -1288,6 +1504,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
       ?.getUserMedia({ audio: true })
       .then((stream) => {
         mediaStreamRef.current = stream;
+        startMicAmplitudeMeter(stream);
         const recorder = new MediaRecorder(stream);
         const chunks: BlobPart[] = [];
         recorder.ondataavailable = (ev) => {
@@ -1415,6 +1632,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
             : "en-IN";
         finalizedIndexRef.current = 0;
         let autoTurnTranscript = "";
+        let voiceEndDispatched = false;
 
         rec.onresult = (event) => {
           let newFinal = "";
@@ -1487,7 +1705,13 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
           setInterimTranscript("");
           setVoiceBanner(null);
           if (!isStreaming) onActivityChange("idle");
-          if (!wasCancelled && autoSubmitTranscript && autoTurnTranscript.trim()) {
+          if (
+            !wasCancelled &&
+            !voiceEndDispatched &&
+            autoSubmitTranscript &&
+            autoTurnTranscript.trim()
+          ) {
+            voiceEndDispatched = true;
             void dispatchMessage(autoTurnTranscript.trim(), []);
           }
         };
@@ -1591,8 +1815,8 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
       <aside
         className={`${
           sidebarOpen
-            ? "fixed top-[56px] bottom-0 left-0 z-40 flex w-72 md:static md:top-auto md:bottom-auto"
-            : "hidden md:flex md:w-72"
+            ? "fixed top-[56px] bottom-0 left-0 z-40 flex w-72 md:static md:top-auto md:bottom-auto md:flex"
+            : "hidden"
         } flex-col border-r border-neutral-800 bg-[#09090b] shrink-0`}
       >
         {/* Blue-Line Top Section: Images, Library, Project, More... (enlarged for crisp visibility) */}
@@ -1724,7 +1948,9 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                           }
                           onSelectConversation(conv.id);
                           setWorkspaceTab("chat");
-                          setSidebarOpen(false);
+                          if (typeof window !== "undefined" && window.innerWidth < 768) {
+                            setSidebarOpen(false);
+                          }
                         }}
                         className="min-w-0 flex-1 text-left cursor-pointer"
                       >
@@ -1745,7 +1971,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                       </button>
                     )}
 
-                    {confirmDeleteConvId === conv.id && (
+                    {confirmDeleteConvId === conv.id ? (
                       <div className="flex items-center gap-0.5 shrink-0">
                         <button
                           type="button"
@@ -1771,6 +1997,23 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                           <X className="h-3.5 w-3.5" />
                         </button>
                       </div>
+                    ) : (
+                      renamingConvId !== conv.id && (
+                        <button
+                          type="button"
+                          data-row-action="true"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            openChatContextMenuAt(conv.id, rect.right, rect.bottom + 4);
+                          }}
+                          aria-label={`Options for ${conv.title}`}
+                          title="Conversation options"
+                          className="shrink-0 rounded-lg p-1.5 text-neutral-500 opacity-80 hover:bg-white/10 hover:text-white cursor-pointer"
+                        >
+                          <MoreVertical className="h-4 w-4" />
+                        </button>
+                      )
                     )}
                   </div>
                 );
@@ -2219,9 +2462,76 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
         {/* Monochrome Black & White Chat View */}
         {workspaceTab === "chat" && (
           <>
+            {findInChatOpen && (
+              <div
+                data-testid="find-in-chat-bar"
+                className="shrink-0 border-b border-neutral-800 bg-[#0b0b0e] px-3 py-2 sm:px-6"
+              >
+                <div className="mx-auto flex max-w-3xl items-center gap-2">
+                  <Search className="h-4 w-4 text-neutral-400 shrink-0" />
+                  <input
+                    ref={findInChatInputRef}
+                    type="text"
+                    value={findInChatQuery}
+                    onChange={(e) => setFindInChatQuery(e.target.value)}
+                    placeholder="Find in chat..."
+                    aria-label="Find in chat"
+                    className="min-w-0 flex-1 bg-transparent text-sm text-white placeholder:text-neutral-500 focus:outline-none"
+                  />
+                  {findInChatQuery.trim() && (
+                    <span className="text-xs font-mono tabular-nums text-neutral-400 shrink-0">
+                      {findMatches.length === 0
+                        ? "0 / 0"
+                        : `${Math.min(findInChatCursor, findMatches.length - 1) + 1} / ${findMatches.length}`}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={findMatches.length === 0}
+                    onClick={() =>
+                      setFindInChatCursor((c) =>
+                        findMatches.length === 0
+                          ? 0
+                          : (c - 1 + findMatches.length) % findMatches.length
+                      )
+                    }
+                    aria-label="Previous match"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-neutral-800 bg-black text-neutral-300 hover:text-white disabled:opacity-40 cursor-pointer"
+                  >
+                    <ChevronUp className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={findMatches.length === 0}
+                    onClick={() =>
+                      setFindInChatCursor((c) =>
+                        findMatches.length === 0 ? 0 : (c + 1) % findMatches.length
+                      )
+                    }
+                    aria-label="Next match"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-neutral-800 bg-black text-neutral-300 hover:text-white disabled:opacity-40 cursor-pointer"
+                  >
+                    <ChevronDown className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFindInChatOpen(false);
+                      setFindInChatQuery("");
+                    }}
+                    aria-label="Close find in chat"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-400 hover:bg-neutral-800 hover:text-white cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="relative flex-1 overflow-hidden">
               <div
                 ref={scrollRef}
+                data-testid="chat-scroll-container"
                 onScroll={(e) => {
                   const el = e.currentTarget;
                   const distFromBottom =
@@ -2229,7 +2539,10 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                   isNearBottomRef.current = distFromBottom < 180;
                   setShowScrollBottom(distFromBottom > 140);
                 }}
-                className="h-full overflow-y-auto px-3.5 py-5 sm:px-8 space-y-6 bg-black"
+                style={{ WebkitOverflowScrolling: "touch", overflowAnchor: "none" }}
+                className={`h-full overflow-y-auto overscroll-contain touch-pan-y px-3.5 py-5 space-y-6 bg-black ${
+                  isFullScreen ? "sm:px-10" : "sm:px-8"
+                }`}
               >
                 {messages.length === 0 ? (
                   <div className="flex h-full flex-col items-center justify-center text-center max-w-lg mx-auto px-4">
@@ -2276,7 +2589,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                     )}
                   </div>
                 ) : (
-                  <div className="mx-auto max-w-3xl space-y-6">
+                  <div className={`mx-auto space-y-6 ${isFullScreen ? "max-w-4xl" : "max-w-3xl"}`}>
                     {proactiveCheckIn && (
                       <div className="flex items-start justify-between gap-3 rounded-2xl border border-neutral-800 bg-[#0d0d0f] px-4 py-3 text-xs">
                         <div className="space-y-1">
@@ -2314,10 +2627,16 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                       <div className="flex justify-center">
                         <button
                           type="button"
-                          onClick={() =>
-                            setVisibleWindowCount((prev) => prev + 40)
-                          }
-                          className="rounded-xl border border-neutral-800 bg-[#0d0d0f] px-3.5 py-1.5 text-xs font-medium text-neutral-300 hover:border-neutral-600 hover:text-white cursor-pointer font-mono tabular-nums"
+                          onClick={() => {
+                            if (scrollRef.current) {
+                              pendingPrependAnchorRef.current = {
+                                prevScrollHeight: scrollRef.current.scrollHeight,
+                                prevScrollTop: scrollRef.current.scrollTop,
+                              };
+                            }
+                            setVisibleWindowCount((prev) => prev + 60);
+                          }}
+                          className="min-h-[40px] rounded-xl border border-neutral-800 bg-[#0d0d0f] px-4 py-2 text-xs font-medium text-neutral-300 hover:border-neutral-600 hover:text-white cursor-pointer font-mono tabular-nums"
                         >
                           Show earlier messages ({hiddenMessageCount} remaining)
                         </button>
@@ -2359,6 +2678,8 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                         onCloseDislikePicker={handleCloseDislikePicker}
                         onOpenIntegrations={handleOpenIntegrations}
                         onLongPressMessage={openMessageContextMenuAt}
+                        isFindMatched={findInChatOpen && findMatches.includes(msg.id)}
+                        isFindCurrent={findInChatOpen && activeFindMessageId === msg.id}
                       />
                     ))}
                   </div>
@@ -2370,6 +2691,8 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                   type="button"
                   onClick={() => {
                     if (scrollRef.current) {
+                      isNearBottomRef.current = true;
+                      setShowScrollBottom(false);
                       scrollRef.current.scrollTo({
                         top: scrollRef.current.scrollHeight,
                         behavior: "smooth",
@@ -2377,16 +2700,16 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                     }
                   }}
                   aria-label="Scroll to latest message"
-                  className="absolute bottom-4 right-5 z-20 flex h-10 w-10 items-center justify-center rounded-full border border-neutral-700 bg-black text-white shadow-xl hover:border-neutral-500 cursor-pointer"
+                  className="absolute bottom-4 right-5 z-20 flex h-11 w-11 items-center justify-center rounded-full border border-neutral-700 bg-black text-white shadow-xl hover:border-neutral-500 cursor-pointer"
                 >
                   <ChevronDown className="h-4 w-4" />
                 </button>
               )}
             </div>
 
-            {/* Monochrome Mobile Composer Dock */}
-            <div className="shrink-0 bg-black px-3 pt-1.5 pb-[calc(0.55rem+env(safe-area-inset-bottom))] sm:px-8">
-              <div className="mx-auto max-w-3xl space-y-2">
+            {/* Monochrome Mobile & Desktop Composer Dock */}
+            <div className={`shrink-0 bg-black px-3 pt-1.5 pb-[calc(0.55rem+env(safe-area-inset-bottom))] ${isFullScreen ? "sm:px-10" : "sm:px-8"}`}>
+              <div className={`mx-auto space-y-2 ${isFullScreen ? "max-w-4xl" : "max-w-3xl"}`}>
                 {speakingId && (
                   <div className="flex items-center justify-between gap-2 rounded-xl border border-sky-500/30 bg-sky-950/20 px-3 py-1.5 text-xs text-sky-200">
                     <span className="truncate font-medium">
@@ -2546,22 +2869,8 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                   </div>
                 )}
 
-                {onBack && (
-                  <div className="flex items-center justify-start">
-                    <button
-                      type="button"
-                      onClick={onBack}
-                      data-testid="chatbot-back-btn"
-                      aria-label="Back to Dashboard"
-                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/10 bg-[#212124] text-white hover:border-white/25 hover:bg-[#2b2b2f] transition-colors shadow-[0_8px_28px_rgba(0,0,0,0.65)] cursor-pointer"
-                    >
-                      <ArrowLeft className="h-5 w-5" />
-                    </button>
-                  </div>
-                )}
-
                 <div className="flex w-full items-center">
-                  <div className="relative flex w-full min-w-0 items-center gap-2 rounded-[28px] border border-white/10 bg-[#212124] px-2.5 py-1.5 focus-within:border-white/25 transition-colors shadow-[0_8px_28px_rgba(0,0,0,0.65)]">
+                  <div className="relative flex flex-1 min-w-0 items-center gap-2 rounded-[28px] border border-white/10 bg-[#212124] px-2.5 py-1.5 focus-within:border-white/25 transition-colors shadow-[0_8px_28px_rgba(0,0,0,0.65)]">
                   {/* Plus (+) Menu */}
                   <div ref={plusMenuRef} className="relative shrink-0">
                     <button
@@ -2848,6 +3157,28 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
             >
               {chatContextMenu.subview === "main" ? (
                 <div className="space-y-0.5 text-[14px]">
+                  <div className="truncate px-3.5 py-2 text-[13px] font-medium text-neutral-400 border-b border-white/10 mb-1">
+                    {targetConv.title}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const transcript = targetConv.messages
+                        .map((m) => `${m.role === "user" ? "User" : "AERIS"}: ${m.content}`)
+                        .join("\n\n");
+                      setChatContextMenu(null);
+                      setShareTarget({
+                        text: transcript || targetConv.title,
+                        roleLabel: targetConv.title,
+                      });
+                    }}
+                    className="flex w-full items-center gap-3.5 rounded-2xl px-3.5 py-2.5 text-left font-medium text-neutral-100 hover:bg-white/10 transition-colors cursor-pointer"
+                  >
+                    <Share2 className="h-4 w-4 text-neutral-200 shrink-0" />
+                    <span>Share</span>
+                  </button>
+
                   <button
                     type="button"
                     onClick={() => {
@@ -2863,14 +3194,13 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      onToggleLockConversation(targetConv.id);
                       setChatContextMenu(null);
-                      setRenamingConvId(targetConv.id);
-                      setRenameText(targetConv.title);
                     }}
                     className="flex w-full items-center gap-3.5 rounded-2xl px-3.5 py-2.5 text-left font-medium text-neutral-100 hover:bg-white/10 transition-colors cursor-pointer"
                   >
-                    <Pencil className="h-4 w-4 text-neutral-200 shrink-0" />
-                    <span>Rename</span>
+                    <Lock className="h-4 w-4 text-neutral-200 shrink-0" />
+                    <span>{targetConv.locked ? "Unlock chat" : "Lock chat"}</span>
                   </button>
 
                   <button
@@ -2892,6 +3222,51 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      if (targetConv.id !== activeConversation?.id) {
+                        onSelectConversation(targetConv.id);
+                      }
+                      setChatContextMenu(null);
+                      setUploadedFilesModalOpen(true);
+                    }}
+                    className="flex w-full items-center gap-3.5 rounded-2xl px-3.5 py-2.5 text-left font-medium text-neutral-100 hover:bg-white/10 transition-colors cursor-pointer"
+                  >
+                    <Paperclip className="h-4 w-4 text-neutral-200 shrink-0" />
+                    <span>Uploaded files</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (targetConv.id !== activeConversation?.id) {
+                        onSelectConversation(targetConv.id);
+                      }
+                      setWorkspaceTab("chat");
+                      setChatContextMenu(null);
+                      setFindInChatOpen(true);
+                      window.setTimeout(() => findInChatInputRef.current?.focus(), 60);
+                    }}
+                    className="flex w-full items-center gap-3.5 rounded-2xl px-3.5 py-2.5 text-left font-medium text-neutral-100 hover:bg-white/10 transition-colors cursor-pointer"
+                  >
+                    <Search className="h-4 w-4 text-neutral-200 shrink-0" />
+                    <span>Find in chat</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setChatContextMenu(null);
+                      setRenamingConvId(targetConv.id);
+                      setRenameText(targetConv.title);
+                    }}
+                    className="flex w-full items-center gap-3.5 rounded-2xl px-3.5 py-2.5 text-left font-medium text-neutral-100 hover:bg-white/10 transition-colors cursor-pointer"
+                  >
+                    <Pencil className="h-4 w-4 text-neutral-200 shrink-0" />
+                    <span>Rename</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
                       onToggleArchiveConversation(targetConv.id);
                       setChatContextMenu(null);
                     }}
@@ -2899,18 +3274,6 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                   >
                     <Archive className="h-4 w-4 text-neutral-200 shrink-0" />
                     <span>{targetConv.archived ? "Unarchive" : "Archive"}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onToggleLockConversation(targetConv.id);
-                      setChatContextMenu(null);
-                    }}
-                    className="flex w-full items-center gap-3.5 rounded-2xl px-3.5 py-2.5 text-left font-medium text-neutral-100 hover:bg-white/10 transition-colors cursor-pointer"
-                  >
-                    <ShieldCheck className="h-4 w-4 text-neutral-200 shrink-0" />
-                    <span>{targetConv.locked ? "Unlock chat" : "Lock chat"}</span>
                   </button>
 
                   <button
@@ -3184,16 +3547,54 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
         </div>
       )}
 
-      {/* Full-Screen Animated Search Overlay matching Reference Video */}
+      {/* Full-Screen Animated Search Overlay — Sticky Top Search Bar for Mobile Keyboard Clarity */}
       {searchOverlayOpen && (
         <div
           data-testid="search-overlay"
           style={viewportHeight ? { height: `${viewportHeight + 56}px` } : undefined}
           className="fixed inset-0 z-50 flex flex-col bg-black text-white aether-search-enter"
         >
+          {/* Sticky Top Search Input Pill + Circular Close Button */}
+          <div className="shrink-0 flex items-center gap-2.5 border-b border-white/10 px-4 pt-[calc(0.75rem+env(safe-area-inset-top))] pb-3 bg-black">
+            <div className="flex flex-1 items-center gap-3 rounded-full border border-white/15 bg-[#1e1e21] px-4 py-2.5 focus-within:border-sky-400/50 transition-colors">
+              <Search className="h-5 w-5 text-sky-400 shrink-0" />
+              <input
+                ref={searchOverlayInputRef}
+                type="text"
+                value={searchOverlayQuery}
+                onChange={(e) => setSearchOverlayQuery(e.target.value)}
+                placeholder="Search chats, images, files, projects..."
+                aria-label="Search"
+                className="w-full bg-transparent text-[15px] text-white placeholder:text-neutral-400 focus:outline-none"
+              />
+              {searchOverlayQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchOverlayQuery("");
+                    searchOverlayInputRef.current?.focus();
+                  }}
+                  aria-label="Clear search query"
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-neutral-500 text-black hover:bg-neutral-300 cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setSearchOverlayOpen(false)}
+              aria-label="Close search"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/15 bg-[#1e1e21] text-neutral-200 hover:bg-[#2a2a2e] hover:text-white transition-colors cursor-pointer"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+
           {!searchOverlayQuery.trim() ? (
             /* State 1: Empty query -> Recent files horizontal row */
-            <div className="flex-1 overflow-y-auto pt-4">
+            <div className="flex-1 overflow-y-auto pt-4 pb-6">
               <div className="px-4 pb-3 text-[14px] font-medium text-neutral-400">
                 Recent files
               </div>
@@ -3240,7 +3641,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
           ) : (
             /* State 2: Active query -> Horizontal category tabs + Filtered list / Empty state */
             <div className="flex flex-1 flex-col min-h-0">
-              <div className="shrink-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar px-4 pt-4 pb-2.5">
+              <div className="shrink-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar px-4 pt-3 pb-2.5">
                 {(
                   [
                     { id: "all", label: "All" },
@@ -3308,7 +3709,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                 }
 
                 return (
-                  <div className="flex-1 overflow-y-auto px-4 py-2 space-y-1.5">
+                  <div className="flex-1 overflow-y-auto px-4 py-2 pb-6 space-y-1.5">
                     {visibleChats.map(({ conv, snippet }) => (
                       <button
                         key={`chat-${conv.id}`}
@@ -3419,44 +3820,6 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
               })()}
             </div>
           )}
-
-          {/* Bottom Search Input Pill + Circular Close Button */}
-          <div className="shrink-0 flex items-center gap-2.5 px-4 pt-2 pb-[calc(1rem+env(safe-area-inset-bottom))] bg-black">
-            <div className="flex flex-1 items-center gap-3 rounded-full border border-white/10 bg-[#1e1e21] px-4 py-3 focus-within:border-white/25 transition-colors">
-              <Search className="h-5 w-5 text-neutral-400 shrink-0" />
-              <input
-                ref={searchOverlayInputRef}
-                type="text"
-                value={searchOverlayQuery}
-                onChange={(e) => setSearchOverlayQuery(e.target.value)}
-                placeholder="Search"
-                aria-label="Search"
-                className="w-full bg-transparent text-[15px] text-white placeholder:text-neutral-400 focus:outline-none"
-              />
-              {searchOverlayQuery && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchOverlayQuery("");
-                    searchOverlayInputRef.current?.focus();
-                  }}
-                  aria-label="Clear search query"
-                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-neutral-500 text-black hover:bg-neutral-300 cursor-pointer"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setSearchOverlayOpen(false)}
-              aria-label="Close search"
-              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-white/10 bg-[#1e1e21] text-neutral-200 hover:bg-[#2a2a2e] hover:text-white transition-colors cursor-pointer"
-            >
-              <X className="h-5 w-5" />
-            </button>
-          </div>
         </div>
       )}
 
@@ -3466,6 +3829,63 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
         memoryPrefs={memoryPrefs}
         onUpdateMemoryPrefs={onUpdateMemoryPrefs}
       />
+
+      {uploadedFilesModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-neutral-800 bg-[#141416] p-4 space-y-3 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold text-white">Uploaded files in this chat</span>
+              <button
+                type="button"
+                onClick={() => setUploadedFilesModalOpen(false)}
+                aria-label="Close uploaded files"
+                className="rounded-lg p-1.5 text-neutral-400 hover:bg-neutral-800 hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {conversationUploadedFiles.length === 0 ? (
+              <p className="py-6 text-center text-xs text-neutral-400">
+                No files uploaded in this conversation yet.
+              </p>
+            ) : (
+              <div className="max-h-72 overflow-y-auto space-y-2">
+                {conversationUploadedFiles.map(({ att, msgId }) => (
+                  <div
+                    key={`${msgId}-${att.id}`}
+                    className="flex items-center justify-between gap-2.5 rounded-xl border border-neutral-800 bg-black px-3 py-2 text-xs text-neutral-200"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      {att.kind === "image" && att.previewUrl ? (
+                        <img
+                          src={att.previewUrl}
+                          alt={att.name}
+                          className="h-8 w-8 rounded object-cover shrink-0"
+                        />
+                      ) : (
+                        <FileText className="h-4 w-4 text-sky-400 shrink-0" />
+                      )}
+                      <span className="truncate">{att.name}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUploadedFilesModalOpen(false);
+                        document
+                          .getElementById(`chat-msg-${msgId}`)
+                          ?.scrollIntoView({ behavior: "smooth", block: "center" });
+                      }}
+                      className="rounded-lg border border-neutral-700 px-2.5 py-1 text-[11px] text-neutral-200 hover:bg-neutral-800 shrink-0 cursor-pointer"
+                    >
+                      Jump
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

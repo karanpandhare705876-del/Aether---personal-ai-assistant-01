@@ -8,6 +8,7 @@ import {
   resolveAnimationBudget,
 } from "./aether3dAnimation.ts";
 import { classifyVoiceCommand } from "./aerisVoiceCommands.ts";
+import { splitTextIntoTtsChunks } from "./voiceProfiles.ts";
 import type { AetherActivityState, HologramExpression } from "../types/aether.ts";
 
 const ALL_11_STATES: AetherActivityState[] = [
@@ -35,12 +36,14 @@ const ALL_8_EXPRESSIONS: HologramExpression[] = [
   "excited",
 ];
 
-test("AETHER Core Orb supports all 11 states with distinct responsive energy profiles", () => {
-  for (const state of ALL_11_STATES) {
+test("AETHER Core Orb supports all 11 states + offline with distinct responsive energy profiles", () => {
+  for (const state of [...ALL_11_STATES, "offline" as const]) {
     const p = getCoreOrbStateParams(state, state === "speaking" ? 0.65 : 0);
     assert.ok(p.primaryHex > 0);
+    assert.ok(p.abyssColorHex >= 0);
     assert.ok(p.pulseSpeed > 0);
     assert.ok(p.ringSpeedMult > 0);
+    assert.ok(p.shockwaveRate >= 0);
   }
   const sleep = getCoreOrbStateParams("sleeping", 0);
   const speak = getCoreOrbStateParams("speaking", 0.8);
@@ -67,10 +70,14 @@ test("Animation budget adapts cleanly across Low / Medium / High & Software WebG
   const high = resolveAnimationBudget(DEFAULT_ANIMATION_SETTINGS, false, false);
   assert.equal(high.tier, "high");
   assert.equal(high.pixelRatioCap, 2);
+  assert.equal(high.particleTrailSegments, 6);
+  assert.equal(high.energyStreamCount, 6);
 
   const swGl = resolveAnimationBudget(DEFAULT_ANIMATION_SETTINGS, false, true);
   assert.equal(swGl.tier, "medium");
   assert.equal(swGl.pixelRatioCap, 1);
+  assert.equal(swGl.particleTrailSegments, 4);
+  assert.equal(swGl.energyStreamCount, 4);
 
   const low = resolveAnimationBudget(
     { ...DEFAULT_ANIMATION_SETTINGS, quality: "low" },
@@ -79,6 +86,8 @@ test("Animation budget adapts cleanly across Low / Medium / High & Software WebG
   );
   assert.equal(low.tier, "low");
   assert.ok(low.orbitalParticleCount < high.orbitalParticleCount);
+  assert.ok(low.particleTrailSegments < high.particleTrailSegments);
+  assert.ok(low.energyStreamCount < high.energyStreamCount);
 });
 
 test("Unified Voice & Interface Switch commands classify accurately", () => {
@@ -119,4 +128,35 @@ test("Natural voice switching commands support all 5 voice identities", () => {
       arg: expectedVoice,
     });
   }
+});
+
+test("3D animation state helpers reuse mutable output object without per-frame allocations", () => {
+  const coreOut = getCoreOrbStateParams("idle", 0);
+  const returnedCore = getCoreOrbStateParams("speaking", 0.75, coreOut);
+  assert.equal(returnedCore, coreOut);
+  assert.equal(coreOut.primaryHex, 0x7dd3fc);
+  assert.ok(coreOut.ringSpeedMult > 2.0);
+
+  const holoOut = getHologramStateParams("idle", "normal", 0);
+  const returnedHolo = getHologramStateParams("thinking", "curious", 0.2, holoOut);
+  assert.equal(returnedHolo, holoOut);
+  assert.equal(holoOut.browOffsetY, 0.009);
+  assert.ok(holoOut.headTiltX < 0);
+});
+
+test("Progressive TTS chunking splits long multilingual replies cleanly within chunk size bounds", () => {
+  const text =
+    "Trading matlab stocks ya assets kharidna aur bechna hota hai। " +
+    "Always use a strict Stop-Loss so your capital stays protected during volatility! " +
+    "Kya main aapko ek practical ₹1,000 example dikhaoon? " +
+    "こんにちは、今日も一緒に学びましょう。";
+  const chunks = splitTextIntoTtsChunks(text, 110);
+  assert.ok(chunks.length >= 2, `Expected multiple progressive chunks, got ${chunks.length}`);
+  for (const c of chunks) {
+    assert.ok(c.length <= 110, `Chunk exceeded maxChunkChars: ${c.length}`);
+  }
+  const rejoined = chunks.join(" ");
+  assert.match(rejoined, /Stop-Loss/);
+  assert.match(rejoined, /₹1,000/);
+  assert.match(rejoined, /こんにちは/);
 });

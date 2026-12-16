@@ -99,6 +99,96 @@ const DEFAULT_SKILLS: SkillLibraryItem[] = [
     createdAt: Date.now(),
     updatedAt: Date.now(),
   },
+  {
+    id: "skill-natural-conversation",
+    name: "Natural Conversation Skill",
+    category: "prompt",
+    description: "ChatGPT-grade conversational turn-taking prioritizing user intent over templates or unsolicited grammar fixes.",
+    content: "1. Answer user's direct question first.\n2. Track pronouns and active thread topics across turns.\n3. Match length and tone naturally without filler.",
+    version: 1,
+    history: [
+      {
+        version: 1,
+        content: "1. Answer user's direct question first.\n2. Track pronouns and active thread topics across turns.\n3. Match length and tone naturally without filler.",
+        note: "Central Brain Communication Skill",
+        updatedAt: Date.now(),
+      },
+    ],
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  },
+  {
+    id: "skill-english-teaching",
+    name: "English Teaching Skill",
+    category: "prompt",
+    description: "Practical spoken & written English coaching with bite-sized examples, analogies, and supportive feedback.",
+    content: "Explain concepts simply, show 2 everyday sentence patterns, invite immediate practice, and gently correct only when requested or in active lesson mode.",
+    version: 1,
+    history: [
+      {
+        version: 1,
+        content: "Explain concepts simply, show 2 everyday sentence patterns, invite immediate practice, and gently correct only when requested or in active lesson mode.",
+        note: "Central Brain Teaching Skill",
+        updatedAt: Date.now(),
+      },
+    ],
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  },
+  {
+    id: "skill-technical-explanation",
+    name: "Technical Explanation Skill",
+    category: "code",
+    description: "Breaks down complex engineering topics into mental model -> mechanics -> working example -> trade-offs.",
+    content: "Start with a clear intuition, explain exact mechanics, provide minimal runnable code or concrete numbers, and highlight key edge cases.",
+    version: 1,
+    history: [
+      {
+        version: 1,
+        content: "Start with a clear intuition, explain exact mechanics, provide minimal runnable code or concrete numbers, and highlight key edge cases.",
+        note: "Central Brain Technical Skill",
+        updatedAt: Date.now(),
+      },
+    ],
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  },
+  {
+    id: "skill-emotional-communication",
+    name: "Emotional Communication Skill",
+    category: "prompt",
+    description: "Adapts warmth vs analytical calm between AERIS Companion and AETHER Core without losing shared reasoning.",
+    content: "Recognize stress, confusion, or urgency; validate concisely when on AERIS Companion while keeping AETHER Core calm, steady, and solution-oriented.",
+    version: 1,
+    history: [
+      {
+        version: 1,
+        content: "Recognize stress, confusion, or urgency; validate concisely when on AERIS Companion while keeping AETHER Core calm, steady, and solution-oriented.",
+        note: "Central Brain Emotional Skill",
+        updatedAt: Date.now(),
+      },
+    ],
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  },
+  {
+    id: "skill-multilingual-comm",
+    name: "Multilingual Communication Skill",
+    category: "prompt",
+    description: "Seamless English, Hindi, Hinglish, Marathi, Urdu, Japanese, and Korean fluency preserving technical precision.",
+    content: "Respond natively in the user's requested or detected register, preserve code/API identifiers intact, and keep female grammatical inflection on AERIS.",
+    version: 1,
+    history: [
+      {
+        version: 1,
+        content: "Respond natively in the user's requested or detected register, preserve code/API identifiers intact, and keep female grammatical inflection on AERIS.",
+        note: "Central Brain Multilingual Skill",
+        updatedAt: Date.now(),
+      },
+    ],
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  },
 ];
 
 function loadSkillsFromDisk(): SkillLibraryItem[] {
@@ -108,7 +198,11 @@ function loadSkillsFromDisk(): SkillLibraryItem[] {
         skills?: SkillLibraryItem[];
       };
       if (Array.isArray(parsed.skills) && parsed.skills.length > 0) {
-        return parsed.skills;
+        const existingIds = new Set(parsed.skills.map((s) => s.id));
+        const missingDefaults = DEFAULT_SKILLS.filter((d) => !existingIds.has(d.id));
+        return missingDefaults.length > 0
+          ? [...parsed.skills, ...structuredClone(missingDefaults)]
+          : parsed.skills;
       }
     }
   } catch {

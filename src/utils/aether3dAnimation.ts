@@ -34,6 +34,8 @@ export interface ResolvedAnimationBudget {
   pixelRatioCap: number;
   orbitalParticleCount: number;
   ambientParticleCount: number;
+  particleTrailSegments: number;
+  energyStreamCount: number;
   ringSegments: number;
   arcSegments: number;
   enablePlasmaShader: boolean;
@@ -48,6 +50,7 @@ export interface ResolvedAnimationBudget {
 export interface CoreOrbStateParams {
   primaryHex: number;
   secondaryHex: number;
+  abyssColorHex: number;
   pulseSpeed: number;
   pulseDepth: number;
   ringSpeedMult: number;
@@ -110,6 +113,8 @@ export function resolveAnimationBudget(
       pixelRatioCap: 1,
       orbitalParticleCount: 48,
       ambientParticleCount: 36,
+      particleTrailSegments: 2,
+      energyStreamCount: 2,
       ringSegments: 48,
       arcSegments: 24,
       enablePlasmaShader: true,
@@ -127,6 +132,8 @@ export function resolveAnimationBudget(
       pixelRatioCap: isSoftwareGl ? 1 : 1.5,
       orbitalParticleCount: 96,
       ambientParticleCount: 64,
+      particleTrailSegments: 4,
+      energyStreamCount: 4,
       ringSegments: 72,
       arcSegments: 36,
       enablePlasmaShader: true,
@@ -143,6 +150,8 @@ export function resolveAnimationBudget(
     pixelRatioCap: isSoftwareGl ? 1 : 2,
     orbitalParticleCount: 160,
     ambientParticleCount: 110,
+    particleTrailSegments: 6,
+    energyStreamCount: 6,
     ringSegments: 96,
     arcSegments: 48,
     enablePlasmaShader: true,
@@ -194,198 +203,218 @@ export function mapActivityAndTextToExpression(
 
 export function getCoreOrbStateParams(
   activity: AetherActivityState,
-  speechAmp = 0
+  speechAmp = 0,
+  out?: CoreOrbStateParams
 ): CoreOrbStateParams {
   const amp = Math.max(0, Math.min(1, speechAmp));
+  const target: CoreOrbStateParams = out ?? {
+    primaryHex: 0x38bdf8,
+    secondaryHex: 0xe0f2fe,
+    abyssColorHex: 0x020818,
+    pulseSpeed: 2.2,
+    pulseDepth: 0.05,
+    ringSpeedMult: 1.0,
+    arcEnergy: 0.014,
+    arcSpeed: 3.2,
+    shockwaveRate: 0.25,
+    scaleBias: 1.0,
+    particleRiseSpeed: 0.22,
+    coreOpacity: 0.92,
+    fresnelPower: 2.4,
+  };
+
   switch (activity) {
     case "listening":
-      return {
-        primaryHex: 0x22d3ee,
-        secondaryHex: 0x67e8f9,
-        pulseSpeed: 3.6,
-        pulseDepth: 0.08 + amp * 0.14,
-        ringSpeedMult: 1.55,
-        arcEnergy: 0.028 + amp * 0.03,
-        arcSpeed: 5.5,
-        shockwaveRate: 0.55,
-        scaleBias: 1.04 + amp * 0.08,
-        particleRiseSpeed: 0.34,
-        coreOpacity: 0.96,
-        fresnelPower: 2.1,
-      };
+      target.primaryHex = 0x22d3ee;
+      target.secondaryHex = 0x67e8f9;
+      target.abyssColorHex = 0x020b1c;
+      target.pulseSpeed = 3.6;
+      target.pulseDepth = 0.08 + amp * 0.14;
+      target.ringSpeedMult = 1.55;
+      target.arcEnergy = 0.028 + amp * 0.03;
+      target.arcSpeed = 5.5;
+      target.shockwaveRate = 0.55;
+      target.scaleBias = 1.04 + amp * 0.08;
+      target.particleRiseSpeed = 0.34;
+      target.coreOpacity = 0.96;
+      target.fresnelPower = 2.1;
+      break;
     case "thinking":
-      return {
-        primaryHex: 0x818cf8,
-        secondaryHex: 0x38bdf8,
-        pulseSpeed: 4.8,
-        pulseDepth: 0.09,
-        ringSpeedMult: 2.35,
-        arcEnergy: 0.044,
-        arcSpeed: 8.5,
-        shockwaveRate: 0.85,
-        scaleBias: 1.03,
-        particleRiseSpeed: 0.45,
-        coreOpacity: 0.98,
-        fresnelPower: 1.9,
-      };
+      target.primaryHex = 0x818cf8;
+      target.secondaryHex = 0x38bdf8;
+      target.abyssColorHex = 0x07061f;
+      target.pulseSpeed = 4.8;
+      target.pulseDepth = 0.09;
+      target.ringSpeedMult = 2.35;
+      target.arcEnergy = 0.044;
+      target.arcSpeed = 8.5;
+      target.shockwaveRate = 0.85;
+      target.scaleBias = 1.03;
+      target.particleRiseSpeed = 0.45;
+      target.coreOpacity = 0.98;
+      target.fresnelPower = 1.9;
+      break;
     case "speaking":
-      return {
-        primaryHex: 0x7dd3fc,
-        secondaryHex: 0xe0f2fe,
-        pulseSpeed: 5.8,
-        pulseDepth: 0.07 + amp * 0.24,
-        ringSpeedMult: 1.85 + amp * 0.9,
-        arcEnergy: 0.032 + amp * 0.052,
-        arcSpeed: 7.2 + amp * 5.0,
-        shockwaveRate: 0.95 + amp * 0.65,
-        scaleBias: 1.05 + amp * 0.14,
-        particleRiseSpeed: 0.48 + amp * 0.35,
-        coreOpacity: 1.0,
-        fresnelPower: 1.8,
-      };
+      target.primaryHex = 0x7dd3fc;
+      target.secondaryHex = 0xe0f2fe;
+      target.abyssColorHex = 0x031128;
+      target.pulseSpeed = 5.8;
+      target.pulseDepth = 0.07 + amp * 0.24;
+      target.ringSpeedMult = 1.85 + amp * 0.9;
+      target.arcEnergy = 0.032 + amp * 0.052;
+      target.arcSpeed = 7.2 + amp * 5.0;
+      target.shockwaveRate = 0.95 + amp * 0.65;
+      target.scaleBias = 1.05 + amp * 0.14;
+      target.particleRiseSpeed = 0.48 + amp * 0.35;
+      target.coreOpacity = 1.0;
+      target.fresnelPower = 1.8;
+      break;
     case "searching":
-      return {
-        primaryHex: 0x60a5fa,
-        secondaryHex: 0x34d399,
-        pulseSpeed: 4.4,
-        pulseDepth: 0.075,
-        ringSpeedMult: 2.1,
-        arcEnergy: 0.036,
-        arcSpeed: 7.0,
-        shockwaveRate: 0.75,
-        scaleBias: 1.02,
-        particleRiseSpeed: 0.52,
-        coreOpacity: 0.96,
-        fresnelPower: 2.0,
-      };
+      target.primaryHex = 0x60a5fa;
+      target.secondaryHex = 0x34d399;
+      target.abyssColorHex = 0x021220;
+      target.pulseSpeed = 4.4;
+      target.pulseDepth = 0.075;
+      target.ringSpeedMult = 2.1;
+      target.arcEnergy = 0.036;
+      target.arcSpeed = 7.0;
+      target.shockwaveRate = 0.75;
+      target.scaleBias = 1.02;
+      target.particleRiseSpeed = 0.52;
+      target.coreOpacity = 0.96;
+      target.fresnelPower = 2.0;
+      break;
     case "learning":
-      return {
-        primaryHex: 0xa78bfa,
-        secondaryHex: 0x2dd4bf,
-        pulseSpeed: 3.9,
-        pulseDepth: 0.085,
-        ringSpeedMult: 1.9,
-        arcEnergy: 0.034,
-        arcSpeed: 6.4,
-        shockwaveRate: 0.68,
-        scaleBias: 1.04,
-        particleRiseSpeed: 0.58,
-        coreOpacity: 0.97,
-        fresnelPower: 2.0,
-      };
+      target.primaryHex = 0xa78bfa;
+      target.secondaryHex = 0x2dd4bf;
+      target.abyssColorHex = 0x080720;
+      target.pulseSpeed = 3.9;
+      target.pulseDepth = 0.085;
+      target.ringSpeedMult = 1.9;
+      target.arcEnergy = 0.034;
+      target.arcSpeed = 6.4;
+      target.shockwaveRate = 0.68;
+      target.scaleBias = 1.04;
+      target.particleRiseSpeed = 0.58;
+      target.coreOpacity = 0.97;
+      target.fresnelPower = 2.0;
+      break;
     case "working":
-      return {
-        primaryHex: 0x0ea5e9,
-        secondaryHex: 0xa855f7,
-        pulseSpeed: 5.2,
-        pulseDepth: 0.09,
-        ringSpeedMult: 2.5,
-        arcEnergy: 0.042,
-        arcSpeed: 9.0,
-        shockwaveRate: 0.9,
-        scaleBias: 1.05,
-        particleRiseSpeed: 0.62,
-        coreOpacity: 0.98,
-        fresnelPower: 1.85,
-      };
+      target.primaryHex = 0x0ea5e9;
+      target.secondaryHex = 0xa855f7;
+      target.abyssColorHex = 0x030921;
+      target.pulseSpeed = 5.2;
+      target.pulseDepth = 0.09;
+      target.ringSpeedMult = 2.5;
+      target.arcEnergy = 0.042;
+      target.arcSpeed = 9.0;
+      target.shockwaveRate = 0.9;
+      target.scaleBias = 1.05;
+      target.particleRiseSpeed = 0.62;
+      target.coreOpacity = 0.98;
+      target.fresnelPower = 1.85;
+      break;
     case "success":
-      return {
-        primaryHex: 0x34d399,
-        secondaryHex: 0xbae6fd,
-        pulseSpeed: 4.5,
-        pulseDepth: 0.13,
-        ringSpeedMult: 1.75,
-        arcEnergy: 0.03,
-        arcSpeed: 6.0,
-        shockwaveRate: 1.35,
-        scaleBias: 1.09,
-        particleRiseSpeed: 0.72,
-        coreOpacity: 1.0,
-        fresnelPower: 1.7,
-      };
+      target.primaryHex = 0x34d399;
+      target.secondaryHex = 0xbae6fd;
+      target.abyssColorHex = 0x02161b;
+      target.pulseSpeed = 4.5;
+      target.pulseDepth = 0.13;
+      target.ringSpeedMult = 1.75;
+      target.arcEnergy = 0.03;
+      target.arcSpeed = 6.0;
+      target.shockwaveRate = 1.35;
+      target.scaleBias = 1.09;
+      target.particleRiseSpeed = 0.72;
+      target.coreOpacity = 1.0;
+      target.fresnelPower = 1.7;
+      break;
     case "error":
-      return {
-        primaryHex: 0xf59e0b,
-        secondaryHex: 0xf43f5e,
-        pulseSpeed: 7.5,
-        pulseDepth: 0.12,
-        ringSpeedMult: 1.4,
-        arcEnergy: 0.055,
-        arcSpeed: 11.0,
-        shockwaveRate: 1.2,
-        scaleBias: 0.99,
-        particleRiseSpeed: 0.25,
-        coreOpacity: 0.95,
-        fresnelPower: 1.9,
-      };
+      target.primaryHex = 0xf59e0b;
+      target.secondaryHex = 0xf43f5e;
+      target.abyssColorHex = 0x1a060a;
+      target.pulseSpeed = 7.5;
+      target.pulseDepth = 0.12;
+      target.ringSpeedMult = 1.4;
+      target.arcEnergy = 0.055;
+      target.arcSpeed = 11.0;
+      target.shockwaveRate = 1.2;
+      target.scaleBias = 0.99;
+      target.particleRiseSpeed = 0.25;
+      target.coreOpacity = 0.95;
+      target.fresnelPower = 1.9;
+      break;
     case "sleeping":
-      return {
-        primaryHex: 0x1e3a8a,
-        secondaryHex: 0x334155,
-        pulseSpeed: 0.9,
-        pulseDepth: 0.025,
-        ringSpeedMult: 0.22,
-        arcEnergy: 0.004,
-        arcSpeed: 1.2,
-        shockwaveRate: 0.0,
-        scaleBias: 0.88,
-        particleRiseSpeed: 0.06,
-        coreOpacity: 0.56,
-        fresnelPower: 3.1,
-      };
+      target.primaryHex = 0x1e3a8a;
+      target.secondaryHex = 0x334155;
+      target.abyssColorHex = 0x01030a;
+      target.pulseSpeed = 0.9;
+      target.pulseDepth = 0.025;
+      target.ringSpeedMult = 0.22;
+      target.arcEnergy = 0.004;
+      target.arcSpeed = 1.2;
+      target.shockwaveRate = 0.0;
+      target.scaleBias = 0.88;
+      target.particleRiseSpeed = 0.06;
+      target.coreOpacity = 0.56;
+      target.fresnelPower = 3.1;
+      break;
     case "waking":
-      return {
-        primaryHex: 0x7dd3fc,
-        secondaryHex: 0xffffff,
-        pulseSpeed: 4.8,
-        pulseDepth: 0.15,
-        ringSpeedMult: 2.2,
-        arcEnergy: 0.048,
-        arcSpeed: 8.0,
-        shockwaveRate: 1.5,
-        scaleBias: 1.1,
-        particleRiseSpeed: 0.8,
-        coreOpacity: 1.0,
-        fresnelPower: 1.65,
-      };
+      target.primaryHex = 0x7dd3fc;
+      target.secondaryHex = 0xffffff;
+      target.abyssColorHex = 0x03122a;
+      target.pulseSpeed = 4.8;
+      target.pulseDepth = 0.15;
+      target.ringSpeedMult = 2.2;
+      target.arcEnergy = 0.048;
+      target.arcSpeed = 8.0;
+      target.shockwaveRate = 1.5;
+      target.scaleBias = 1.1;
+      target.particleRiseSpeed = 0.8;
+      target.coreOpacity = 1.0;
+      target.fresnelPower = 1.65;
+      break;
     case "offline":
-      return {
-        primaryHex: 0x475569,
-        secondaryHex: 0x334155,
-        pulseSpeed: 1.0,
-        pulseDepth: 0.02,
-        ringSpeedMult: 0.28,
-        arcEnergy: 0.005,
-        arcSpeed: 1.4,
-        shockwaveRate: 0.0,
-        scaleBias: 0.9,
-        particleRiseSpeed: 0.08,
-        coreOpacity: 0.62,
-        fresnelPower: 2.9,
-      };
+      target.primaryHex = 0x475569;
+      target.secondaryHex = 0x334155;
+      target.abyssColorHex = 0x020409;
+      target.pulseSpeed = 1.0;
+      target.pulseDepth = 0.02;
+      target.ringSpeedMult = 0.28;
+      target.arcEnergy = 0.005;
+      target.arcSpeed = 1.4;
+      target.shockwaveRate = 0.0;
+      target.scaleBias = 0.9;
+      target.particleRiseSpeed = 0.08;
+      target.coreOpacity = 0.62;
+      target.fresnelPower = 2.9;
+      break;
     case "idle":
     default:
-      return {
-        primaryHex: 0x38bdf8,
-        secondaryHex: 0xbae6fd,
-        pulseSpeed: 2.2,
-        pulseDepth: 0.05,
-        ringSpeedMult: 1.0,
-        arcEnergy: 0.014,
-        arcSpeed: 3.2,
-        shockwaveRate: 0.25,
-        scaleBias: 1.0,
-        particleRiseSpeed: 0.22,
-        coreOpacity: 0.92,
-        fresnelPower: 2.4,
-      };
+      target.primaryHex = 0x38bdf8;
+      target.secondaryHex = 0xe0f2fe;
+      target.abyssColorHex = 0x02091b;
+      target.pulseSpeed = 2.2;
+      target.pulseDepth = 0.05;
+      target.ringSpeedMult = 1.0;
+      target.arcEnergy = 0.015;
+      target.arcSpeed = 3.4;
+      target.shockwaveRate = 0.25;
+      target.scaleBias = 1.0;
+      target.particleRiseSpeed = 0.22;
+      target.coreOpacity = 0.94;
+      target.fresnelPower = 2.35;
+      break;
   }
+
+  return target;
 }
 
 export function getHologramStateParams(
   activity: AetherActivityState,
   expression: HologramExpression,
-  speechAmp = 0
+  speechAmp = 0,
+  out?: HologramStateParams
 ): HologramStateParams {
   const amp = Math.max(0, Math.min(1, speechAmp));
 
@@ -566,6 +595,26 @@ export function getHologramStateParams(
     case "normal":
     default:
       break;
+  }
+
+  if (out) {
+    out.hoverSpeed = hoverSpeed;
+    out.hoverAmp = hoverAmp;
+    out.swayAmp = swayAmp;
+    out.headTiltX = headTiltX;
+    out.headTiltY = headTiltY;
+    out.headTiltZ = headTiltZ;
+    out.wingSpread = wingSpread;
+    out.wingFlutter = wingFlutter;
+    out.gestureEnergy = gestureEnergy;
+    out.scanSpeed = scanSpeed;
+    out.browOffsetY = browOffsetY;
+    out.browTilt = browTilt;
+    out.mouthSmile = mouthSmile;
+    out.mouthWidth = mouthWidth;
+    out.eyeScaleY = eyeScaleY;
+    out.glowOpacity = glowOpacity;
+    return out;
   }
 
   return {

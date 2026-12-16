@@ -81,6 +81,7 @@ export interface HumanCommunicationAnalysis {
   correctedToTopic?: string;
   clarifyingQuestionNeeded: boolean;
   interfaceCommand?: InterfaceSwitchCommand;
+  activeCompanion?: "aether" | "aeris";
   systemCommunicationDirective: string;
 }
 
@@ -139,6 +140,15 @@ const SPELLING_AND_SLANG_MAP: Array<[RegExp, string]> = [
   [/\bsikho\b/gi, "seekho"],
   [/\bkya\s+hta\b/gi, "kya hota"],
   [/\bnh\b/gi, "nahi"],
+  [/\bunivarsa\b|\buniversa\b|\buniveral\b/gi, "universal"],
+  [/\bintaraday\b|\bintradey\b|\bintrday\b/gi, "intraday"],
+  [/\bstratgy\b|\bstrtegy\b|\bstratergy\b|\bstratgey\b/gi, "strategy"],
+  [/\bimprov\b|\bimporve\b/gi, "improve"],
+  [/\bprojct\b|\bproiect\b/gi, "project"],
+  [/\bkr\s+skt([aei])\b/gi, "kar sakt$1"],
+  [/\bkese\s+ka?m\b|\bkaise\s+kam\b/gi, "kaise kaam"],
+  [/\bjapanes\b/gi, "japanese"],
+  [/\bpythonn\b|\bpyton\b/gi, "python"],
 ];
 
 export function normalizeHumanText(raw: string): string {
@@ -178,9 +188,11 @@ function extractTopicPhrase(text: string): string {
   const cleaned = base
     .replace(/\blanguage\s+(?:likho|likh\s+do|sikhao|seekho)\b/gi, " ")
     .replace(
-      /\b(arey|bhai|yaar|dost|bro|hey|hi|hello|namaste|please|can you|could you|let'?s|tell me|explain|teach me|how to|what is|what are|kaise|kya hai|kya hoti hai|kya hota hai|kya|kay|he|hai|samjhao|samjhaiye|batao|bataiye|sikhao|sikhaiye|sikhado|sikha do|likho|likh do|likh|seekh jao|seekho|seekh lo|ab mujhe|mujhe|ab|in simple words|step by step|beginner|intermediate|advanced|detail mein|aur|karo|karogi|karoge|rahi ho|raha ho|raha hoon|rahi hoon|is topic ko|ko|isko|iske|ise|baare mein|roman hinglish mein|hinglish mein|in english|in hindi|this|that)\b/gi,
+      /\b(arey|bhai|yaar|dost|bro|hey|hi|hello|namaste|please|can you|could you|let'?s|tell me|explain|teach me|how to|what is|what are|kaise|kya hai|kya hoti hai|kya hota hai|kya|kay|he|hai|samjhao|samjhaiye|batao|bataiye|sikhao|sikhaiye|sikhado|sikha do|likho|likh do|likh|seekh jao|seekho|seekh lo|ab mujhe|mujhe|ab|bana ke do|bna ke do|bana do|kar sakte hain|kar sakte ho|kar sakti ho|kaam karta hai|kam karta hai|kaam karti hai|kitna hai|kaise kare|kaise karein|kaise karen|in simple words|simple language mein|easy words mein|step by step|beginner|intermediate|advanced|detail mein|aur|karo|karogi|karoge|rahi ho|raha ho|raha hoon|rahi hoon|is topic ko|ko|isko|iske|ise|isme|usme|ispe|uspe|mere|mera|meri|mein|me|ke liye|baare mein|roman hinglish mein|hinglish mein|in english|in hindi|this|that)\b/gi,
       " "
     )
+    .replace(/\b(?:se|ka|ki|ke)\s+(?:kya\s+)?(?:matlab|mtlb)\b/gi, " ")
+    .replace(/\b(?:matlab|mtlb)\s+(?:kya|kay|hai|hota|hoti)?\b/gi, " ")
     .replace(/[?!.,'":]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -197,7 +209,7 @@ function isMetaConversationTurn(text: string): boolean {
     /^(?:bro+|bhai+|yaar+|dost+)?[,\s]*(kya kar rahi ho|kya kar rahe ho|what are you doing|bore ho raha|bore ho rahi|meri help karogi|help karogi|aaj mood achha nahi|mood achha nahi|kaam complete ho gaya)[!?\s]*$/i.test(
       norm
     ) ||
-    /^(bhai\s+)?(samjha nahi|samajh nahi aaya|didn't get|confused|aur example|next step|more detail|why\??|explain again|continue|go on)[!.\s]*$/i.test(
+    /^(bhai\s+|mujhe\s+)?(samjha nahi|samajh nahi aaya|didn't get|confused|aur example|next step|more detail|why\??|explain again|continue|go on)(?:[,\s]+(?:simple language|easy language|simple words|aasan bhasha).*?)?[!.\s]*$/i.test(
       norm
     ) ||
     /^(is\s+topic\s+ko\s+aur\s+explain\s+karo|explain\s+this\s+in\s+[a-z-]+|isko\s+(?:roman\s+)?[a-z-]+\s+mein\s+(?:samjhao|batao|explain(?:\s+karo)?))[!.\s]*$/i.test(
@@ -249,7 +261,7 @@ function detectTopicFromHistory(history: ConversationTurnInput[]): string | unde
     const isExplicitTopicTurn =
       /\b(naya topic|new topic|switch to|change topic to|forget)\b/i.test(norm);
     const looksLikeFollowUpQuestion =
-      /\b(why do|how does it|what about|too many|show one|example of that|more about|advantages|benefits|disadvantages|is topic|explain this|isko)\b/i.test(
+      /\b(why do|how does it|what about|too many|show one|example of that|more about|advantages|benefits|disadvantages|is topic|explain this|isko|iska|isme|usme|ispe|uspe|in it|in this|of that|of it|kam kaise|risk kitna|reduce risk|risk kam|solution|strategy|strategies|tarika|tareeka|upay|upaya|ek strategy|strategy batao)\b/i.test(
         norm
       );
 
@@ -295,6 +307,7 @@ export function analyzeHumanCommunication(params: {
   history?: ConversationTurnInput[];
   preferredDepth?: ExplanationDepthLevel;
   manualPreferredLocale?: string;
+  activeCompanion?: "aether" | "aeris";
 }): HumanCommunicationAnalysis {
   const rawPrompt = params.prompt;
   const normalizedPrompt = normalizeHumanText(rawPrompt);
@@ -354,7 +367,10 @@ export function analyzeHumanCommunication(params: {
   const isConfusionRetry =
     /\b(samjha nahi|samajh nahi|nahi samjha|didn'?t get|don'?t understand|confused|unclear|still lost|too complex|phir se|dubara|dobara|aur simple|easier way|once more)\b/i.test(
       lower
-    );
+    ) ||
+    (history.length > 0 &&
+      /\b(simple language|easy language|easy words|simple words|aasan bhasha)\b/i.test(lower) &&
+      !/\b(what is|what are|define|kya hai|kya hota)\b/i.test(lower));
 
   const isTopicChange =
     /\b(leave that|forget\s+(?:that|about|this|[a-z0-9_+#-]+)|skip that|switch\s+to|move\s+to|new topic|naya topic|change topic|chhodo|chodo|waise ek aur|by the way|unrelated|different question|alag sawaal)\b/i.test(
@@ -363,10 +379,19 @@ export function analyzeHumanCommunication(params: {
     !langResolved.switchDetection.isSwitchCommand &&
     !interfaceCommand.isCommand;
 
-  const isUserCorrection =
-    /\b(wrong|mistake|galat|you missed|not right|actually|i meant|matlab|nahi yaar|nahi main|fix that|that'?s incorrect)\b/i.test(
+  const isMeaningQuery =
+    /\b(?:se\s+(?:kya|kay)\s+(?:matlab|mtlb)|k[aei]\s+(?:matlab|mtlb)|(?:matlab|mtlb)\s+(?:kya|kay)|what\s+does\s+.+?\s+mean|meaning\s+of)\b/i.test(
       lower
     );
+
+  const isUserCorrection =
+    !isMeaningQuery &&
+    (/\b(wrong|mistake|galat|you missed|not right|actually|i meant|nahi yaar|nahi main|fix that|that'?s incorrect)\b/i.test(
+      lower
+    ) ||
+      /\b(mera\s+matlab|matlab\s+(?:ye|yeh|tha|hai\s+ki)|nahi[,\s]+.*\s+matlab)\b/i.test(
+        lower
+      ));
 
   const hasCommonGrammarError =
     /\bi\s+am\s+go\b|\byesterday\s+i\s+go\b|\bbuyed\b|\bgoed\b|\beated\b|\bcomed\b|\b(he|she|it)\s+don'?t\b|\bdoesn'?t\s+knows\b|\bi\s+am\s+agree\b|\bmore\s+better\b/i.test(
@@ -382,7 +407,7 @@ export function analyzeHumanCommunication(params: {
   const requestedStepNumber = parseRequestedStepNumber(lower);
 
   const isBareCasualCall =
-    /^(bro+|bhai+|yaar+|dost+|buddy|mate|aeris|aether|hey bro|hi bro|hello bro|hi buddy|suno|oye|oyo?)[?!.,\s]*$/i.test(
+    /^(bro+|bhai+|yaar+|dost+|buddy|mate|aeris|aether|hey bro|hi bro|hello bro|hello bhai|hi bhai|hi buddy|suno|oye|oyo?)[?!.,\s]*$/i.test(
       lower
     );
 
@@ -433,11 +458,25 @@ export function analyzeHumanCommunication(params: {
       isGeneralHelpOffer ||
       isCasualAck);
 
+  const isImplicitTopicAttributeFollowUp =
+    !isNaturalCasualSocial &&
+    !isMeaningQuery &&
+    Boolean(previousTopic) &&
+    history.length > 0 &&
+    normalizedPrompt.split(/\s+/).length <= 8 &&
+    /\b(risk|profit|loss|stop[- ]loss|advantage|disadvantage|benefit|feature|use|speed|price|cost|example|syntax|code|kam kaise|solution|strategy|strategies|upay|upaya|plan|tarika|tareeka)\b/i.test(
+      lower
+    ) &&
+    !/\b(what is|what are|kya hai|kya hota|kya hoti|switch to|new topic|naya topic|forget)\b/i.test(
+      lower
+    );
+
   const hasExplicitAnaphoraOrContinuation =
     !isNaturalCasualSocial &&
     (isConfusionRetry ||
       requestedStepNumber !== undefined ||
-      /\b(aur ek|one more|another example|example do|next step|aage|why\??|how does that|how does it|what about that|what about it|what about the|explain (?:the )?(?:second|first|third|last|previous|that|this) one|explain this|tell me more about (?:it|that|this)|continue\b|go on\b|is topic ko|iska|isko|iske|ise|uska|tyache|its\s+[a-z]+|their\s+[a-z]+|that one|above|same thing|detail mein|aur explain|aur batao|in code|practical use|of that|of it)\b/i.test(
+      isImplicitTopicAttributeFollowUp ||
+      /\b(aur ek|one more|another example|example do|next step|aage|why\??|how does that|how does it|what about that|what about it|what about the|explain (?:the )?(?:second|first|third|last|previous|that|this) one|explain this|tell me more about (?:it|that|this)|continue\b|go on\b|is topic ko|iska|isko|iske|ise|uska|isme|usme|ispe|uspe|in it|in this|isk[aeio]|usk[aeio]|tyache|its\s+[a-z]+|their\s+[a-z]+|that one|above|same thing|detail mein|aur explain|aur batao|in code|practical use|of that|of it|kam kaise|risk kitna|reduce risk|risk kam|iska solution|ek strategy|strategy batao)\b/i.test(
         lower
       ));
 
@@ -587,7 +626,7 @@ export function analyzeHumanCommunication(params: {
       (requestedStepNumber !== undefined ||
         currentPhrase.length === 0 ||
         currentPhrase.split(/\s+/).length <= 3 ||
-        /^(example|detail|code|next|same|that|iska|isko|ise|uska|why|again|simple|its advantages|advantages|benefits|disadvantages|pros|cons|show one practical example of that|one practical example of that|its second step|second step|step 2)$/i.test(
+        /^(example|detail|code|next|same|that|iska|isko|ise|uska|why|again|simple|solution|strategy|strategies|ek strategy|strategy batao|iska solution|its advantages|advantages|benefits|disadvantages|pros|cons|show one practical example of that|one practical example of that|its second step|second step|step 2)$/i.test(
           currentPhrase
         ) ||
         !ADAPTIVE_LESSONS.some((l) => l.keywords.test(currentPhrase)))
@@ -679,6 +718,7 @@ export function analyzeHumanCommunication(params: {
     correctedToTopic,
     clarifyingQuestionNeeded,
     interfaceCommand: interfaceCommand.isCommand ? interfaceCommand : undefined,
+    activeCompanion: params.activeCompanion,
     systemCommunicationDirective: directiveParts.join("\n"),
   };
 }
@@ -691,6 +731,7 @@ interface AdaptiveLessonBlueprint {
   analogyBeginner: string;
   analogyBeginnerHinglish?: string;
   analogyAlternate: string;
+  analogyAlternateHinglish?: string;
   beginnerBody: string;
   beginnerBodyHinglish?: string;
   intermediateBody: string;
@@ -821,7 +862,7 @@ const ADAPTIVE_LESSONS: AdaptiveLessonBlueprint[] = [
     practicePrompt: "Can you name which clause (`WHERE` or `SELECT`) benefits directly from a B-tree index?",
   },
   {
-    keywords: /\b(ai|artificial intelligence|machine learning|neural|transformer|attention|llm|tokenizer)\b/i,
+    keywords: /^(?!.*\b(?:universal\s*ai|agi|artificial\s+general\s+intelligence)\b).*\b(ai|artificial intelligence|machine learning|neural|transformer|attention|llm|tokenizer)\b/i,
     title: "AI, Transformers & Training",
     analogyBeginner:
       "AI learning is like practicing thousands of solved math & reading exercises: instead of memorizing hard-coded if/else rules, the model adjusts internal weights whenever its guess differs from the right answer.",
@@ -933,6 +974,38 @@ const ADAPTIVE_LESSONS: AdaptiveLessonBlueprint[] = [
     practicePromptHinglish: "Chalo, ab tum **\"Konnichiwa\"** bolkar ya likhkar practice karo! Agar next 5 phrases ya Hiragana seekhna ho toh batao.",
   },
   {
+    keywords: /\b(universal\s*ai|agi|artificial\s+general\s+intelligence|universal)\b/i,
+    title: "Universal AI (AGI)",
+    analogyBeginner:
+      "Normal AI is like a calculator or a chess app — brilliant at just one game. Universal AI is like an all-rounder teammate who can reason, code, learn new skills, understand languages, and connect tools across any topic.",
+    analogyBeginnerHinglish:
+      "Normal AI ek single-purpose tool jaisa hota hai (jaise sirf chess khelna ya sirf photo filter lagana). **Universal AI** ek smart all-rounder partner jaisa hai jo alag-alag kaam — coding, reasoning, research, aur language — sab ek saath samajh aur seekh sakta hai.",
+    analogyAlternate:
+      "Instead of having 10 separate apps that don't share context, Universal AI works like one flexible mind that remembers your goals and picks the right skill for each problem.",
+    analogyAlternateHinglish:
+      "Aise samjho: jaise alag-alag 10 chhoti machines ki jagah ek hi intelligent system ho jo naya kaam dekh kar khud samajh le, plan banaye, aur solve kare.",
+    beginnerBody:
+      "**Universal AI** (often connected with **Artificial General Intelligence / AGI**) refers to an AI architecture built to understand, learn, reason, and solve diverse tasks across many domains — coding, languages, research, planning, and problem-solving — rather than being trapped in one narrow task.\n\n1. **How it works:** It combines language understanding, memory across conversations, multi-step reasoning, and tool execution (like search, math, or code runners) inside one unified brain.\n2. **Narrow AI vs Universal AI:** Narrow AI only does one job (e.g., spam filter); Universal AI adapts across fields and transfers what it learns.\n3. **Real Example:** Asking one assistant to debug Python, explain trading risk in Hinglish, search live news, and remember your project context.",
+    beginnerBodyHinglish:
+      "**Universal AI** ka matlab hai aisa AI system jo sirf ek chhote kaam tak limited na ho, balki alag-alag fields — jaise **questions answer karna, coding, learning, planning, research, aur multiple languages** — ek hi unified mind ki tarah handle kar sake.\n\n1. **Kaise kaam karta hai:** Isme **Language Understanding**, **Persistent Memory** (purani baat yaad rakhna), **Reasoning** (soch kar step-by-step solve karna), aur **Tools** (web search, code/math sandbox) ek saath jude hote hain.\n2. **Narrow AI vs Universal AI:** Purana Narrow AI sirf ek kaam karta hai (jaise sirf face unlock); Universal AI naye topics aur skills seekh kar alag-alag problems solve karta hai.\n3. **Example:** Tum ek hi jagah Python samajh sakte ho, Japanese seekh sakte ho, project plan bana sakte ho, aur live web research kara sakte ho — bina har baar context dubara samjhaye.",
+    intermediateBody:
+      "Universal AI unifies perception, working/long-term memory, symbolic/causal reasoning, tool invocation, and adaptive communication under one orchestrator so context flows seamlessly across modalities and domains.",
+    intermediateBodyHinglish:
+      "Technical level par Universal AI ek unified orchestrator hota hai jo **NLU (intent + context)**, **Long-term Memory**, **Knowledge Graph**, **Tool/Model Routing**, aur **Self-Verification** ko ek central brain mein connect karta hai.",
+    advancedBody:
+      "True human-level AGI remains an active frontier requiring continual learning without catastrophic forgetting, grounded world models, causal planning under uncertainty, and reliable alignment — while modern agentic/tool-augmented foundation systems approximate unified multi-domain assistants.",
+    exampleCodeOrDemo:
+      "Narrow AI: One task only (e.g., Weather classifier)\nUniversal AI: Shared Memory + Multi-Step Reasoning + Multi-Language Communication + Live Tool Execution",
+    commonMistakes: [
+      "Assuming today's software chatbots already possess human-level AGI consciousness — current systems are advanced software tools with real limits.",
+    ],
+    commonMistakesHinglish: [
+      "Ye sochna ki aaj ka koi bhi AI insaan jaisi self-awareness rakhta hai — Universal AI ek goal/architecture hai jahan software alag-alag tasks ko intelligently combine karta hai.",
+    ],
+    practicePrompt: "Want to see how **Narrow AI vs Universal AI (AGI)** differ, or how **AETHER's Brain** builds toward unified intelligence?",
+    practicePromptHinglish: "Batao kya dekhna hai next — **Narrow AI vs Universal AI**, ya **AETHER Central Brain** kaise kaam karta hai?",
+  },
+  {
     keywords: /\b(trading|trade|stock market|share market|forex|intraday|swing trading|options trading|crypto trading)\b/i,
     title: "Trading",
     analogyBeginner:
@@ -941,6 +1014,8 @@ const ADAPTIVE_LESSONS: AdaptiveLessonBlueprint[] = [
       "Trading ko aise samjho: jaise koi dukaan-daar saste mein saman kharid kar thoda price badhne par bechta hai aur beech ka difference kamata hai — bas yahan ye kaam digital markets (shares, crypto, forex, gold) mein hota hai.",
     analogyAlternate:
       "If long-term investing is planting a tree and waiting years for fruit, trading is catching shorter price waves over minutes, days, or weeks with strict rules.",
+    analogyAlternateHinglish:
+      "Bilkul simple shop example lo: Maano tumhare paas ₹1,000 hai. Agar tum poora ₹1,000 ek hi risky trade mein laga do toh price neeche jaane par sab doob sakta hai. Isliye smart trader pehle se fix kar leta hai: *'Agar ₹20 se zyada loss dikhe toh main turant exit kar dunga'* (**Stop-Loss**) — aur jab price ₹40–₹50 upar jaaye tab profit book karega.",
     beginnerBody:
       "**Trading** means buying and selling financial assets (like company stocks, currencies, commodities, or crypto) over short or medium timeframes to profit from price movements.\n- **Buy Low, Sell High:** Buy a share at $100 and sell at $115 -> $15 profit.\n- **Trading vs Investing:** Investing builds wealth over years; trading focuses on daily/weekly price moves.\n- **Golden Rule:** Markets also move against you, so real traders always manage risk using a **Stop-Loss** and never risk money they cannot afford to lose.",
     beginnerBodyHinglish:
@@ -1054,8 +1129,12 @@ const AI_TRAINING_STEPS: Array<{ title: string; detail: string }> = [
 
 function formatAiTrainingReply(analysis: HumanCommunicationAnalysis): string | null {
   const norm = analysis.normalizedPrompt.toLowerCase();
+  const combined = `${analysis.resolvedTopic} ${norm}`;
+  if (/\b(universal\s*ai|agi|artificial\s+general\s+intelligence)\b/i.test(combined)) {
+    return null;
+  }
   const isAiTopic = /\b(ai|artificial intelligence|model learns|ai training|ai model|machine learning)\b/i.test(
-    `${analysis.resolvedTopic} ${norm}`
+    combined
   );
   if (!isAiTopic) return null;
 
@@ -1280,15 +1359,60 @@ function formatAdaptiveLessonReply(
   const practicePrompt = (isHin && lesson.practicePromptHinglish) || lesson.practicePrompt;
 
   if (analysis.isConfusionRetry) {
+    const altAnalogy = (isHin && lesson.analogyAlternateHinglish) || lesson.analogyAlternate;
     parts.push(
       isHin
-        ? `Koi baat nahi! Purani technical explanation chhodo — **${lesson.title}** ko ek bilkul nayi real-life analogy se samajhte hain:`
+        ? `Koi baat nahi! Purani technical explanation chhodo — **${lesson.title}** ko ek bilkul nayi aur simple example se samajhte hain:`
         : isHi
         ? `कोई बात नहीं! आइए **${lesson.title}** को एक बिल्कुल आसान उदाहरण से समझते हैं:`
         : `No problem at all — let's drop the technical phrasing and look at **${lesson.title}** with a fresh everyday analogy:`
     );
-    parts.push("", `**Analogy:** ${lesson.analogyAlternate}`, "", beginnerBody, "", lesson.exampleCodeOrDemo);
+    parts.push("", `**Analogy:** ${altAnalogy}`, "", beginnerBody, "", lesson.exampleCodeOrDemo);
     return parts.join("\n");
+  }
+
+  // Dedicated "What is Python & how does it work?" direct answer
+  if (
+    lesson.title === "Python Programming" &&
+    !analysis.isFollowUp &&
+    /\b(kya hai|what is|kaise kaam|how does.*work|how it works)\b/i.test(analysis.normalizedPrompt)
+  ) {
+    if (isHi) {
+      return [
+        "**Python** एक आसान, पठनीय (readable) और हाई-लेवल प्रोग्रामिंग भाषा है जिसका उपयोग Web Apps, AI/ML, Automation और Data Science में होता है।",
+        "",
+        "**यह कैसे काम करता है (Step-by-Step):**",
+        "1. आप `.py` फाइल में सरल English जैसा कोड लिखते हैं।",
+        "2. Python का आंतरिक कंपाइलर उस कोड को **Bytecode (`.pyc`)** में बदलता है।",
+        "3. **Python Virtual Machine (PVM)** उस बाइटकोड को लाइन-दर-लाइन पढ़कर आपके कंप्यूटर/CPU पर चलाता है।",
+        "",
+        lesson.exampleCodeOrDemo,
+      ].join("\n");
+    }
+    if (isHin) {
+      return [
+        "**Python** ek popular, high-level aur beginner-friendly programming language hai — iska syntax simple English jaisa hota hai isliye code likhna aur padhna bahut aasan hai.",
+        "",
+        "**Python kaise kaam karta hai:**",
+        "1. **Source Code (`.py`):** Pehle tum readable Python code likhte ho (jaise `print('Hello')`).",
+        "2. **Bytecode Compilation:** Python us code ko automatically intermediate **Bytecode (`.pyc`)** mein convert karta hai.",
+        "3. **Python Virtual Machine (PVM):** Phir PVM us bytecode ko line-by-line execute karke machine instructions mein badalta hai — isliye Python **interpreted + cross-platform** hota hai (Windows, Mac, Linux par bina rewrite kiye chalta hai).",
+        "",
+        "**Kahan use hota hai:** AI & Machine Learning, Web Backends (Django/FastAPI), Automation Scripts, aur Data Analysis.",
+        "",
+        lesson.exampleCodeOrDemo,
+      ].join("\n");
+    }
+    return [
+      "**Python** is a high-level, general-purpose programming language designed for clean readability and fast development across AI/ML, web backends, automation, and data science.",
+      "",
+      "**How Python works under the hood:**",
+      "1. **Source Code (`.py`):** You write clean, human-readable instructions.",
+      "2. **Bytecode Compilation:** CPython compiles your source into platform-independent **bytecode (`.pyc`)**.",
+      "3. **Python Virtual Machine (PVM):** The PVM executes that bytecode instruction by instruction, giving you portability across Windows, macOS, and Linux without manual compilation steps.",
+      "",
+      lesson.exampleCodeOrDemo,
+    ].join("\n");
   }
 
   // Follow-up deeper explanation ("Is topic ko aur explain karo." / "Explain this in English." / "Isko Roman Hinglish mein samjhao.")
@@ -1519,10 +1643,7 @@ export function verifyAndCorrectResponse(params: {
     )
   ) {
     return {
-      content:
-        analysis.language === "hinglish"
-          ? `Chalo is par seedha focus karte hain — **${analysis.normalizedPrompt}** ke baare mein aap exact kya jaanna chahte hain?`
-          : `Let's focus directly on your current question: what specific detail about **${analysis.normalizedPrompt}** would you like to explore?`,
+      content: content.replace(/.*question about\s+\*\*[^*]+\*\*.*\n?/gi, "").trim(),
       selfCorrected: true,
       correctionReason: "Blocked stale previousTopic carryover onto standalone question.",
     };
@@ -1532,15 +1653,14 @@ export function verifyAndCorrectResponse(params: {
   if (
     !isTechnicalArchitectureAsked(analysis.rawPrompt) &&
     /Universal Knowledge DB|external AI model key|Plugins & APIs|Intelligence Lab/i.test(content) &&
-    !analysis.resolvedTopic
+    !/built-in offline library|built-in offline knowledge base/i.test(content) &&
+    !analysis.resolvedTopic &&
+    !/\b(aether|project|improve)\b/i.test(analysis.normalizedPrompt)
   ) {
     return {
-      content:
-        analysis.language === "hinglish"
-          ? `Main is par help karne ke liye ready hoon — thoda specific batao ki **${analysis.normalizedPrompt}** mein aap kya solve ya samajhna chahte hain?`
-          : analysis.language === "hi"
-          ? `मैं इसमें आपकी मदद करने के लिए तैयार हूँ — कृपया थोड़ा स्पष्ट बताएं कि आप **${analysis.normalizedPrompt}** में क्या जानना चाहते हैं?`
-          : `I'd be happy to help with that — could you share a tiny bit more detail on what you'd like to know or do?`,
+      content: content
+        .replace(/[^\n]*(?:Universal Knowledge DB|external AI model key|Plugins & APIs|Intelligence Lab)[^\n]*/gi, "")
+        .trim() || langDef.greetingReply,
       selfCorrected: true,
       correctionReason: "Removed unrequested technical DB/API boilerplate.",
     };
@@ -1572,8 +1692,447 @@ export function verifyAndCorrectResponse(params: {
   return { content, selfCorrected: false };
 }
 
+function formatTradingSubtopicReply(analysis: HumanCommunicationAnalysis): string | null {
+  const norm = analysis.normalizedPrompt.toLowerCase();
+  const topicAndPrompt = `${analysis.resolvedTopic} ${norm}`;
+  if (!/\b(trading|trade|intraday|swing|scalping|stop[- ]?loss|f&o|options|share market|stock market)\b/i.test(topicAndPrompt)) {
+    return null;
+  }
+
+  const isHin = analysis.language === "hinglish";
+  const isHi = analysis.language === "hi";
+
+  // Confusion retry inside a trading conversation -> ultra-simple real-life Hinglish/Hindi/English explanation
+  if (analysis.isConfusionRetry) {
+    if (isHi) {
+      return [
+        "कोई बात नहीं! बिल्कुल आसान उदाहरण से समझिए:",
+        "",
+        "मान लीजिए आपके पास **₹1,000** हैं। अगर आप पूरा ₹1,000 एक ही ट्रेड में लगा दें और भाव गिर जाए, तो बड़ा नुकसान हो सकता है।",
+        "- **Rule 1 (कम जोखिम):** एक बार में सिर्फ छोटा हिस्सा लगाएं ताकि गलत होने पर **₹10–₹20** से ज्यादा नुकसान न हो।",
+        "- **Rule 2 (Stop-Loss):** पहले ही तय कर लें कि किस कीमत पर नुकसान रोककर बाहर निकलना है।",
+        "- **Rule 3 (फायदा बड़ा रखें):** अगर ₹20 जोखिम ले रहे हैं, तो कम से कम **₹40** फायदे का लक्ष्य रखें।",
+      ].join("\n");
+    }
+    if (isHin) {
+      return [
+        "Koi baat nahi bro! Bilkul aasan bhasha mein ek kirana dukaan ya ₹1,000 ke example se samjho:",
+        "",
+        "Maan lo tumhare paas **₹1,000** hain. Agar tum poora paisa ek hi trade mein laga do aur price neeche gir jaaye, toh ek hi din mein bada loss ho sakta hai.",
+        "1. **Chhota Risk Lo:** Ek trade mein sirf utna risk lo ki galat jaane par **₹10–₹20** hi jaaye, poora ₹1,000 nahi.",
+        "2. **Stop-Loss Lagao:** Jaise bike pe helmet lagate hain, waise hi pehle fix kar lo: *'Is price se neeche gaya toh main turant bech kar exit karunga.'*",
+        "3. **Bada Profit, Chhota Loss:** Agar loss max ₹20 rakha hai, toh profit target kam se kam **₹40** rakho.",
+        "",
+        "Bas yahi trading mein safe rehne ka asli tareeka hai — jaldi ameer banne ki jagah pehle apna paisa bachana seekhna.",
+      ].join("\n");
+    }
+    return [
+      "Let's make it super simple using a **$100** example:",
+      "",
+      "If you put all $100 into one risky trade without rules, one bad drop wipes you out.",
+      "1. **Risk tiny:** Only allow yourself to lose **$1–$2** on any single trade.",
+      "2. **Set a Stop-Loss:** Pick your exit price *before* entering so emotions can't trap you.",
+      "3. **Aim higher than you risk:** Risk $2 only when the realistic upside is **$4+**.",
+    ].join("\n");
+  }
+
+  // Trading risk solution ("Iska solution kya hai?" / "Loss se kaise bache?")
+  if (
+    /\b(solution|solutions|solve|remedy|fix|upay|upaya|bachne|bache|control|manage)\b/i.test(
+      norm
+    ) &&
+    !/\bstrategy\b/i.test(norm)
+  ) {
+    if (isHi) {
+      return [
+        "**Trading में Risk और Loss से बचने का सबसे असरदार समाधान (Solution):**",
+        "",
+        "1. **1–2% Capital Rule:** किसी भी एक ट्रेड में अपनी कुल पूंजी का अधिकतम 1–2% ही जोखिम पर रखें।",
+        "2. **हर ट्रेड में Stop-Loss अनिवार्य रखें:** एंट्री से पहले तय कीमत पर सिस्टम में Stop-Loss लगाएं ताकि छोटा नुकसान बड़ा न बने।",
+        "3. **Position Sizing और Zero Leverage (शुरुआत में):** पहले बिना उधार (cash equity) और छोटी मात्रा में अभ्यास करें; F&O या भारी मार्जिन से बचें।",
+        "4. **1:2 Risk-to-Reward और Trading Journal:** हर ट्रेड लिखें कि एंट्री क्यों ली — इससे भावनात्मक (revenge) ट्रेडिंग रुकती है।",
+        "5. **पहले Paper Trading करें:** कम से कम 50–100 वर्चुअल ट्रेड में नियम निभाने के बाद ही असली पैसे लगाएं।",
+      ].join("\n");
+    }
+    if (isHin) {
+      return [
+        "Trading mein risk aur loss se bachne ka **practical solution** 5 disciplined rules hain:",
+        "",
+        "1. **Har Trade mein Max 1–2% Risk:** Agar tumhari capital ₹10,000 hai, toh ek trade mein max ₹100–₹200 ka hi risk lo — isse 5–6 galat trades ke baad bhi account safe rehta hai.",
+        "2. **Entry ke Saath Stop-Loss Set Karo:** Price galat disha mein jaaye toh emotions mein hold mat karo; automatic Stop-Loss chhote loss pe nikal deta hai.",
+        "3. **Correct Position Sizing:** Stop-Loss jitna door ho, quantity utni kam rakho (`Risk ₹ / SL gap = Exact Shares`).",
+        "4. **Minimum 1:2 Risk-to-Reward + Trading Journal:** Sirf wahi setup lo jahan upside kam se kam double ho, aur apni har mistake note karo taaki repeat na ho.",
+        "5. **Paper Trading Se Shuruat:** Real paise aur high leverage (F&O) mein jaane se pehle 1–2 mahine demo/paper simulator par consistency prove karo.",
+      ].join("\n");
+    }
+    return [
+      "The practical **solution to trading risk** is controlling downside before chasing profits:",
+      "",
+      "1. **1–2% Position Risk Cap:** Never risk more than 1–2% of total capital on one trade.",
+      "2. **Mandatory Hard Stop-Loss:** Set your exact exit point on entry so one bad move can never wipe out your account.",
+      "3. **Proper Position Sizing:** `Shares = Max Dollar Risk / Stop Distance` keeps every loss predictable.",
+      "4. **Asymmetric Risk-to-Reward (>= 1:2):** Even a 45% win rate stays profitable when winners double losers.",
+      "5. **Paper-Test Without Leverage First:** Validate discipline across 50–100 simulated trades before risking real money.",
+    ].join("\n");
+  }
+
+  // Risk management / reduction ("Risk kam kaise kare?")
+  if (/\b(risk\s+kam|kam\s+kaise|reduce\s+risk|minimize\s+risk|manage\s+risk|risk\s+management|loss\s+kam|bachav|safe\s+trade|control\s+risk)\b/i.test(norm)) {
+    if (isHi) {
+      return [
+        "**Trading में Risk कम करने के 5 सबसे व्यावहारिक नियम:**",
+        "",
+        "1. **1–2% नियम:** अपनी कुल पूंजी का 1–2% से ज्यादा किसी एक ट्रेड में जोखिम पर न डालें (₹10,000 पूंजी = ₹100–₹200 अधिकतम नुकसान)।",
+        "2. **अनिवार्य Stop-Loss:** ट्रेड लेने से पहले सिस्टम में Stop-Loss लगाएं और नुकसान बढ़ने पर उसे हटाएं नहीं।",
+        "3. **सही Position Sizing:** स्टॉप-लॉस की दूरी के हिसाब से शेयर की मात्रा (quantity) कम या ज्यादा करें।",
+        "4. **कम से कम 1:2 Risk-to-Reward:** केवल वही ट्रेड चुनें जहाँ संभावित लाभ आपके जोखिम से कम से कम दोगुना हो।",
+        "5. **Leverage और Revenge Trading से बचें:** नुकसान की भरपाई के लिए तुरंत बड़ा ट्रेड न लें — पहले Paper Trading से अभ्यास करें।",
+      ].join("\n");
+    }
+    if (isHin) {
+      return [
+        "Trading mein **risk kam karne ke 5 practical tareeke** ye hain:",
+        "",
+        "1. **1–2% Capital Rule:** Ek trade mein apni total capital ka max **1–2%** hi risk karo. (Jaise capital ₹10,000 hai, toh 1 trade mein max loss ₹100–₹200 fix rakho).",
+        "2. **Har Trade mein Stop-Loss:** Entry lene se pehle exact exit level set karo. Agar price ulta jaaye toh hope mein hold mat karo — Stop-Loss katne do.",
+        "3. **Position Sizing:** Jitna bada Stop-Loss gap ho, utni kam quantity kharido — taaki har baar max loss limit ke andar rahe.",
+        "4. **Minimum 1:2 Risk-to-Reward:** Agar loss ₹100 ka rakh rahe ho, toh target kam se kam **₹200+** hona chahiye.",
+        "5. **Over-trading aur Tips avoid karo:** Din mein max 2–3 high-conviction trades lo, high leverage (F&O) shuru mein avoid karo, aur pehle **Paper Trading** par 1–2 mahine practice karo.",
+        "",
+        "> *Note: Ye sirf educational risk-management guide hai, financial advice nahi.*",
+      ].join("\n");
+    }
+    return [
+      "Here are **5 practical ways to reduce risk in trading**:",
+      "",
+      "1. **Cap Risk at 1–2% Per Trade:** On a $1,000 account, never risk more than $10–$20 on one idea.",
+      "2. **Always Use a Hard Stop-Loss:** Define your invalidation price before entering and never move it further away.",
+      "3. **Adjust Position Size:** Wider stop-loss = smaller share/lot size so dollar risk stays constant.",
+      "4. **Demand >= 1:2 Risk-to-Reward:** Skip setups unless upside is at least twice your downside.",
+      "5. **Avoid Leverage, Tips & Revenge Trading:** Practice in a paper simulator first and limit trades per day.",
+    ].join("\n");
+  }
+
+  // How much risk ("Isme risk kitna hai?")
+  if (/\b(risk\s+kitna|how\s+much\s+risk|kitna\s+risk|is\s+it\s+risky|risky|khatra|nuksan|nuqsan)\b/i.test(norm)) {
+    if (isHi) {
+      return [
+        "**Trading में Risk काफी अधिक हो सकता है**, लेकिन यह इस बात पर निर्भर करता है कि आप कौन-सा प्रकार और नियम अपनाते हैं:",
+        "",
+        "1. **कम से मध्यम जोखिम (Swing / Delivery):** बिना उधार (leverage) के अच्छे शेयरों में कुछ दिन से हफ्तों का ट्रेड।",
+        "2. **उच्च जोखिम (Intraday):** एक ही दिन में तेज़ उतार-चढ़ाव के कारण बिना Stop-Loss के नुकसान तेज़ी से हो सकता है।",
+        "3. **सबसे अधिक जोखिम (Futures & Options / High Leverage):** उधार के पैसे से मुनाफा और नुकसान दोनों कई गुना बढ़ जाते हैं — अधिकांश नए ट्रेडर्स बिना जोखिम प्रबंधन के यहीं पैसा खोते हैं।",
+        "",
+        "**असली बात:** मार्केट का उतार-चढ़ाव आपके हाथ में नहीं है, लेकिन एक ट्रेड में **कितना नुकसान होगा**, यह Stop-Loss और Position Sizing से पूरी तरह आपके हाथ में होता है।",
+      ].join("\n");
+    }
+    if (isHin) {
+      return [
+        "Seedhi aur honest baat bro: **Trading mein risk kaafi high hota hai** — khaaskar agar bina plan, Stop-Loss, aur experience ke kiya jaaye.",
+        "",
+        "**Risk level trading ke type par depend karta hai:**",
+        "1. **Medium Risk (Swing / Cash Delivery):** Bina leverage ke acche stocks kuch din/hafte hold karna — sudden wipeout ka chance kam hota hai.",
+        "2. **High Risk (Intraday):** Same day fast price moves hote hain; emotion ya Stop-Loss miss hone par loss jaldi badhta hai.",
+        "3. **Very High Risk (F&O / Margin Leverage):** Chhote paison se badi position milti hai, isliye ek galat move capital ko tezi se zero ke paas le ja sakta hai. Market studies dikhate hain ki majority intraday/F&O beginners bina strict rules ke loss mein rehte hain.",
+        "",
+        "**Achhi baat:** Tum market control nahi kar sakte, par **ek trade mein maximum kitna loss hoga**, ye Stop-Loss aur small quantity se 100% control kar sakte ho.",
+      ].join("\n");
+    }
+    return [
+      "Honestly, **trading carries significant financial risk**, especially without strict rules:",
+      "",
+      "- **Swing / Cash Stocks (Moderate Risk):** Unleveraged trades over days/weeks move more slowly.",
+      "- **Intraday Trading (High Risk):** Fast same-day volatility punishes hesitation and over-trading.",
+      "- **Leverage / Options & Futures (Very High Risk):** Amplifies losses quickly — most untrained beginners lose capital here.",
+      "",
+      "You can't control market direction, but with a **Stop-Loss** and **1–2% position sizing**, you control the exact maximum loss on every trade.",
+    ].join("\n");
+  }
+
+  // Trading / Intraday strategy request ("Mujhe ek strategy batao." / "Mujhe strategy bana ke do intaraday me")
+  if (
+    /\b(intraday.*strategy|strategy.*intraday|intraday\s+me|intraday\s+mein)\b/i.test(norm) ||
+    /\b(strategy|strategies|setup|trading\s+plan)\b/i.test(norm)
+  ) {
+    if (isHi) {
+      return [
+        "यह एक सरल, नियम-आधारित **Trading Strategy (Trend Pullback + VWAP / Support Breakout)** है — पहले **Paper Trading** पर आज़माएं:",
+        "",
+        "1. **लिक्विड स्टॉक चुनें:** केवल उच्च वॉल्यूम वाले Nifty 50 / लार्ज-कैप शेयर चुनें।",
+        "2. **Trend Filter (VWAP / 20 EMA):** कीमत 20 EMA या VWAP के ऊपर हो तो केवल Buy सेटअप देखें।",
+        "3. **Entry & Stop-Loss:** सपोर्ट या पुलबैक से मजबूत वॉल्यूम कैंडल पर एंट्री लें और स्विंग-लो के ठीक नीचे Stop-Loss रखें।",
+        "4. **Target (1:2 Risk-to-Reward) और Exit:** नुकसान ₹100 हो तो लक्ष्य ₹200 रखें; लगातार 2 नुकसान होने पर उस दिन ट्रेड बंद करें।",
+      ].join("\n");
+    }
+    if (isHin) {
+      return [
+        "Bilkul bro! Yahan ek simple, disciplined **Trading Strategy (Trend Pullback + Support/VWAP Confirmation)** hai — shuru mein sirf **Paper Trading** ya bahut chhoti quantity se test karo:",
+        "",
+        "**1. Rules Before Trade:**",
+        "- Sirf **high-volume liquid stocks** (Nifty 50 stocks) ya major index choose karo — penny stocks avoid karo.",
+        "- Din ka **Max Loss Limit** aur **Max 2–3 Trades** pehle se fix rakho.",
+        "",
+        "**2. Setup (Trend + Pullback + Volume):**",
+        "- **Trend Filter:** Price agar **VWAP / 20 EMA** ke upar hold kar raha hai toh sirf Buy (Long) dekho; neeche hai toh sirf Sell (Short).",
+        "- **Entry:** Jab price key support/VWAP ke paas pullback de kar strong green candle + volume ke saath bounce kare tab enter karo (intraday mein pehle 15–30 min opening range mark karo).",
+        "",
+        "**3. Risk Plan (Example with ₹10,000 Capital):**",
+        "- **Max Risk per trade (1%):** ₹100",
+        "- **Stock Entry:** ₹500 · **Strict Stop-Loss:** ₹495 (₹5 risk/share)",
+        "- **Quantity:** ₹100 / ₹5 = **20 shares** (zyada nahi!)",
+        "- **Target (1:2 Risk:Reward):** ₹510 (+₹200 profit) — ya Trailing SL upar shift karo.",
+        "",
+        "**4. Exit Discipline:**",
+        "- Target ya Stop-Loss hit hote hi bina lalach exit karo (intraday hai toh 3:10 PM se pehle square-off).",
+        "- Agar 2 continuous Stop-Loss hit ho jaayein, toh us din trading band kar do (revenge trade nahi!).",
+        "",
+        "> *Disclaimer: Ye sirf educational framework hai, guaranteed profit ya financial advice nahi. Live paise lagane se pehle 50–100 paper trades par backtest zaroor karo.*",
+      ].join("\n");
+    }
+    return [
+      "Here is a structured educational **Trading Strategy (Trend Pullback + VWAP/EMA Confirmation)** designed around strict risk control:",
+      "",
+      "1. **Market Selection:** Focus only on liquid, high-volume large-cap stocks or major indices.",
+      "2. **Trend + Pullback Trigger:** Look for longs only when price holds above **VWAP / 20 EMA**, entering on a clean bounce off support with rising volume (or opening 15–30m breakout).",
+      "3. **Position Sizing (1% Rule):** With $1,000 capital -> $10 max risk. If Stop-Loss distance is $0.50/share, buy at most **20 shares**.",
+      "4. **Target & Exit:** Aim for **1:2 Risk:Reward**, stop trading after 2 consecutive losses, and log every trade in a journal.",
+      "",
+      "> *Educational framework only — not investment advice. Paper-test across 50+ trades before risking real money.*",
+    ].join("\n");
+  }
+
+  return null;
+}
+
+function formatProjectImprovementReply(analysis: HumanCommunicationAnalysis): string | null {
+  const norm = analysis.normalizedPrompt.toLowerCase();
+  if (
+    !/\b(aether|project|app|assistant|aeris|chatbot)\b/i.test(norm) ||
+    !/\b(improve|improvement|improvements|better|upgrade|sujhav|sudhar|behtar|optimize|enhance|features?)\b/i.test(
+      norm
+    )
+  ) {
+    return null;
+  }
+
+  const isHin = analysis.language === "hinglish";
+  const isHi = analysis.language === "hi";
+
+  if (isHi) {
+    return [
+      "आपके **AETHER + AERIS प्रोजेक्ट** को और मज़बूत और प्रोडक्शन-रेडी बनाने के लिए ये 5 मुख्य सुधार सबसे ज़्यादा असरदार हैं:",
+      "",
+      "1. **लाइव Cloud/Local LLM कनेक्शन:** `.env` या *Plugins & APIs* में Gemini / OpenAI / Ollama मॉडल जोड़ें ताकि खुला (open-ended) ज्ञान और गहरी कोडिंग मदद पूरी क्षमता से चले।",
+      "2. **रियल-टाइम वॉइस और Barge-in:** स्ट्रीमिंग TTS के साथ तुरंत आवाज़ रोकने (interrupt) और माइक्रोफोन लेटेंसी को और कम करना।",
+      "3. **डेटा और मेमोरी सिंक:** `.aether-data` लोकल JSON फाइलों के साथ-साथ क्लाउड डेटाबेस (SQL/Firestore) जोड़ना ताकि चैट और मेमोरी हर डिवाइस पर सिंक रहें।",
+      "4. **प्रोजेक्ट-स्तरीय टेस्ट और ऑटो-रिसर्च:** मल्टी-टर्न संदर्भ और वेब सर्च स्रोतों के लिए स्वचालित टेस्ट कवरेज बढ़ाना।",
+      "5. **क्लीन मोबाइल और डेस्कटॉप UX:** फुल-स्क्रीन चैट स्पेस, आसान साइडबार कंट्रोल और तेज़ कीबोर्ड/टच रिस्पॉन्स।",
+    ].join("\n");
+  }
+  if (isHin) {
+    return [
+      "Tumhare **AETHER + AERIS** project mein ye 5 high-impact improvements sabse zyada difference layengi:",
+      "",
+      "1. **Live LLM Model Integration:** Server `.env` (`GEMINI_API_KEY`) ya **Plugins & APIs** mein Gemini / OpenAI / local Ollama connect karo — isse offline knowledge ke saath full ChatGPT-level open-domain reasoning, code generation, aur summarization unlock ho jaayegi.",
+      "2. **Smart Context & Follow-up Memory:** Multi-turn pronouns (`isme`, `usme`, `simple mein samjhao`), Hinglish typos, aur user preferences ko conversation summary ke saath persist rakhna.",
+      "3. **Cross-Device Database Persistence:** Abhi backend memory `.aether-data/` JSON files mein save hoti hai — isse SQLite/PostgreSQL ya cloud sync par shift karne se data multiple devices par safely sync rahega.",
+      "4. **Streaming Voice & Faster Turn-Taking:** Voice chat mein streaming audio playback aur instant mic interruption (barge-in) improve karne se conversation aur natural lagegi.",
+      "5. **Clean Full-Screen Chat & Evaluation Tests:** Mobile + desktop par 100% viewport chat space, clean action menus, aur har conversational flow ke liye automated regression tests chalana.",
+      "",
+      "Batao inme se kis area (**AI Brain, Backend Database, Voice, ya UI/UX**) ko sabse pehle next level pe le jaana hai?",
+    ].join("\n");
+  }
+  return [
+    "Here are the 5 highest-impact improvements you can make to your **AETHER + AERIS** project:",
+    "",
+    "1. **Connect a Live LLM Provider:** Configure `GEMINI_API_KEY` (or OpenAI / local Ollama in *Plugins & APIs*) so open-ended reasoning, coding, and synthesis go beyond offline rules.",
+    "2. **Stronger Multi-Turn Context & Evaluation:** Expand automated tests for Hinglish typos, follow-up pronouns (`it`, `this`, `isme`), and topic shifts.",
+    "3. **Database & Cross-Device Sync:** Migrate storage from local `.aether-data/` JSON files to SQLite/PostgreSQL or cloud sync for multi-device durability.",
+    "4. **Lower-Latency Voice Streaming:** Add streaming TTS chunks and smoother mic barge-in so spoken replies feel instantaneous.",
+    "5. **Focused Full-Screen Chat UX:** Maximize viewport space on mobile and desktop with collapsible navigation, quick search, and crisp markdown rendering.",
+  ].join("\n");
+}
+
+function synthesizeGeneralAnswer(
+  prompt: string,
+  analysis: HumanCommunicationAnalysis
+): string {
+  const isHin = analysis.language === "hinglish";
+  const isHi = analysis.language === "hi";
+  const isMr = analysis.language === "mr";
+  const subject = analysis.resolvedTopic || analysis.normalizedPrompt;
+
+  // Try a relaxed Universal Knowledge search first so anything near a stored domain surfaces useful facts
+  const relaxedHits = searchUniversalKnowledge(subject, 2);
+  if (relaxedHits.length > 0 && relaxedHits[0].score >= 0.06) {
+    const hit = relaxedHits[0];
+    if (isHin) {
+      return `**${hit.entry.title}** (${hit.entry.domain}) ke context mein main point ye hai:\n\n${hit.entry.content}\n\n_(Source: ${hit.entry.citation})_`;
+    }
+    return `Here is what applies to **${hit.entry.title}** (${hit.entry.domain}):\n\n${hit.entry.content}\n\n_(Source: ${hit.entry.citation})_`;
+  }
+
+  const lower = analysis.normalizedPrompt.toLowerCase();
+
+  // Comparison questions ("X vs Y", "which is better")
+  if (/\b(vs|versus|compare|difference|better|kaunsa|behtar|fark)\b/i.test(lower)) {
+    return isHin
+      ? [
+          `**${subject}** ko compare karne ke liye sabse achhe 4 criteria ye hote hain:`,
+          "1. **Use Case Fit:** Kaunsa option tumhare exact goal ke sabse kareeb hai.",
+          "2. **Learning Curve & Speed:** Kitni jaldi result ya working output milta hai.",
+          "3. **Cost, Limits & Ecosystem:** Free tier, community support, aur long-term flexibility.",
+          "4. **Reliability & Risk:** Production errors, security, ya maintenance load.",
+          "",
+          "Agar aap batayein ki aapka primary goal kya hai (learning, speed, budget, ya career), toh main clear winner recommend kar sakti hoon.",
+        ].join("\n")
+      : [
+          `To compare **${subject}** fairly, weigh these 4 criteria:`,
+          "1. **Goal Fit:** Which option matches your immediate task best.",
+          "2. **Ease & Speed:** Setup friction and time to working output.",
+          "3. **Cost & Ecosystem:** Pricing/free limits, library support, and community.",
+          "4. **Trade-offs:** Performance, maintenance, and long-term flexibility.",
+          "",
+          "Share your main priority (cost, speed, or learning) and I can give a concrete recommendation.",
+        ].join("\n");
+  }
+
+  // Troubleshooting / bug / error questions
+  if (/\b(error|bug|issue|problem|not working|fail|crash|slow|fix|nahi chal|thik|theek)\b/i.test(lower)) {
+    return isHin
+      ? [
+          `**${subject}** ko fix karne ka fastest tareeka 4 step mein debugging hai:`,
+          "1. **Exact Error / Symptom pakdo:** Console, terminal, ya screen par exact error message dekho.",
+          "2. **Last Change check karo:** Problem aane se turant pehle kaunsi file, command, ya setting badli thi.",
+          "3. **Minimal Reproduce:** Ek chhote input par test karke dekho ki bug data ka hai, logic ka, ya environment/API ka.",
+          "4. **Fix verify karo:** Patch lagane ke baad edge cases dobara check karo.",
+          "",
+          "Apna exact error message ya code snippet paste karo — main line-by-line solution bata dungi.",
+        ].join("\n")
+      : [
+          `Here is the quickest 4-step way to diagnose **${subject}**:`,
+          "1. **Read the exact error or symptom:** Isolate the first failing line or status code.",
+          "2. **Check recent changes:** Compare what changed right before it broke.",
+          "3. **Reproduce with minimal input:** Separate input data issues from environment or logic bugs.",
+          "4. **Patch & re-test:** Fix the root cause rather than masking symptoms.",
+          "",
+          "Paste the error text or snippet here and I'll walk through the exact fix.",
+        ].join("\n");
+  }
+
+  // How-to / Problem-solving / Advice
+  if (/\b(how to|kaise|tareeka|tips|advice|suggest|should i|kya karu|kya karein|guide)\b/i.test(lower)) {
+    return isHin
+      ? [
+          `**${subject}** par practical tareeke se aage badhne ke 4 clear steps:`,
+          "1. **Goal Clear Rakho:** Exact outcome define karo ki end mein tumhe kya result chahiye.",
+          "2. **Chhote Steps mein Todo:** Bade kaam ko 20–30 minute ke chhote tasks mein baanto.",
+          "3. **Pehle Basic Version Chalao:** Perfection ke bina pehla simple working output banao.",
+          "4. **Measure & Improve:** Jo kaam nahi kar raha usse hatao aur working part ko refine karo.",
+          "",
+          "Agar aap apni current situation ya constraints batao, toh main isse tumhare case ke hisaab se tailor kar dungi.",
+        ].join("\n")
+      : [
+          `Here is a practical 4-step approach for **${subject}**:`,
+          "1. **Define the outcome:** Be clear on what success looks like.",
+          "2. **Break it down:** Split the problem into small, testable milestones.",
+          "3. **Build or test the smallest version first:** Get feedback fast before optimizing.",
+          "4. **Review & refine:** Fix bottlenecks based on real results.",
+          "",
+          "Share your constraints or context if you want this tailored step-by-step.",
+        ].join("\n");
+  }
+
+  // Honest direct explanation response (no robotic "exact kya jaanna chahte hain?" dead-end!)
+  if (isHi) {
+    return `**${subject}** के बारे में अभी मेरे पास बिल्ट-इन ज्ञानकोश में सीधे सत्यापित विवरण उपलब्ध नहीं है (और लाइव बाहरी LLM/वेब स्रोत इस टर्न में सक्रिय नहीं हैं)। यदि आप वेब सर्च चालू करें या संदर्भ के 1–2 वाक्य जोड़ें, तो मैं इसे तुरंत विस्तार से समझा सकती हूँ।`;
+  }
+  if (isMr) {
+    return `**${subject}** बद्दल माझ्या बिल्ट-इन ज्ञानकोशात सध्या थेट सत्यापित माहिती नाही. वेब सर्च सुरू केल्यास किंवा १–२ ओळींचा संदर्भ दिल्यास मी लगेच स्पष्ट मदत करू शकते.`;
+  }
+  if (isHin) {
+    return `**${subject}** ke baare mein mera built-in offline knowledge base abhi direct verified facts store nahi karta (aur is turn par live cloud LLM ya web search connected nahi tha). Tum **Web Search ON** karke try kar sakte ho, ya **Plugins & APIs** mein AI model key connect kar sakte ho — ya 1 line context de do toh main reasoning aur examples se turant samjha dungi!`;
+  }
+  return `My built-in offline library doesn't have verified reference data specifically for **${subject}** yet (and no cloud LLM or live web search was active on this turn). Enable **Web Search** or connect a model provider in **Plugins & APIs** for live coverage, or share a brief line of context and I'll reason through it directly with you.`;
+}
+
+function formatMeaningQueryReply(
+  analysis: HumanCommunicationAnalysis,
+  history: ConversationTurnInput[] = []
+): string | null {
+  const norm = analysis.normalizedPrompt;
+  const match =
+    norm.match(/^([a-z0-9_+#.-]{2,40}(?:\s+[a-z0-9_+#.-]{2,30})?)\s+(?:se|ka|ki|ke)\s+(?:kya\s+)?(?:matlab|mtlb)\b/i) ??
+    norm.match(/\bwhat\s+does\s+["']?([a-z0-9_+#.\s-]{2,40})["']?\s+mean\b/i) ??
+    norm.match(/\bmeaning\s+of\s+["']?([a-z0-9_+#.\s-]{2,40})["']?/i);
+
+  if (!match?.[1]) return null;
+  const term = match[1].trim();
+  const termLower = term.toLowerCase();
+  const isHin = analysis.language === "hinglish";
+  const isHi = analysis.language === "hi";
+  const lastAssistantMsg = [...history].reverse().find((h) => h.role === "assistant")?.content ?? "";
+
+  if (/\bcompanion\b/i.test(termLower)) {
+    const contextNoteHin = /\baeris\b|\bcompanion\b/i.test(lastAssistantMsg)
+      ? "\n\nMere context mein: Jab maine kaha *\"main AETHER ki AI companion hoon\"*, toh iska matlab hai ki main sirf ek dry tool nahi balki tumhara **personal digital saathi / smart partner** hoon jo questions answer karne, naye topics sikhane, aur projects mein help karne ke liye har waqt available rehta hai."
+      : "";
+    if (isHi) {
+      return `**Companion (कम्पैनियन)** का सरल मतलब होता है **साथी या मददगार मित्र** — कोई ऐसा जो आपके साथ रहे, आपकी बात समझे और काम में सहायता करे।${
+        /\bcompanion\b/i.test(lastAssistantMsg)
+          ? "\n\nयहाँ **AI Companion** का अर्थ है कि AERIS सिर्फ एक साधारण टूल नहीं, बल्कि आपका बुद्धिमान डिजिटल साथी है जो सीखने, कोडिंग और सवालों के जवाब में हमेशा मदद करता है।"
+          : ""
+      }`;
+    }
+    if (isHin) {
+      return [
+        `**Companion** ka aasan matlab hota hai **saathi, partner, ya helpful dost** — jo tumhare saath kaam kare, tumhari baat samjhe, aur zaroorat padne par madad kare.${contextNoteHin}`,
+        "",
+        "**Example:** Jaise safar mein koi reliable dost saath chalta hai, waise hi digital duniya mein ek **AI Companion** tumhari daily learning, coding, aur questions solve karne mein help karta hai.",
+      ].join("\n");
+    }
+    return [
+      `**Companion** means a **helpful partner, sidekick, or close guide** who stays alongside you and supports what you're doing.${
+        /\bcompanion\b/i.test(lastAssistantMsg)
+          ? "\n\nIn our conversation, saying AERIS is your **AI companion** means it works as an ongoing, context-aware assistant rather than a one-off search box."
+          : ""
+      }`,
+      "",
+      "**Example:** A study companion helps you learn step by step; an AI companion remembers context, answers questions naturally, and helps solve problems.",
+    ].join("\n");
+  }
+
+  const glossary: Array<{ key: RegExp; hin: string; hi: string; en: string }> = [
+    {
+      key: /\bstop[- ]?loss\b/i,
+      hin: "**Stop-Loss** ek automatic safety order hota hai jo trade galat disha mein jaane par pehle se fix price par position close kar deta hai — taaki chhota loss bada nuksan na bane.",
+      hi: "**Stop-Loss** एक स्वचालित सुरक्षा नियम है जो कीमत तय स्तर से नीचे जाने पर ट्रेड बंद कर देता है ताकि बड़ा नुकसान न हो।",
+      en: "**Stop-Loss** is a pre-set exit order that automatically closes a losing trade at a chosen price so small losses stay controlled.",
+    },
+    {
+      key: /\bleverage\b/i,
+      hin: "**Leverage** ka matlab hai kam capital par broker se udhar buying power lekar badi position lena. Isse profit ke saath loss bhi utni hi tezi se badhta hai.",
+      hi: "**Leverage** का अर्थ कम पूंजी पर अधिक मात्रा में ट्रेड करने की सुविधा है, जिससे लाभ और जोखिम दोनों कई गुना बढ़ जाते हैं।",
+      en: "**Leverage** lets you control a larger position than your cash deposit alone, multiplying both potential gains and potential losses.",
+    },
+    {
+      key: /\blatency\b/i,
+      hin: "**Latency** ka matlab hai kisi request bhejne aur uska response aane ke beech lagne wala delay time (milliseconds mein).",
+      hi: "**Latency** का अर्थ किसी अनुरोध और उसके उत्तर के बीच लगने वाला समय (देरी) है।",
+      en: "**Latency** is the delay time between sending a request and receiving the first response.",
+    },
+  ];
+  const vocabHit = glossary.find((g) => g.key.test(termLower));
+  if (vocabHit) {
+    return isHi ? vocabHit.hi : isHin ? vocabHit.hin : vocabHit.en;
+  }
+
+  return null;
+}
+
 function buildDraftCommunicationReply(params: {
   prompt: string;
+  history?: ConversationTurnInput[];
   analysis: HumanCommunicationAnalysis;
   webResults?: WebSearchResult[];
 }): {
@@ -1627,8 +2186,17 @@ function buildDraftCommunicationReply(params: {
     };
   }
 
-  // 4. AERIS Identity Query ("Hi, tumhara naam kya hai?" / "What is your name?")
+  // 4. Identity Query ("Hi, tumhara naam kya hai?" / "What is your name?")
   if (analysis.isIdentityQuery) {
+    if (analysis.activeCompanion === "aether") {
+      return {
+        content: isHin
+          ? "Main AETHER Core hoon — central analytical intelligence jo is platform aur AERIS companion ko power karta hai."
+          : "I am AETHER Core, the central analytical intelligence powering this platform and the AERIS companion.",
+        usedKb: false,
+        usedWeb: false,
+      };
+    }
     return {
       content: langDef.identityReply,
       usedKb: false,
@@ -1636,8 +2204,17 @@ function buildDraftCommunicationReply(params: {
     };
   }
 
-  // 4b. AERIS Capabilities Query ("What can you do?" / "Tum kya kar sakti ho?" / "Tum kay kam kar sakti ho?" / "तुम क्या कर सकती हो?" / "तुला काय करता येतं?")
+  // 4b. Capabilities Query ("What can you do?" / "Tum kya kar sakti ho?" / "Tum kay kam kar sakti ho?" / "तुम क्या कर सकती हो?" / "तुला काय करता येतं?")
   if (analysis.isCapabilitiesQuery) {
+    if (analysis.activeCompanion === "aether") {
+      return {
+        content: isHin
+          ? "Main AETHER Core ke roop mein logical analysis, step-by-step reasoning, code architecture, mathematics, technical research, aur AERIS ke saath shared memory coordination mein madad kar sakta hoon."
+          : "As AETHER Core, I provide calm, structured analytical reasoning, technical architecture guidance, coding and debugging support, mathematics, and unified memory & knowledge synthesis.",
+        usedKb: false,
+        usedWeb: false,
+      };
+    }
     return {
       content: langDef.capabilitiesReply,
       usedKb: false,
@@ -1651,6 +2228,16 @@ function buildDraftCommunicationReply(params: {
     return {
       content: translationReply,
       usedKb: false,
+      usedWeb: false,
+    };
+  }
+
+  // 5b. Explicit Word/Term Meaning Query ("Companion se Kay matlab", "X ka matlab")
+  const meaningReply = formatMeaningQueryReply(analysis, params.history ?? []);
+  if (meaningReply) {
+    return {
+      content: meaningReply,
+      usedKb: true,
       usedWeb: false,
     };
   }
@@ -1781,7 +2368,7 @@ function buildDraftCommunicationReply(params: {
         usedWeb: false,
       };
     }
-    if (/^(bro+|bhai+|yaar+|dost+|buddy|mate|aeris|aether|hey bro|hi bro|hello bro|hi buddy|suno|oye|oyo?)[?!.,\s]*$/i.test(normLower)) {
+    if (/^(bro+|bhai+|yaar+|dost+|buddy|mate|aeris|aether|hey bro|hi bro|hello bro|hello bhai|hi bhai|hi buddy|suno|oye|oyo?)[?!.,\s]*$/i.test(normLower)) {
       return {
         content: isHin
           ? "Haan bro! Bolo, kya haal hai? 😄 Kya baat karni hai ya kis cheez mein help chahiye?"
@@ -1854,10 +2441,29 @@ function buildDraftCommunicationReply(params: {
     };
   }
 
-  // 10. AETHER & AETHER Brain Platform Query
+  // 10. AETHER & AETHER Brain Platform Query + Project Improvement Guidance
+  const projectImproveReply = formatProjectImprovementReply(analysis);
+  if (projectImproveReply) {
+    return {
+      content: projectImproveReply,
+      usedKb: true,
+      usedWeb: false,
+    };
+  }
+
   if (analysis.isBrainOrPlatformQuery) {
     return {
       content: formatAetherBrainReply(analysis),
+      usedKb: true,
+      usedWeb: false,
+    };
+  }
+
+  // 10b. Trading Subtopics (Risk assessment, Risk reduction, Intraday strategy, Simple confusion retry)
+  const tradingSubReply = formatTradingSubtopicReply(analysis);
+  if (tradingSubReply) {
+    return {
+      content: tradingSubReply,
       usedKb: true,
       usedWeb: false,
     };
@@ -1940,9 +2546,12 @@ function buildDraftCommunicationReply(params: {
 
   // 15. Natural Multilingual Greeting / How-Are-You / Casual Humor Fallback
   if (
-    /(元気ですか|how are you|kaise ho|kya haal|comment ça va|cómo estás|wie geht|tudo bem|come stai|كيف حالك|잘 지냈|कसे आहात|कशी आहेस)/i.test(
-      params.prompt
-    )
+    !analysis.resolvedTopic &&
+    (/(元気ですか|كيف حالك|잘 지냈|कसे आहात|कशी आहेस)/i.test(params.prompt) ||
+      /\b(how are you|kaise ho|kya haal|comment ça va|cómo estás|wie geht|tudo bem|come stai)\b/i.test(
+        normLower
+      )) &&
+    normLower.split(/\s+/).length <= 7
   ) {
     return {
       content: langDef.howAreYouReply,
@@ -1991,13 +2600,7 @@ function buildDraftCommunicationReply(params: {
   }
 
   return {
-    content: isHin
-      ? `Haan bro, samajh rahi hoon — **${cleanSubject}** ke baare mein tumhe exact kya jaanna ya seekhna hai? Thoda batao toh main seedha clear jawab doon.`
-      : isHi
-      ? `**${cleanSubject}** के बारे में आप क्या जानना या समझना चाहते हैं? थोड़ा स्पष्ट बताएं तो मैं सीधे सरल उत्तर दूँगी।`
-      : analysis.language === "mr"
-      ? `**${cleanSubject}** बद्दल तुम्हाला नेमकं काय जाणून घ्यायचं आहे? थोडक्यात सांगा म्हणजे मी लगेच स्पष्ट उत्तर देते.`
-      : `Got it — what specific thing about **${cleanSubject}** would you like me to explain or help you with?`,
+    content: synthesizeGeneralAnswer(params.prompt, analysis),
     usedKb: false,
     usedWeb: false,
   };
@@ -2008,6 +2611,7 @@ export function runConversationPipeline(params: {
   history?: ConversationTurnInput[];
   webResults?: WebSearchResult[];
   voiceIdentity?: string;
+  activeCompanion?: "aether" | "aeris";
   preferredDepth?: ExplanationDepthLevel;
   manualPreferredLocale?: string;
 }): ConversationPipelineResult {
@@ -2029,10 +2633,12 @@ export function runConversationPipeline(params: {
     history: params.history,
     preferredDepth: params.preferredDepth,
     manualPreferredLocale: params.manualPreferredLocale,
+    activeCompanion: params.activeCompanion,
   });
 
   const draft = buildDraftCommunicationReply({
     prompt: params.prompt,
+    history: params.history,
     analysis,
     webResults: params.webResults,
   });
@@ -2058,6 +2664,7 @@ export function generateIndependentCommunicationReply(params: {
   history?: ConversationTurnInput[];
   webResults?: WebSearchResult[];
   voiceIdentity?: string;
+  activeCompanion?: "aether" | "aeris";
   preferredDepth?: ExplanationDepthLevel;
   manualPreferredLocale?: string;
 }): {

@@ -73,6 +73,17 @@ interface ShockwaveRing {
   active: boolean;
 }
 
+interface EnergyStreamItem {
+  line: THREE.Line;
+  positions: Float32Array;
+  material: THREE.LineBasicMaterial;
+  tiltX: number;
+  tiltZ: number;
+  baseRadius: number;
+  phaseOffset: number;
+  speedMult: number;
+}
+
 function createCoreGlowTexture(): THREE.CanvasTexture {
   const size = 256;
   const canvas = document.createElement("canvas");
@@ -116,15 +127,21 @@ function createSoftParticleTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function disposeMaterialAndMaps(mat: THREE.Material): void {
+  const stdMat = mat as THREE.MeshStandardMaterial;
+  if (stdMat.map) stdMat.map.dispose();
+  mat.dispose();
+}
+
 function disposeObjectTree(obj: THREE.Object3D): void {
   obj.traverse((child) => {
     const mesh = child as THREE.Mesh;
     if (mesh.geometry) mesh.geometry.dispose();
     const mat = (mesh as { material?: THREE.Material | THREE.Material[] }).material;
     if (Array.isArray(mat)) {
-      mat.forEach((m) => m.dispose());
+      for (let i = 0; i < mat.length; i++) disposeMaterialAndMaps(mat[i]);
     } else if (mat) {
-      mat.dispose();
+      disposeMaterialAndMaps(mat);
     }
   });
 }
@@ -346,12 +363,57 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
     );
     root.add(nucleusMesh);
 
-    const plasmaMat = new THREE.ShaderMaterial({
+    // Deep abyssal dark-blue/black inner core shell for rich futuristic contrast
+    const abyssCoreMat = new THREE.ShaderMaterial({
       transparent: true,
+      depthWrite: true,
       uniforms: {
         uTime: { value: 0 },
         uEnergy: { value: 0.45 },
-        uOpacity: { value: 0.98 },
+        uOpacity: { value: 0.96 },
+        uAbyssColor: { value: new THREE.Color(0x020818) },
+        uVeinColor: { value: new THREE.Color(0x38bdf8) },
+      },
+      vertexShader: `
+        varying vec3 vNormal;
+        varying vec3 vPos;
+        void main() {
+          vNormal = normalize(normalMatrix * normal);
+          vPos = position;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vNormal;
+        varying vec3 vPos;
+        uniform float uTime;
+        uniform float uEnergy;
+        uniform float uOpacity;
+        uniform vec3 uAbyssColor;
+        uniform vec3 uVeinColor;
+        void main() {
+          float rim = pow(1.0 - abs(vNormal.z), 2.4);
+          float vein = sin(vPos.x * 16.0 + uTime * 2.5) * cos(vPos.y * 15.0 - uTime * 2.0) * sin(vPos.z * 16.0 + uTime * 2.2);
+          float veinMask = smoothstep(0.32, 0.78, vein);
+          vec3 col = mix(uAbyssColor, uVeinColor * 1.15, veinMask * (0.28 + uEnergy * 0.35) + rim * 0.55);
+          gl_FragColor = vec4(col, uOpacity);
+        }
+      `,
+    });
+    const abyssCoreMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.245, 32, 32),
+      abyssCoreMat
+    );
+    root.add(abyssCoreMesh);
+
+    const plasmaMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uTime: { value: 0 },
+        uEnergy: { value: 0.45 },
+        uOpacity: { value: 0.96 },
         uPrimaryColor: { value: new THREE.Color(0x38bdf8) },
         uSecondaryColor: { value: new THREE.Color(0xffffff) },
         uAccentColor: { value: new THREE.Color(0x818cf8) },
@@ -367,7 +429,7 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
                       * cos(position.y * 6.2 - uTime * 2.1)
                       * sin(position.z * 6.8 + uTime * 1.9);
           float harmonic = cos(position.y * 11.0 - uTime * 3.8) * sin(position.x * 9.5 + uTime * 3.1);
-          vec3 displaced = position + normal * ((pulse * 0.72 + harmonic * 0.28) * (0.015 + uEnergy * 0.032));
+          vec3 displaced = position + normal * ((pulse * 0.72 + harmonic * 0.28) * (0.015 + uEnergy * 0.034));
           vPos = displaced;
           gl_Position = projectionMatrix * modelViewMatrix * vec4(displaced, 1.0);
         }
@@ -386,23 +448,67 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
                        + cos(vPos.x * 8.5 - uTime * 2.6)
                        + sin(vPos.z * 9.5 + uTime * 3.0);
           float swirlB = sin(vPos.x * 14.0 - uTime * 4.4) * cos(vPos.z * 13.0 + uTime * 3.6);
-          float plasmaBand = smoothstep(-1.1, 1.7, swirlA + swirlB * 0.55 + uEnergy * 0.7);
-          float centerHot = pow(abs(vNormal.z), 1.4);
-          float rim = pow(1.0 - abs(vNormal.z), 2.15);
-          vec3 baseCol = mix(uPrimaryColor * 0.86, uAccentColor * 1.15, smoothstep(-0.6, 0.8, swirlB) * 0.35);
-          vec3 col = mix(baseCol, uSecondaryColor * 1.38, clamp(centerHot * 0.76 + plasmaBand * 0.44, 0.0, 1.0));
-          col += mix(uSecondaryColor, uAccentColor, 0.25) * rim * (0.5 + uEnergy * 0.55);
-          gl_FragColor = vec4(col, uOpacity);
+          float plasmaBand = smoothstep(-0.95, 1.65, swirlA + swirlB * 0.55 + uEnergy * 0.7);
+          float centerHot = pow(abs(vNormal.z), 1.5);
+          float rim = pow(1.0 - abs(vNormal.z), 2.1);
+          vec3 baseCol = mix(uPrimaryColor * 0.75, uAccentColor * 1.15, smoothstep(-0.6, 0.8, swirlB) * 0.38);
+          vec3 col = mix(baseCol, uSecondaryColor * 1.38, clamp(centerHot * 0.65 + plasmaBand * 0.48, 0.0, 1.0));
+          col += mix(uSecondaryColor, uAccentColor, 0.25) * rim * (0.55 + uEnergy * 0.6);
+          float alpha = clamp((plasmaBand * 0.55 + rim * 0.65 + centerHot * 0.35) * uOpacity, 0.0, 1.0);
+          gl_FragColor = vec4(col, alpha);
         }
       `,
     });
     const plasmaCoreMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(0.32, 40, 40),
+      new THREE.SphereGeometry(0.33, 40, 40),
       plasmaMat
     );
     root.add(plasmaCoreMesh);
 
-    // 2. Outer Volumetric Fresnel Plasma Shell + Radial Energy Wave Disc
+    // 2. Dual Volumetric Fresnel Plasma Shells + Radial Energy Wave Disc
+    const innerFresnelMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.FrontSide,
+      uniforms: {
+        uTime: { value: 0 },
+        uPower: { value: 2.6 },
+        uColor: { value: new THREE.Color(0xbae6fd) },
+        uAccent: { value: new THREE.Color(0x38bdf8) },
+        uOpacity: { value: 0.55 },
+      },
+      vertexShader: `
+        varying vec3 vViewNormal;
+        varying vec3 vLocalPos;
+        void main() {
+          vViewNormal = normalize(normalMatrix * normal);
+          vLocalPos = position;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vViewNormal;
+        varying vec3 vLocalPos;
+        uniform float uTime;
+        uniform float uPower;
+        uniform vec3 uColor;
+        uniform vec3 uAccent;
+        uniform float uOpacity;
+        void main() {
+          float fresnel = pow(1.0 - clamp(abs(vViewNormal.z), 0.0, 1.0), uPower);
+          float helix = 0.5 + 0.5 * sin(vLocalPos.x * 14.0 + vLocalPos.y * 16.0 + uTime * 5.0);
+          vec3 col = mix(uAccent, uColor, helix * 0.6);
+          gl_FragColor = vec4(col, fresnel * uOpacity);
+        }
+      `,
+    });
+    const innerFresnelShellMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.46, 32, 32),
+      innerFresnelMat
+    );
+    root.add(innerFresnelShellMesh);
+
     const fresnelMat = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
@@ -540,8 +646,10 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
         disposeObjectTree(ch);
       }
       plasmaCoreMesh.visible = true;
+      abyssCoreMesh.visible = true;
       nucleusMesh.visible = true;
       coronaSprite.visible = true;
+      innerFresnelShellMesh.visible = true;
       fresnelShellMesh.visible = true;
 
       if (!coreData) {
@@ -569,6 +677,7 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
           const plane = new THREE.Mesh(new THREE.CircleGeometry(0.45, 48), mat);
           customCoreGroup.add(plane);
           plasmaCoreMesh.visible = false;
+          abyssCoreMesh.visible = false;
           nucleusMesh.visible = false;
           coronaSprite.visible = false;
           setModelTypeAttr("image");
@@ -583,6 +692,7 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
           fitCoreAsset(gltf.scene, 0.88);
           customCoreGroup.add(gltf.scene);
           plasmaCoreMesh.visible = false;
+          abyssCoreMesh.visible = false;
           nucleusMesh.visible = false;
           coronaSprite.visible = false;
           setModelTypeAttr("glb");
@@ -593,6 +703,7 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
         }
       } catch {
         plasmaCoreMesh.visible = true;
+        abyssCoreMesh.visible = true;
         nucleusMesh.visible = true;
         coronaSprite.visible = true;
         setModelTypeAttr("procedural");
@@ -762,6 +873,40 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
       });
     }
 
+    // 4B. Curved Luminous Magnetic Energy Streams
+    const streamsGroup = new THREE.Group();
+    root.add(streamsGroup);
+    const maxEnergyStreams = 6;
+    const streamSegments = 40;
+    const energyStreams: EnergyStreamItem[] = [];
+    for (let i = 0; i < maxEnergyStreams; i++) {
+      const posArr = new Float32Array((streamSegments + 1) * 3);
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.BufferAttribute(posArr, 3));
+      const mat = new THREE.LineBasicMaterial({
+        color: i % 2 === 0 ? 0xe0f2fe : 0x38bdf8,
+        transparent: true,
+        opacity: 0.72,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const line = new THREE.Line(geo, mat);
+      const tiltX = ((i % 3) - 1) * 0.55 + (i >= 3 ? 0.28 : -0.18);
+      const tiltZ = ((i % 2 === 0 ? 1 : -1) * (0.35 + i * 0.14));
+      line.rotation.set(tiltX, 0, tiltZ);
+      streamsGroup.add(line);
+      energyStreams.push({
+        line,
+        positions: posArr,
+        material: mat,
+        tiltX,
+        tiltZ,
+        baseRadius: 0.41 + (i % 3) * 0.085,
+        phaseOffset: i * 1.15,
+        speedMult: (i % 2 === 0 ? 1 : -1) * (0.85 + i * 0.12),
+      });
+    }
+
     // 5. Shockwave Burst Rings
     const shockwaves: ShockwaveRing[] = [];
     for (let i = 0; i < 2; i++) {
@@ -794,15 +939,21 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
       slot.mesh.visible = true;
     };
 
-    // 6. Dual Glowing Soft-Sprite Particle Fields (Flowing Orbital + Ascending Ambient)
+    // 6. Dual Glowing Soft-Sprite Particle Fields + Velocity-Aligned Particle Trails
     const particlesGroup = new THREE.Group();
     root.add(particlesGroup);
 
     const maxOrbitalParticles = 160;
+    const maxTrailSegments = 6;
+    const historyDepth = maxTrailSegments + 1;
     const orbitalPositions = new Float32Array(maxOrbitalParticles * 3);
     const orbitalAngles = new Float32Array(maxOrbitalParticles);
     const orbitalRadii = new Float32Array(maxOrbitalParticles);
     const orbitalElev = new Float32Array(maxOrbitalParticles);
+    const trailHistX = new Float32Array(maxOrbitalParticles * historyDepth);
+    const trailHistY = new Float32Array(maxOrbitalParticles * historyDepth);
+    const trailHistZ = new Float32Array(maxOrbitalParticles * historyDepth);
+
     for (let i = 0; i < maxOrbitalParticles; i++) {
       const theta = (i / maxOrbitalParticles) * Math.PI * 12;
       const phi = Math.acos(1 - 2 * ((i + 0.5) / maxOrbitalParticles));
@@ -810,9 +961,17 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
       orbitalAngles[i] = theta;
       orbitalRadii[i] = Math.sin(phi) * r;
       orbitalElev[i] = Math.cos(phi) * r * 0.82;
-      orbitalPositions[i * 3] = Math.cos(theta) * orbitalRadii[i];
-      orbitalPositions[i * 3 + 1] = orbitalElev[i];
-      orbitalPositions[i * 3 + 2] = Math.sin(theta) * orbitalRadii[i];
+      const px = Math.cos(theta) * orbitalRadii[i];
+      const py = orbitalElev[i];
+      const pz = Math.sin(theta) * orbitalRadii[i];
+      orbitalPositions[i * 3] = px;
+      orbitalPositions[i * 3 + 1] = py;
+      orbitalPositions[i * 3 + 2] = pz;
+      for (let h = 0; h < historyDepth; h++) {
+        trailHistX[i * historyDepth + h] = px;
+        trailHistY[i * historyDepth + h] = py;
+        trailHistZ[i * historyDepth + h] = pz;
+      }
     }
     const orbitalGeo = new THREE.BufferGeometry();
     orbitalGeo.setAttribute(
@@ -831,6 +990,23 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
     });
     const orbitalPoints = new THREE.Points(orbitalGeo, orbitalParticleMat);
     particlesGroup.add(orbitalPoints);
+
+    // Pre-allocated Particle Trails (LineSegments)
+    const maxTrailVerts = maxOrbitalParticles * maxTrailSegments * 2;
+    const trailPositions = new Float32Array(maxTrailVerts * 3);
+    const trailColors = new Float32Array(maxTrailVerts * 3);
+    const trailGeo = new THREE.BufferGeometry();
+    trailGeo.setAttribute("position", new THREE.BufferAttribute(trailPositions, 3));
+    trailGeo.setAttribute("color", new THREE.BufferAttribute(trailColors, 3));
+    const trailMat = new THREE.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.68,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const orbitalTrails = new THREE.LineSegments(trailGeo, trailMat);
+    particlesGroup.add(orbitalTrails);
 
     const maxAmbientParticles = 110;
     const ambientPositions = new Float32Array(maxAmbientParticles * 3);
@@ -861,7 +1037,7 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
 
     // 7. OrbitControls
     const controls = new OrbitControls(camera, canvas);
-    controls.enableDamping = true;
+    controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.065;
     controls.enablePan = false;
     controls.enableZoom = true;
@@ -874,10 +1050,12 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
     controls.saveState();
 
     let isDragging = false;
-    let cameraPresetGoal: { pos: THREE.Vector3; target: THREE.Vector3 } | null = null;
+    let cameraPresetGoalActive = false;
+    const cameraGoalPos = new THREE.Vector3(...initPose.pos);
+    const cameraGoalTarget = new THREE.Vector3(...initPose.target);
     const onControlStart = () => {
       isDragging = true;
-      cameraPresetGoal = null;
+      cameraPresetGoalActive = false;
     };
     const onControlEnd = () => {
       isDragging = false;
@@ -885,13 +1063,21 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
     controls.addEventListener("start", onControlStart);
     controls.addEventListener("end", onControlEnd);
 
+    if (!isSoftwareGl) {
+      try {
+        renderer.compile(scene, camera);
+      } catch {
+        // Non-fatal shader pre-warm fallback
+      }
+    }
+
     const handleResize = () => {
       if (disposed || !container) return;
       const w = Math.max(260, container.clientWidth);
       const h = Math.max(240, container.clientHeight);
       const asp = w / h;
       camera.aspect = asp;
-      if (!isDragging && !cameraPresetGoal) {
+      if (!isDragging && !cameraPresetGoalActive) {
         const pose = getCoreCameraPose(livePropsRef.current.cameraPreset, asp);
         const idealDist = Math.hypot(...pose.pos);
         if (Math.abs(camera.position.length() - idealDist) < 1.35) {
@@ -908,13 +1094,49 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
         : null;
     ro?.observe(container);
 
-    // Pre-allocated animation targets (zero per-frame heap allocations)
+    // Pre-allocated animation targets & continuously damped state scalars (zero per-frame heap allocations)
     const clock = new THREE.Clock();
     const currentPrimary = new THREE.Color(0x38bdf8);
     const currentSecondary = new THREE.Color(0xe0f2fe);
+    const currentAbyss = new THREE.Color(0x020818);
     const targetPrimary = new THREE.Color(0x38bdf8);
     const targetSecondary = new THREE.Color(0xe0f2fe);
+    const targetAbyss = new THREE.Color(0x020818);
     const accentBlend = new THREE.Color(0x818cf8);
+
+    const initParams = getCoreOrbStateParams(livePropsRef.current.activity, 0);
+    const frameParams = { ...initParams };
+    let cachedBudgetIsMobile = (container?.clientWidth ?? 640) < 640;
+    let cachedBudgetQuality = livePropsRef.current.animationSettings.quality;
+    let cachedBudgetAutoAdapt = livePropsRef.current.animationSettings.autoAdaptMobile;
+    let cachedFxParticles = livePropsRef.current.animationSettings.effects.particles;
+    let cachedFxRings = livePropsRef.current.animationSettings.effects.orbitalRings;
+    let cachedFxLightning = livePropsRef.current.animationSettings.effects.lightningWaves;
+    let cachedFxWings = livePropsRef.current.animationSettings.effects.energyWings;
+    let cachedFxScan = livePropsRef.current.animationSettings.effects.scanSweep;
+    let cachedFxExpr = livePropsRef.current.animationSettings.effects.facialExpressions;
+    let cachedBudget = resolveAnimationBudget(
+      livePropsRef.current.animationSettings,
+      cachedBudgetIsMobile,
+      isSoftwareGl
+    );
+
+    let dampedPulseSpeed = initParams.pulseSpeed;
+    let dampedPulseDepth = initParams.pulseDepth;
+    let dampedRingSpeed = initParams.ringSpeedMult;
+    let dampedArcEnergy = initParams.arcEnergy;
+    let dampedArcSpeed = initParams.arcSpeed;
+    let dampedShockRate = initParams.shockwaveRate;
+    let dampedScaleBias = initParams.scaleBias;
+    let dampedRiseSpeed = initParams.particleRiseSpeed;
+    let dampedCoreOpacity = initParams.coreOpacity;
+    let dampedFresnelPower = initParams.fresnelPower;
+
+    let pulsePhase = 0;
+    let ringPhase = 0;
+    let arcPhase = 0;
+    let streamPhase = 0;
+    let trailCursor = 0;
 
     let smoothAmp = 0;
     let activationLevel = 0.4;
@@ -986,11 +1208,31 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
         animationSettings: animCfg,
       } = livePropsRef.current;
 
-      const budget = resolveAnimationBudget(
-        animCfg,
-        (container?.clientWidth ?? 640) < 640,
-        isSoftwareGl
-      );
+      const isMobileNow = (container?.clientWidth ?? 640) < 640;
+      const fxNow = animCfg.effects;
+      if (
+        isMobileNow !== cachedBudgetIsMobile ||
+        animCfg.quality !== cachedBudgetQuality ||
+        animCfg.autoAdaptMobile !== cachedBudgetAutoAdapt ||
+        fxNow.particles !== cachedFxParticles ||
+        fxNow.orbitalRings !== cachedFxRings ||
+        fxNow.lightningWaves !== cachedFxLightning ||
+        fxNow.energyWings !== cachedFxWings ||
+        fxNow.scanSweep !== cachedFxScan ||
+        fxNow.facialExpressions !== cachedFxExpr
+      ) {
+        cachedBudgetIsMobile = isMobileNow;
+        cachedBudgetQuality = animCfg.quality;
+        cachedBudgetAutoAdapt = animCfg.autoAdaptMobile;
+        cachedFxParticles = fxNow.particles;
+        cachedFxRings = fxNow.orbitalRings;
+        cachedFxLightning = fxNow.lightningWaves;
+        cachedFxWings = fxNow.energyWings;
+        cachedFxScan = fxNow.scanSweep;
+        cachedFxExpr = fxNow.facialExpressions;
+        cachedBudget = resolveAnimationBudget(animCfg, isMobileNow, isSoftwareGl);
+      }
+      const budget = cachedBudget;
 
       if (isSoftwareGl || budget.tier === "low") {
         const now = performance.now();
@@ -1007,40 +1249,45 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
 
       ringsGroup.visible = budget.enableOrbitalRings;
       lightningGroup.visible = budget.enableLightning;
+      streamsGroup.visible = budget.enableOrbitalRings || budget.enableLightning;
       particlesGroup.visible = budget.enableParticles;
       waveDiscMesh.visible = budget.enableOrbitalRings || budget.enableScanSweep;
       containmentRingGroup.visible = budget.enableOrbitalRings || budget.enableLightning;
 
       orbitalGeo.setDrawRange(0, budget.orbitalParticleCount);
       ambientGeo.setDrawRange(0, budget.ambientParticleCount);
+      trailGeo.setDrawRange(
+        0,
+        budget.orbitalParticleCount * budget.particleTrailSegments * 2
+      );
 
       if (curResetSignal !== lastResetSignal) {
         lastResetSignal = curResetSignal;
         const asp = camera.aspect || 1;
         const pose = getCoreCameraPose(curPreset, asp);
         controls.reset();
-        camera.position.set(...pose.pos);
-        controls.target.set(...pose.target);
+        camera.position.set(pose.pos[0], pose.pos[1], pose.pos[2]);
+        controls.target.set(pose.target[0], pose.target[1], pose.target[2]);
         controls.update();
-        cameraPresetGoal = null;
+        cameraPresetGoalActive = false;
       } else if (curPreset !== lastPreset) {
         lastPreset = curPreset;
         const asp = camera.aspect || 1;
         const pose = getCoreCameraPose(curPreset, asp);
-        cameraPresetGoal = {
-          pos: new THREE.Vector3(...pose.pos),
-          target: new THREE.Vector3(...pose.target),
-        };
+        cameraGoalPos.set(pose.pos[0], pose.pos[1], pose.pos[2]);
+        cameraGoalTarget.set(pose.target[0], pose.target[1], pose.target[2]);
+        cameraPresetGoalActive = true;
       }
 
-      if (cameraPresetGoal && !isDragging) {
-        camera.position.lerp(cameraPresetGoal.pos, Math.min(1, delta * 6.5));
-        controls.target.lerp(cameraPresetGoal.target, Math.min(1, delta * 6.5));
+      if (cameraPresetGoalActive && !isDragging) {
+        const alpha = Math.min(1, delta * 6.5);
+        camera.position.lerp(cameraGoalPos, alpha);
+        controls.target.lerp(cameraGoalTarget, alpha);
         if (
-          camera.position.distanceTo(cameraPresetGoal.pos) < 0.03 &&
-          controls.target.distanceTo(cameraPresetGoal.target) < 0.02
+          camera.position.distanceTo(cameraGoalPos) < 0.03 &&
+          controls.target.distanceTo(cameraGoalTarget) < 0.02
         ) {
-          cameraPresetGoal = null;
+          cameraPresetGoalActive = false;
         }
       }
 
@@ -1059,14 +1306,34 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
         delta
       );
 
-      const targetAmp = act === "speaking" ? Math.max(rawAmp, 0.16) : rawAmp;
+      const targetAmp = act === "speaking" ? Math.max(rawAmp, 0.14) : rawAmp;
       smoothAmp = THREE.MathUtils.damp(smoothAmp, targetAmp, 14, delta);
 
-      const params = getCoreOrbStateParams(act, smoothAmp);
+      const params = getCoreOrbStateParams(act, smoothAmp, frameParams);
+      const stateDamp = 6.5;
+      dampedPulseSpeed = THREE.MathUtils.damp(dampedPulseSpeed, params.pulseSpeed, stateDamp, delta);
+      dampedPulseDepth = THREE.MathUtils.damp(dampedPulseDepth, params.pulseDepth, stateDamp, delta);
+      dampedRingSpeed = THREE.MathUtils.damp(dampedRingSpeed, params.ringSpeedMult, stateDamp, delta);
+      dampedArcEnergy = THREE.MathUtils.damp(dampedArcEnergy, params.arcEnergy, stateDamp, delta);
+      dampedArcSpeed = THREE.MathUtils.damp(dampedArcSpeed, params.arcSpeed, stateDamp, delta);
+      dampedShockRate = THREE.MathUtils.damp(dampedShockRate, params.shockwaveRate, stateDamp, delta);
+      dampedScaleBias = THREE.MathUtils.damp(dampedScaleBias, params.scaleBias, stateDamp, delta);
+      dampedRiseSpeed = THREE.MathUtils.damp(dampedRiseSpeed, params.particleRiseSpeed, stateDamp, delta);
+      dampedCoreOpacity = THREE.MathUtils.damp(dampedCoreOpacity, params.coreOpacity, stateDamp, delta);
+      dampedFresnelPower = THREE.MathUtils.damp(dampedFresnelPower, params.fresnelPower, stateDamp, delta);
+
+      // Monotonic phase integration prevents any visual flicker or phase jump on state switches
+      pulsePhase += delta * dampedPulseSpeed;
+      ringPhase += delta * dampedRingSpeed;
+      arcPhase += delta * (7.2 + dampedArcSpeed * 1.15);
+      streamPhase += delta * (1.8 + dampedRingSpeed * 1.35 + smoothAmp * 2.2);
+
       targetPrimary.setHex(params.primaryHex);
       targetSecondary.setHex(params.secondaryHex);
-      currentPrimary.lerp(targetPrimary, Math.min(1, delta * 6));
-      currentSecondary.lerp(targetSecondary, Math.min(1, delta * 6));
+      targetAbyss.setHex(params.abyssColorHex);
+      currentPrimary.lerp(targetPrimary, Math.min(1, delta * 5.5));
+      currentSecondary.lerp(targetSecondary, Math.min(1, delta * 5.5));
+      currentAbyss.lerp(targetAbyss, Math.min(1, delta * 5.5));
       accentBlend.copy(currentPrimary).lerp(currentSecondary, 0.42);
 
       currentRotRad = THREE.MathUtils.damp(
@@ -1106,35 +1373,49 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
         : 0.9;
       controls.update();
 
-      // Core plasma, nucleus, sprite corona, wave disc & Fresnel shell
-      const breathing =
-        params.scaleBias +
-        Math.sin(elapsed * params.pulseSpeed) * params.pulseDepth;
+      // Core plasma, abyssal inner sphere, nucleus, sprite corona, wave disc & dual Fresnel shells
+      const breathing = dampedScaleBias + Math.sin(pulsePhase) * dampedPulseDepth;
       const energyLevel =
         (0.28 + smoothAmp * 0.95 + (act === "thinking" || act === "working" ? 0.55 : 0)) *
         activationLevel;
 
-      nucleusMesh.scale.setScalar(0.92 + smoothAmp * 0.32 + Math.sin(elapsed * 4.2) * 0.06);
+      abyssCoreMesh.scale.setScalar(breathing * 0.96);
+      abyssCoreMesh.rotation.y -= delta * 0.32 * dampedRingSpeed;
+      abyssCoreMat.uniforms.uTime.value = elapsed;
+      abyssCoreMat.uniforms.uEnergy.value = energyLevel;
+      abyssCoreMat.uniforms.uOpacity.value = (isDormant ? 0.85 : 0.98) * activationLevel;
+      abyssCoreMat.uniforms.uAbyssColor.value.copy(currentAbyss);
+      abyssCoreMat.uniforms.uVeinColor.value.copy(currentPrimary);
+
+      nucleusMesh.scale.setScalar(0.92 + smoothAmp * 0.32 + Math.sin(pulsePhase * 1.4) * 0.06);
       nucleusMat.color.copy(currentSecondary);
       nucleusMat.opacity = (isDormant ? 0.4 : 0.94) * activationLevel;
 
       plasmaCoreMesh.scale.setScalar(breathing);
-      plasmaCoreMesh.rotation.y += delta * 0.48 * params.ringSpeedMult;
+      plasmaCoreMesh.rotation.y += delta * 0.48 * dampedRingSpeed;
       plasmaMat.uniforms.uTime.value = elapsed;
       plasmaMat.uniforms.uEnergy.value = energyLevel;
-      plasmaMat.uniforms.uOpacity.value = params.coreOpacity * activationLevel;
+      plasmaMat.uniforms.uOpacity.value = dampedCoreOpacity * activationLevel;
       plasmaMat.uniforms.uPrimaryColor.value.copy(currentPrimary);
       plasmaMat.uniforms.uSecondaryColor.value.copy(currentSecondary);
       plasmaMat.uniforms.uAccentColor.value.copy(accentBlend);
 
-      const coronaScale = (1.1 + smoothAmp * 0.28 + Math.sin(elapsed * 2.8) * 0.05) * activationLevel;
+      const coronaScale = (1.1 + smoothAmp * 0.28 + Math.sin(pulsePhase * 0.9) * 0.05) * activationLevel;
       coronaSprite.scale.set(coronaScale, coronaScale, 1);
       coronaSpriteMat.color.copy(currentSecondary);
       coronaSpriteMat.opacity = (isDormant ? 0.42 : 0.94) * activationLevel;
 
+      innerFresnelShellMesh.scale.setScalar((breathing * 1.03 + smoothAmp * 0.06) * activationLevel);
+      innerFresnelShellMesh.rotation.y -= delta * 0.28 * dampedRingSpeed;
+      innerFresnelMat.uniforms.uTime.value = elapsed;
+      innerFresnelMat.uniforms.uPower.value = dampedFresnelPower * 1.15;
+      innerFresnelMat.uniforms.uColor.value.copy(currentSecondary);
+      innerFresnelMat.uniforms.uAccent.value.copy(currentPrimary);
+      innerFresnelMat.uniforms.uOpacity.value = (isDormant ? 0.18 : 0.48 + smoothAmp * 0.25) * activationLevel;
+
       fresnelShellMesh.scale.setScalar((breathing * 1.06 + smoothAmp * 0.09) * activationLevel);
       fresnelMat.uniforms.uTime.value = elapsed;
-      fresnelMat.uniforms.uPower.value = params.fresnelPower;
+      fresnelMat.uniforms.uPower.value = dampedFresnelPower;
       fresnelMat.uniforms.uColor.value.copy(currentPrimary);
       fresnelMat.uniforms.uAccent.value.copy(accentBlend);
       fresnelMat.uniforms.uOpacity.value =
@@ -1145,11 +1426,11 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
       waveDiscMat.uniforms.uColor.value.copy(currentPrimary);
       waveDiscMat.uniforms.uOpacity.value =
         (isDormant ? 0.1 : 0.36 + smoothAmp * 0.35) * activationLevel;
-      waveDiscMesh.rotation.z = elapsed * 0.24 * params.ringSpeedMult;
+      waveDiscMesh.rotation.z = ringPhase * 0.24;
 
       containmentRingGroup.quaternion.copy(camera.quaternion);
-      containmentRingGroup.rotateZ(elapsed * 0.16 * params.ringSpeedMult);
-      const ringPulse = 1 + smoothAmp * 0.07 + Math.sin(elapsed * 2.4) * 0.015;
+      containmentRingGroup.rotateZ(ringPhase * 0.16);
+      const ringPulse = 1 + smoothAmp * 0.07 + Math.sin(pulsePhase * 0.85) * 0.015;
       primaryContainmentRing.scale.setScalar(ringPulse);
       innerContainmentRing.scale.setScalar(ringPulse);
       outerHaloRing.scale.setScalar(ringPulse * 1.015);
@@ -1160,7 +1441,7 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
       outerHaloMat.color.copy(accentBlend);
       outerHaloMat.opacity = (isDormant ? 0.14 : 0.46) * activationLevel;
 
-      customCoreGroup.rotation.y += delta * 0.4 * params.ringSpeedMult;
+      customCoreGroup.rotation.y += delta * 0.4 * dampedRingSpeed;
       coreLight.color.copy(currentPrimary);
       coreLight.intensity = (isDormant ? 1.1 : 2.9 + smoothAmp * 2.4) * activationLevel;
 
@@ -1168,10 +1449,10 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
       if (budget.enableOrbitalRings) {
         for (let i = 0; i < orbitalRings.length; i++) {
           const item = orbitalRings[i];
-          item.group.rotation.z += delta * item.speedZ * params.ringSpeedMult;
+          item.group.rotation.z += delta * item.speedZ * dampedRingSpeed;
           item.group.rotation.y =
             item.baseRy +
-            elapsed * item.speedY * params.ringSpeedMult * 0.35 +
+            ringPhase * item.speedY * 0.35 +
             Math.sin(elapsed * item.wobbleFreq + i) * item.wobbleAmp;
           item.group.rotation.x =
             item.baseRx + Math.cos(elapsed * item.wobbleFreq * 0.8 + i * 1.2) * item.wobbleAmp * 0.7;
@@ -1186,17 +1467,42 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
         }
       }
 
+      // Curved luminous magnetic energy streams
+      if (streamsGroup.visible) {
+        for (let sIdx = 0; sIdx < energyStreams.length; sIdx++) {
+          const stream = energyStreams[sIdx];
+          const isVisible = sIdx < budget.energyStreamCount;
+          stream.line.visible = isVisible;
+          if (!isVisible) continue;
+          const arr = stream.positions;
+          for (let p = 0; p <= streamSegments; p++) {
+            const u = p / streamSegments;
+            const theta = u * Math.PI * 2;
+            const envelope = 1 + 0.12 * Math.sin(theta * 3 + streamPhase * stream.speedMult + stream.phaseOffset);
+            const r = stream.baseRadius * envelope * (1 + smoothAmp * 0.1);
+            const yWave = Math.sin(theta * 2 - streamPhase * 1.15 + stream.phaseOffset) * (0.14 + smoothAmp * 0.08);
+            arr[p * 3] = Math.cos(theta) * r;
+            arr[p * 3 + 1] = yWave;
+            arr[p * 3 + 2] = Math.sin(theta) * r;
+          }
+          const attr = stream.line.geometry.getAttribute("position") as THREE.BufferAttribute;
+          attr.needsUpdate = true;
+          stream.line.rotation.y += delta * 0.42 * stream.speedMult * dampedRingSpeed;
+          stream.material.color.copy(sIdx % 2 === 0 ? currentSecondary : currentPrimary);
+          stream.material.opacity = (isDormant ? 0.14 : 0.48 + smoothAmp * 0.35) * activationLevel;
+        }
+      }
+
       // Smooth fluid branching electrical lightning filaments + containment loops
       if (budget.enableLightning) {
-        const boltJitter = (0.036 + params.arcEnergy * 1.38 + smoothAmp * 0.042) * activationLevel;
-        const arcPhase = elapsed * (7.5 + params.arcSpeed * 1.15);
+        const boltJitter = (0.036 + dampedArcEnergy * 1.38 + smoothAmp * 0.042) * activationLevel;
 
         for (let b = 0; b < radialBolts.length; b++) {
           const bolt = radialBolts[b];
           const arr = bolt.positions;
           const dir = b % 2 === 0 ? 1 : -1;
-          const cosT = Math.cos(bolt.angleTheta + elapsed * 0.22 * dir);
-          const sinT = Math.sin(bolt.angleTheta + elapsed * 0.22 * dir);
+          const cosT = Math.cos(bolt.angleTheta + ringPhase * 0.22 * dir);
+          const sinT = Math.sin(bolt.angleTheta + ringPhase * 0.22 * dir);
           const cosP = Math.cos(bolt.anglePhi + Math.sin(elapsed * 0.9 + bolt.phase) * 0.06);
           const sinP = Math.sin(bolt.anglePhi + Math.sin(elapsed * 0.9 + bolt.phase) * 0.06);
 
@@ -1235,27 +1541,27 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
           for (let s = 0; s <= arcSegments; s++) {
             const theta = (s / arcSegments) * Math.PI * 2;
             const wave =
-              Math.sin(theta * 7 + elapsed * params.arcSpeed + arc.phaseOffset) *
-                params.arcEnergy * 1.05 +
-              Math.cos(theta * 13 - elapsed * params.arcSpeed * 1.35) *
-                params.arcEnergy *
+              Math.sin(theta * 7 + arcPhase * 0.45 + arc.phaseOffset) *
+                dampedArcEnergy * 1.05 +
+              Math.cos(theta * 13 - arcPhase * 0.6) *
+                dampedArcEnergy *
                 0.52;
             const r = arc.baseRadius * (1 + smoothAmp * 0.1) + wave;
             arr[s * 3] = Math.cos(theta) * r;
-            arr[s * 3 + 1] = Math.sin(theta * 5 + elapsed * params.arcSpeed) * params.arcEnergy;
+            arr[s * 3 + 1] = Math.sin(theta * 5 + arcPhase * 0.45) * dampedArcEnergy;
             arr[s * 3 + 2] = Math.sin(theta) * r;
           }
           const attr = arc.line.geometry.getAttribute("position") as THREE.BufferAttribute;
           attr.needsUpdate = true;
-          arc.line.rotation.y += delta * (0.7 + a * 0.35) * (a % 2 === 0 ? 1 : -1) * params.ringSpeedMult;
+          arc.line.rotation.y += delta * (0.7 + a * 0.35) * (a % 2 === 0 ? 1 : -1) * dampedRingSpeed;
           arc.material.color.copy(currentSecondary);
           arc.material.opacity = (isDormant ? 0.14 : 0.56 + smoothAmp * 0.35) * activationLevel;
         }
       }
 
       // Periodic Shockwaves
-      shockwaveCooldown -= delta * params.shockwaveRate;
-      if (shockwaveCooldown <= 0 && params.shockwaveRate > 0.35) {
+      shockwaveCooldown -= delta * dampedShockRate;
+      if (shockwaveCooldown <= 0 && dampedShockRate > 0.35) {
         triggerShockwave();
         shockwaveCooldown = 1.25;
       }
@@ -1273,26 +1579,65 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
         }
       }
 
-      // Flowing Orbital + Ascending Soft-Sprite Energy Particles
+      // Flowing Orbital + Ascending Soft-Sprite Energy Particles + Velocity-Aligned Trails
       if (budget.enableParticles) {
         const orbAttr = orbitalGeo.getAttribute("position") as THREE.BufferAttribute;
-        const orbSpeed = delta * (0.38 + smoothAmp * 0.55) * params.ringSpeedMult;
+        const trailPosAttr = trailGeo.getAttribute("position") as THREE.BufferAttribute;
+        const trailColAttr = trailGeo.getAttribute("color") as THREE.BufferAttribute;
+        const orbSpeed = delta * (0.38 + smoothAmp * 0.55) * dampedRingSpeed;
+        const trailSegs = budget.particleTrailSegments;
+        trailCursor = (trailCursor + 1) % historyDepth;
+
         for (let i = 0; i < budget.orbitalParticleCount; i++) {
           const a = orbitalAngles[i] + orbSpeed * (i % 2 === 0 ? 1 : -0.72);
           orbitalAngles[i] = a;
           const r = orbitalRadii[i] * (1 + Math.sin(elapsed * 1.4 + i) * 0.04);
-          orbitalPositions[i * 3] = Math.cos(a) * r;
-          orbitalPositions[i * 3 + 1] = orbitalElev[i] + Math.sin(elapsed * 1.7 + i * 0.4) * 0.04;
-          orbitalPositions[i * 3 + 2] = Math.sin(a) * r;
+          const px = Math.cos(a) * r;
+          const py = orbitalElev[i] + Math.sin(elapsed * 1.7 + i * 0.4) * 0.04;
+          const pz = Math.sin(a) * r;
+          orbitalPositions[i * 3] = px;
+          orbitalPositions[i * 3 + 1] = py;
+          orbitalPositions[i * 3 + 2] = pz;
+
+          const baseHist = i * historyDepth;
+          trailHistX[baseHist + trailCursor] = px;
+          trailHistY[baseHist + trailCursor] = py;
+          trailHistZ[baseHist + trailCursor] = pz;
+
+          for (let seg = 0; seg < trailSegs; seg++) {
+            const hA = (trailCursor - seg + historyDepth) % historyDepth;
+            const hB = (trailCursor - seg - 1 + historyDepth) % historyDepth;
+            const vIdx = (i * trailSegs + seg) * 6;
+            trailPositions[vIdx] = trailHistX[baseHist + hA];
+            trailPositions[vIdx + 1] = trailHistY[baseHist + hA];
+            trailPositions[vIdx + 2] = trailHistZ[baseHist + hA];
+            trailPositions[vIdx + 3] = trailHistX[baseHist + hB];
+            trailPositions[vIdx + 4] = trailHistY[baseHist + hB];
+            trailPositions[vIdx + 5] = trailHistZ[baseHist + hB];
+
+            const fadeA = 1 - seg / trailSegs;
+            const fadeB = 1 - (seg + 1) / trailSegs;
+            trailColors[vIdx] = currentSecondary.r * fadeA;
+            trailColors[vIdx + 1] = currentSecondary.g * fadeA;
+            trailColors[vIdx + 2] = currentSecondary.b * fadeA;
+            trailColors[vIdx + 3] = currentPrimary.r * fadeB * 0.55;
+            trailColors[vIdx + 4] = currentPrimary.g * fadeB * 0.55;
+            trailColors[vIdx + 5] = currentPrimary.b * fadeB * 0.55;
+          }
         }
         orbAttr.needsUpdate = true;
-        orbitalPoints.rotation.x = Math.sin(elapsed * 0.35) * 0.16;
+        trailPosAttr.needsUpdate = true;
+        trailColAttr.needsUpdate = true;
+        const orbTilt = Math.sin(elapsed * 0.35) * 0.16;
+        orbitalPoints.rotation.x = orbTilt;
+        orbitalTrails.rotation.x = orbTilt;
+        trailMat.opacity = (isDormant ? 0.15 : 0.65 + smoothAmp * 0.25) * activationLevel;
         orbitalParticleMat.color.copy(currentPrimary);
         orbitalParticleMat.opacity = (isDormant ? 0.26 : 0.84) * activationLevel;
 
         const ambAttr = ambientGeo.getAttribute("position") as THREE.BufferAttribute;
         for (let i = 0; i < budget.ambientParticleCount; i++) {
-          let y = ambientPositions[i * 3 + 1] + delta * params.particleRiseSpeed;
+          let y = ambientPositions[i * 3 + 1] + delta * dampedRiseSpeed;
           if (y > 1.25) y = -1.25;
           ambientPositions[i * 3 + 1] = y;
         }

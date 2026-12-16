@@ -68,6 +68,8 @@ export interface ChatMessageRowProps {
   onCloseDislikePicker: () => void;
   onOpenIntegrations: () => void;
   onLongPressMessage: (msg: ChatMessage, clientX: number, clientY: number) => void;
+  isFindMatched?: boolean;
+  isFindCurrent?: boolean;
 }
 
 const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
@@ -98,6 +100,8 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
   onCloseDislikePicker,
   onOpenIntegrations,
   onLongPressMessage,
+  isFindMatched = false,
+  isFindCurrent = false,
 }) => {
   const [editingText] = useState(msg.content);
   const [editDraft, setEditDraft] = useState(msg.content);
@@ -136,8 +140,15 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
 
   return (
     <article
-      className={`aether-fade-in flex flex-col ${
+      id={`chat-msg-${msg.id}`}
+      className={`aether-fade-in flex w-full min-w-0 flex-col rounded-2xl transition-all duration-150 ${
         isUser ? "items-end" : "items-start"
+      } ${
+        isFindCurrent
+          ? "ring-2 ring-sky-400/80 bg-sky-950/20 px-2 py-1"
+          : isFindMatched
+          ? "ring-1 ring-sky-500/40 bg-sky-950/10 px-2 py-1"
+          : ""
       }`}
     >
       <div
@@ -174,8 +185,8 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
         }}
         className={
           isUser
-            ? "max-w-[82%] sm:max-w-[70%] rounded-[22px] px-4 py-2.5 bg-[#163a9c] text-white select-text shadow-[0_2px_12px_rgba(22,58,156,0.28)]"
-            : "w-full max-w-full py-1 text-neutral-100 select-text"
+            ? "max-w-[85%] sm:max-w-[70%] min-w-0 break-words rounded-[22px] px-4 py-2.5 bg-[#163a9c] text-white select-text shadow-[0_2px_12px_rgba(22,58,156,0.28)]"
+            : "w-full min-w-0 max-w-full break-words py-1 text-neutral-100 select-text"
         }
       >
         {msg.attachments && msg.attachments.length > 0 && (

@@ -21,6 +21,15 @@ import {
   ingestStructuredDocument,
   searchUniversalKnowledge,
 } from "./universalLearning.ts";
+import { listSkills } from "./learningEngine.ts";
+import {
+  createInnovationProposal,
+  getInnovationSummary,
+  listInnovations,
+  promoteInnovationToSkill,
+  updateInnovationRecord,
+} from "./innovationEngine.ts";
+import { getProviderTelemetrySnapshot } from "./modelRouter.ts";
 
 const createdMemoryIds: string[] = [];
 
@@ -345,4 +354,280 @@ test("AERIS natural human conversation handles Hinglish banter, Japanese teachin
   ]);
   assert.match(bareBroReply, /(bro|haan|bolo|batao)/i);
 });
+
+test("ChatGPT-level conversation intelligence handles all 10 target prompts, multi-turn trading risk follow-ups, and video typo prompts", async () => {
+  async function askTurn(
+    prompt: string,
+    history: Array<{ role: "user" | "assistant"; content: string }> = []
+  ) {
+    const res = await executeAetherBrainTurn({
+      messages: [...history, { role: "user", content: prompt }],
+      webSearch: false,
+      forceOffline: true,
+      activeCompanion: "aeris",
+    });
+    assert.equal(res.ok, true, `Failed on "${prompt}": ${res.error}`);
+    assert.ok(
+      !/exact kya jaanna ya seekhna hai/i.test(res.reply),
+      `Dead-end fallback triggered on "${prompt}": ${res.reply}`
+    );
+    return res.reply;
+  }
+
+  // 1. "Hi bro."
+  const r1 = await askTurn("Hi bro.");
+  assert.match(r1, /(hey|hi|haan|bro|what's up|haal)/i);
+
+  // 2. "Universal AI kya hai?" + video typo "Univarsa kay he"
+  const r2 = await askTurn("Universal AI kya hai?");
+  assert.match(r2, /Universal AI/i);
+  assert.match(r2, /(Narrow AI|Memory|Reasoning|all-rounder|unified)/i);
+
+  const r2Typo = await askTurn("Univarsa kay he");
+  assert.match(r2Typo, /Universal AI/i);
+
+  // 3. "Tum kya kar sakte ho?"
+  const r3 = await askTurn("Tum kya kar sakte ho?");
+  assert.match(r3, /(help|madad|coding|learning|research|sawaal)/i);
+
+  // 4 -> 5 -> 6 -> 10 Multi-turn Trading chain
+  const tradingHistory: Array<{ role: "user" | "assistant"; content: string }> = [];
+
+  // 4. "Trading kya hai?"
+  const r4 = await askTurn("Trading kya hai?", tradingHistory);
+  assert.match(r4, /Trading/i);
+  assert.match(r4, /(buy|sell|kharid|bech|profit|Stop-Loss)/i);
+  tradingHistory.push({ role: "user", content: "Trading kya hai?" });
+  tradingHistory.push({ role: "assistant", content: r4 });
+
+  // 5. "Isme risk kitna hai?" (anaphoric follow-up to Trading via "isme")
+  const r5 = await askTurn("Isme risk kitna hai?", tradingHistory);
+  assert.match(r5, /(Trading|Intraday|F&O|Swing|Stop-Loss)/i);
+  assert.match(r5, /(high|risk|loss|control)/i);
+  tradingHistory.push({ role: "user", content: "Isme risk kitna hai?" });
+  tradingHistory.push({ role: "assistant", content: r5 });
+
+  // 6. "Risk kam kaise kare?" (second follow-up continuing Trading risk)
+  const r6 = await askTurn("Risk kam kaise kare?", tradingHistory);
+  assert.match(r6, /Stop-Loss/i);
+  assert.match(r6, /(1[–-]2%|Position Sizing|Risk-to-Reward|Paper Trading)/i);
+  tradingHistory.push({ role: "user", content: "Risk kam kaise kare?" });
+  tradingHistory.push({ role: "assistant", content: r6 });
+
+  // 10. "Mujhe samajh nahi aaya, simple language mein samjhao." (confusion retry stays on Trading)
+  const r10 = await askTurn(
+    "Mujhe samajh nahi aaya, simple language mein samjhao.",
+    tradingHistory
+  );
+  assert.match(r10, /(₹1,000|Stop-Loss|aasan bhasha|example|trade)/i);
+
+  // Video regression: "Mujhe strategy bana ke do intaraday me"
+  const rIntraday = await askTurn("Mujhe strategy bana ke do intaraday me", tradingHistory);
+  assert.match(rIntraday, /(Intraday|VWAP|Opening Range|Stop-Loss|Risk:Reward)/i);
+
+  // 7. "Mujhe Japanese sikhao."
+  const r7 = await askTurn("Mujhe Japanese sikhao.");
+  assert.match(r7, /Konnichiwa/i);
+  assert.match(r7, /Hiragana/i);
+
+  // 8. "Python kya hai aur kaise kaam karta hai?"
+  const r8 = await askTurn("Python kya hai aur kaise kaam karta hai?");
+  assert.match(r8, /Python/i);
+  assert.match(r8, /(Bytecode|PVM|Python Virtual Machine|interpreted)/i);
+
+  // 9. "Mere AETHER project mein kya improve kar sakte hain?"
+  const r9 = await askTurn("Mere AETHER project mein kya improve kar sakte hain?");
+  assert.match(r9, /AETHER/i);
+  assert.match(r9, /(GEMINI_API_KEY|LLM|Voice|Database|UI\/UX|Plugins & APIs)/i);
+});
+
+test("Regression: 'Companion se Kay matlab' explains AI companion in context instead of apologizing, and 4-turn Trading chain handles 'Iska solution kya hai?' & 'Mujhe ek strategy batao.'", async () => {
+  async function askTurn(
+    prompt: string,
+    history: Array<{ role: "user" | "assistant"; content: string }> = []
+  ) {
+    const res = await executeAetherBrainTurn({
+      messages: [...history, { role: "user", content: prompt }],
+      webSearch: false,
+      forceOffline: true,
+      activeCompanion: "aeris",
+    });
+    assert.equal(res.ok, true, `Failed on "${prompt}": ${res.error}`);
+    assert.ok(res.reply.trim().length > 0);
+    return res.reply;
+  }
+
+  // Screenshot regression: "Tumare nam kay he" -> "Companion se Kay matlab"
+  const nameHistory: Array<{ role: "user" | "assistant"; content: string }> = [];
+  const nameReply = await askTurn("Tumare nam kay he", nameHistory);
+  assert.match(nameReply, /AERIS/i);
+  nameHistory.push({ role: "user", content: "Tumare nam kay he" });
+  nameHistory.push({ role: "assistant", content: nameReply });
+
+  const meaningReply = await askTurn("Companion se Kay matlab", nameHistory);
+  assert.ok(
+    !/Sahi pakda|sorry for the mix-up|assumption drop/i.test(meaningReply),
+    `Must NEVER trigger user-correction apology on meaning query: ${meaningReply}`
+  );
+  assert.match(meaningReply, /(Companion|saathi|partner|assistant|AERIS)/i);
+
+  // Full 4-turn Trading flow requested in spec
+  const tradingHistory: Array<{ role: "user" | "assistant"; content: string }> = [];
+
+  const t1 = await askTurn("Trading kya hai?", tradingHistory);
+  assert.match(t1, /Trading/i);
+  tradingHistory.push({ role: "user", content: "Trading kya hai?" });
+  tradingHistory.push({ role: "assistant", content: t1 });
+
+  const t2 = await askTurn("Isme risk kitna hai?", tradingHistory);
+  assert.match(t2, /(Trading|risk|loss|Stop-Loss)/i);
+  tradingHistory.push({ role: "user", content: "Isme risk kitna hai?" });
+  tradingHistory.push({ role: "assistant", content: t2 });
+
+  const t3 = await askTurn("Iska solution kya hai?", tradingHistory);
+  assert.match(t3, /(Stop-Loss|Risk-to-Reward|Position Sizing|1[–-]2%|control)/i);
+  assert.ok(
+    !/exact kya jaanna/i.test(t3),
+    `Must retain Trading context on 'Iska solution kya hai?': ${t3}`
+  );
+  tradingHistory.push({ role: "user", content: "Iska solution kya hai?" });
+  tradingHistory.push({ role: "assistant", content: t3 });
+
+  const t4 = await askTurn("Mujhe ek strategy batao.", tradingHistory);
+  assert.match(t4, /(Strategy|Stop-Loss|Risk:Reward|VWAP|EMA|Swing|Setup|Entry)/i);
+  assert.ok(
+    !/exact kya jaanna/i.test(t4),
+    `Must retain Trading context on 'Mujhe ek strategy batao.': ${t4}`
+  );
+});
+
+test("One Brain Two Personalities: Hi on AERIS vs AETHER Core stays strictly separated even if voiceIdentity is aether", async () => {
+  const aerisHi = await executeAetherBrainTurn({
+    messages: [{ role: "user", content: "Hi" }],
+    webSearch: false,
+    forceOffline: true,
+    activeCompanion: "aeris",
+    voiceIdentity: "aether",
+  });
+  assert.equal(aerisHi.ok, true);
+  assert.ok(
+    !/AETHER is ready/i.test(aerisHi.reply),
+    `AERIS must never introduce itself as AETHER: ${aerisHi.reply}`
+  );
+  assert.match(aerisHi.reply, /(Hey|AERIS|here|help)/i);
+
+  const aetherHi = await executeAetherBrainTurn({
+    messages: [{ role: "user", content: "Hi" }],
+    webSearch: false,
+    forceOffline: true,
+    activeCompanion: "aether",
+    voiceIdentity: "aether",
+  });
+  assert.equal(aetherHi.ok, true);
+  assert.match(aetherHi.reply, /AETHER Core/i);
+  assert.ok(!/Mera naam AERIS/i.test(aetherHi.reply));
+});
+
+test("1,000+ message thread persists without legacy 45/160 truncation", () => {
+  const convId = `conv-scale-test-${Date.now()}`;
+  const messages = Array.from({ length: 1050 }, (_, idx) => ({
+    id: `m-${idx}`,
+    role: (idx % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+    content: `Turn ${idx}: verified AETHER persistence payload`,
+    createdAt: 1700000000000 + idx,
+  }));
+
+  try {
+    const saved = upsertPersistedConversation({
+      id: convId,
+      title: "1050-Message Endurance Thread",
+      messages,
+    });
+    assert.ok(saved);
+    assert.equal(saved?.messages.length, 1050);
+
+    const listed = listPersistedConversations().find((c) => c.id === convId);
+    assert.ok(listed);
+    assert.equal(listed?.messages.length, 1050);
+    assert.equal(listed?.messages[0]?.id, "m-0");
+    assert.equal(listed?.messages[1049]?.id, "m-1049");
+  } finally {
+    deletePersistedConversation(convId);
+  }
+});
+
+test("Central Brain skill library, Innovation Engine lifecycle, and Provider Telemetry behave cleanly", () => {
+  const skills = listSkills();
+  for (const id of [
+    "skill-natural-conversation",
+    "skill-english-teaching",
+    "skill-technical-explanation",
+    "skill-emotional-communication",
+    "skill-multilingual-comm",
+  ]) {
+    assert.ok(
+      skills.some((s) => s.id === id),
+      `Expected core Brain skill ${id}`
+    );
+  }
+
+  const telemetry = getProviderTelemetrySnapshot();
+  assert.equal(telemetry.length, 9);
+  assert.ok(telemetry.some((t) => t.provider === "gemini"));
+
+  // Snapshot innovation & skill files before mutating so .aether-data remains clean
+  const dataDir = path.resolve(process.cwd(), ".aether-data");
+  const innFile = path.join(dataDir, "innovation-engine.json");
+  const skillFile = path.join(dataDir, "skills-library.json");
+  const innBackup = fs.existsSync(innFile) ? fs.readFileSync(innFile, "utf8") : null;
+  const skillBackup = fs.existsSync(skillFile) ? fs.readFileSync(skillFile, "utf8") : null;
+
+  try {
+    const uniqueTitle = `Unit Test Adaptive Cache ${Date.now()}`;
+    const created = createInnovationProposal({
+      title: uniqueTitle,
+      domain: "architecture",
+      problemStatement: "Repeated cold-start context parsing slows turn latency.",
+      proposedArchitecture: "Memoize immutable knowledge indices with content hash invalidation.",
+      feasibilityScore: 88,
+      limitations: ["Requires cache invalidation hook on knowledge ingest."],
+    });
+    assert.ok(!created.duplicateOf);
+    assert.equal(created.record.status, "proposed");
+
+    const dup = createInnovationProposal({
+      title: uniqueTitle,
+      domain: "architecture",
+      problemStatement: "Duplicate",
+      proposedArchitecture: "Duplicate",
+    });
+    assert.equal(dup.duplicateOf, created.record.id);
+
+    const updated = updateInnovationRecord(created.record.id, {
+      status: "validated",
+      experiment: {
+        hypothesis: "Memoization reduces parse overhead",
+        outcome: "pass",
+        notes: "Observed sub-millisecond cache hits.",
+      },
+    });
+    assert.equal(updated.status, "validated");
+    assert.equal(updated.experiments.length, 1);
+
+    const promoted = promoteInnovationToSkill(created.record.id);
+    assert.equal(promoted.innovation.status, "promoted_to_skill");
+    assert.ok(promoted.skillId);
+    assert.ok(listInnovations().some((i) => i.id === created.record.id));
+    assert.ok(getInnovationSummary().promotedToSkill >= 1);
+  } finally {
+    if (innBackup !== null) fs.writeFileSync(innFile, innBackup, "utf8");
+    else if (fs.existsSync(innFile)) fs.rmSync(innFile, { force: true });
+
+    if (skillBackup !== null) fs.writeFileSync(skillFile, skillBackup, "utf8");
+    else if (fs.existsSync(skillFile)) fs.rmSync(skillFile, { force: true });
+  }
+});
+
+
+
 

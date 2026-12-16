@@ -647,12 +647,17 @@ export const BASE_COMMUNICATION_CORPUS: CommunicationDatasetEntry[] = [
   ),
 ];
 
+let cachedModelStore: PersistedModelStore | null = null;
+let cachedVocabVersion = -1;
+let cachedVocabMap: Map<string, number> | null = null;
+
 function safeReadModelStore(): PersistedModelStore {
+  if (cachedModelStore) return cachedModelStore;
   try {
     if (fs.existsSync(MODEL_FILE)) {
       const parsed = JSON.parse(fs.readFileSync(MODEL_FILE, "utf8")) as Partial<PersistedModelStore>;
       if (Array.isArray(parsed.checkpoints)) {
-        return {
+        cachedModelStore = {
           activeVersion: Number(parsed.activeVersion ?? 0),
           checkpoints: parsed.checkpoints,
           customEntries: Array.isArray(parsed.customEntries) ? parsed.customEntries : [],
@@ -660,20 +665,27 @@ function safeReadModelStore(): PersistedModelStore {
             ? parsed.feedbackAdjustments
             : [],
         };
+        return cachedModelStore;
       }
     }
   } catch {
     // Ignore corrupt checkpoint store
   }
-  return {
+  cachedModelStore = {
     activeVersion: 0,
     checkpoints: [],
     customEntries: [],
     feedbackAdjustments: [],
   };
+  return cachedModelStore;
 }
 
 function safeWriteJson(filePath: string, data: unknown, compact = false): void {
+  if (filePath === MODEL_FILE && data && typeof data === "object") {
+    cachedModelStore = data as PersistedModelStore;
+    cachedVocabVersion = -1;
+    cachedVocabMap = null;
+  }
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     fs.writeFileSync(
@@ -1195,8 +1207,13 @@ export function predictIntentWithIndependentModel(prompt: string): {
   modelVersion: number;
 } {
   const ckpt = getActiveModelCheckpoint();
-  const indexMap = new Map<string, number>();
-  ckpt.featureVocab.forEach((f, idx) => indexMap.set(f, idx));
+  if (!cachedVocabMap || cachedVocabVersion !== ckpt.version) {
+    const map = new Map<string, number>();
+    ckpt.featureVocab.forEach((f, idx) => map.set(f, idx));
+    cachedVocabMap = map;
+    cachedVocabVersion = ckpt.version;
+  }
+  const indexMap = cachedVocabMap;
 
   const activeIdx = new Set<number>();
   for (const f of extractFeatureTokens(prompt)) {

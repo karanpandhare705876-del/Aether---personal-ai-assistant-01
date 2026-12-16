@@ -119,7 +119,7 @@ const CONVERSATIONS_FILE = path.join(DATA_DIR, "conversations.json");
 const PROJECTS_FILE = path.join(DATA_DIR, "projects.json");
 const MAX_BRAIN_MEMORIES = 250;
 const MAX_CONVERSATIONS = 100;
-const MAX_MESSAGES_PER_CONVERSATION = 160;
+const MAX_MESSAGES_PER_CONVERSATION = 2000;
 
 export interface PersistedChatMessage {
   id: string;
@@ -200,6 +200,27 @@ function safeWriteMemories(items: BrainMemoryItem[]): void {
   } catch {
     // Ignore read-only environments
   }
+}
+
+let pendingMemoryWriteTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleWriteMemories(items: BrainMemoryItem[]): void {
+  if (pendingMemoryWriteTimer) clearTimeout(pendingMemoryWriteTimer);
+  const snapshot = items;
+  pendingMemoryWriteTimer = setTimeout(() => {
+    pendingMemoryWriteTimer = null;
+    void fs.promises
+      .mkdir(DATA_DIR, { recursive: true })
+      .then(() =>
+        fs.promises.writeFile(BRAIN_MEMORY_FILE, JSON.stringify(snapshot, null, 2), {
+          encoding: "utf8",
+          mode: 0o600,
+        })
+      )
+      .catch(() => {
+        // Ignore read-only environments
+      });
+  }, 350);
+  pendingMemoryWriteTimer.unref?.();
 }
 
 function atomicWriteJson(filePath: string, data: unknown): void {
@@ -455,6 +476,7 @@ export function upsertBrainMemory(input: {
   source?: BrainMemoryItem["source"];
   confidence?: number;
   verified?: boolean;
+  deferDiskWrite?: boolean;
 }): { item: BrainMemoryItem; action: "created" | "updated" } {
   const cleanContent = input.content.trim().slice(0, 1200);
   if (!cleanContent) {
@@ -491,7 +513,11 @@ export function upsertBrainMemory(input: {
       updatedAt: now,
     };
     brainMemories = brainMemories.map((m) => (m.id === updated.id ? updated : m));
-    safeWriteMemories(brainMemories);
+    if (input.deferDiskWrite) {
+      scheduleWriteMemories(brainMemories);
+    } else {
+      safeWriteMemories(brainMemories);
+    }
     return { item: updated, action: "updated" };
   }
 
@@ -508,7 +534,11 @@ export function upsertBrainMemory(input: {
   };
 
   brainMemories = [created, ...brainMemories].slice(0, MAX_BRAIN_MEMORIES);
-  safeWriteMemories(brainMemories);
+  if (input.deferDiskWrite) {
+    scheduleWriteMemories(brainMemories);
+  } else {
+    safeWriteMemories(brainMemories);
+  }
   return { item: created, action: "created" };
 }
 
@@ -603,6 +633,7 @@ function extractBrainMemoriesFromTurn(prompt: string): number {
       source: "user",
       confidence: 0.95,
       verified: true,
+      deferDiskWrite: true,
     });
     stored++;
   }
@@ -618,6 +649,7 @@ function extractBrainMemoriesFromTurn(prompt: string): number {
       source: "user",
       confidence: 0.92,
       verified: true,
+      deferDiskWrite: true,
     });
     stored++;
   }
@@ -633,6 +665,7 @@ function extractBrainMemoriesFromTurn(prompt: string): number {
       source: "user",
       confidence: 0.85,
       verified: false,
+      deferDiskWrite: true,
     });
     stored++;
   }
@@ -749,6 +782,7 @@ export async function executeAetherBrainTurn(
     prompt: lastUserMsg,
     history: historyTurns,
     manualPreferredLocale: params.userProfile?.preferredLanguage,
+    activeCompanion: params.activeCompanion,
   });
 
   // Extract explicit personal facts/projects into central persistent Brain Memory
@@ -807,6 +841,8 @@ export async function executeAetherBrainTurn(
     activeCompanion: params.activeCompanion,
     history: historyTurns,
     signal: params.signal,
+    preComputedComm: preComm,
+    preComputedClassification: preCap,
   });
 
   if (params.signal?.aborted) {
@@ -986,6 +1022,8 @@ export async function executeAetherBrainTurn(
   const isLocked = params.modelRouterPref?.mode === "locked";
   let lastRouterError: ReturnType<typeof classifyRouterError> | null = null;
   let lastFailedProviderLabel = "";
+  let hasStreamedAnyChunk = false;
+  let partialStreamedText = "";
   const enginesWithBrain = [...new Set([...plan.enginesActivated, "AETHER Central Brain"])];
 
   // Stage 5: Connected Online / Local Foundation Model Providers
@@ -1035,8 +1073,12 @@ export async function executeAetherBrainTurn(
         signal: params.signal,
         onThought: params.onThought,
         onChunk: (chunk) => {
-          streamedText += chunk;
-          params.onChunk?.(chunk);
+          if (chunk) {
+            hasStreamedAnyChunk = true;
+            streamedText += chunk;
+            partialStreamedText = streamedText;
+            params.onChunk?.(chunk);
+          }
         },
       });
 
@@ -1069,6 +1111,23 @@ export async function executeAetherBrainTurn(
       }
       lastRouterError = classifyRouterError(err);
       lastFailedProviderLabel = `${candidate.providerName} (${candidate.model})`;
+      // CRITICAL: If partial chunks were already streamed to the SSE client, do NOT try another provider
+      // or Stage 6 local fallback, because concatenating a second full reply causes duplicate/mixed answers.
+      if (hasStreamedAnyChunk) {
+        return {
+          ok: false,
+          reply: partialStreamedText,
+          providerMode: "error",
+          activeProvider: candidate.provider,
+          activeProviderName: candidate.providerName,
+          activeModel: candidate.model,
+          detectedLanguage: plan.detectedLanguage,
+          enginesUsed: enginesWithBrain,
+          webResults: liveResults,
+          error: `${lastFailedProviderLabel} interrupted mid-stream: ${lastRouterError.message}`,
+          errorCode: lastRouterError.code,
+        };
+      }
       if (isLocked) {
         return {
           ok: false,
@@ -1091,14 +1150,19 @@ export async function executeAetherBrainTurn(
   params.onState?.("thinking");
   const localUtility = tryDeterministicLocalUtility(lastUserMsg, liveResults, {
     voiceIdentity: normalizedVoice,
+    activeCompanion: params.activeCompanion,
     personalityMode: params.userProfile?.personalityMode,
     manualPreferredLocale: params.userProfile?.preferredLanguage,
     history: historyTurns,
   });
 
   if (
+    !hasStreamedAnyChunk &&
     localUtility &&
-    (localUtility.kind !== "greeting" || params.forceOffline || plan.candidates.length === 0)
+    (localUtility.kind !== "greeting" ||
+      params.forceOffline ||
+      plan.candidates.length === 0 ||
+      (!isLocked && lastRouterError !== null))
   ) {
     const providerMode = liveResults.length > 0 ? "online-web-fallback" : "offline-builtin";
     const activeProviderName =

@@ -395,20 +395,31 @@ export const CORE_LANGUAGES: LanguageDefinition[] = [
   },
 ];
 
+let cachedCustomLanguages: LanguageDefinition[] | null = null;
+let cachedSupportedLanguages: LanguageDefinition[] | null = null;
+
 function safeReadCustomLanguages(): LanguageDefinition[] {
+  if (cachedCustomLanguages) return cachedCustomLanguages;
   try {
-    if (!fs.existsSync(CUSTOM_LANGUAGES_FILE)) return [];
+    if (!fs.existsSync(CUSTOM_LANGUAGES_FILE)) {
+      cachedCustomLanguages = [];
+      return cachedCustomLanguages;
+    }
     const raw = JSON.parse(fs.readFileSync(CUSTOM_LANGUAGES_FILE, "utf8")) as LanguageDefinition[];
-    return Array.isArray(raw) ? raw : [];
+    cachedCustomLanguages = Array.isArray(raw) ? raw : [];
+    return cachedCustomLanguages;
   } catch {
-    return [];
+    cachedCustomLanguages = [];
+    return cachedCustomLanguages;
   }
 }
 
 export function listSupportedLanguages(): LanguageDefinition[] {
+  if (cachedSupportedLanguages) return cachedSupportedLanguages;
   const custom = safeReadCustomLanguages();
   const seen = new Set(CORE_LANGUAGES.map((l) => l.code));
-  return [...CORE_LANGUAGES, ...custom.filter((c) => c?.code && !seen.has(c.code))];
+  cachedSupportedLanguages = [...CORE_LANGUAGES, ...custom.filter((c) => c?.code && !seen.has(c.code))];
+  return cachedSupportedLanguages;
 }
 
 export function getLanguageDefinition(code: string): LanguageDefinition {
@@ -460,11 +471,12 @@ export function registerCustomLanguage(input: {
     aliases: [cleanCode, cleanName.toLowerCase()],
   };
 
-  const current = safeReadCustomLanguages();
-  current.push(entry);
+  const current = [...safeReadCustomLanguages(), entry].slice(0, 40);
+  cachedCustomLanguages = current;
+  cachedSupportedLanguages = null;
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(CUSTOM_LANGUAGES_FILE, JSON.stringify(current.slice(0, 40), null, 2), {
+    fs.writeFileSync(CUSTOM_LANGUAGES_FILE, JSON.stringify(current, null, 2), {
       encoding: "utf8",
       mode: 0o600,
     });

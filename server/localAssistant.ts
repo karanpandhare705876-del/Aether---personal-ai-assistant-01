@@ -208,6 +208,7 @@ function tryUnitConversion(input: string): string | null {
 export interface LocalUtilityOptions {
   voiceIdentity?: string;
   personalityMode?: string;
+  activeCompanion?: "aether" | "aeris";
   history?: ConversationTurnInput[];
   manualPreferredLocale?: string;
 }
@@ -221,43 +222,54 @@ const IDENTITY_LABELS: Record<string, string> = {
 };
 
 function buildNaturalGreeting(rawLower: string, opts?: LocalUtilityOptions): string {
-  const name = IDENTITY_LABELS[opts?.voiceIdentity ?? "aeris"] ?? "AERIS";
+  const isAetherCore = opts?.activeCompanion === "aether";
+  const voiceName = IDENTITY_LABELS[opts?.voiceIdentity ?? "aeris"] ?? "AERIS";
 
   if (/^(who are you|tum kaun ho|kaun ho)\b/i.test(rawLower)) {
-    if (name === "AETHER") {
-      return "Hello! I am AETHER, your unified AI intelligence. What would you like to explore or work on today?";
+    if (isAetherCore) {
+      return "Hello. I am AETHER Core, the central analytical intelligence powering this platform. What would you like to analyze or work on today?";
     }
-    if (name === "AERIS") {
+    if (voiceName === "AERIS" || voiceName === "AETHER") {
       return "Hello! I am AERIS, AETHER's AI companion. How can I help you today?";
     }
-    return `Hello! I'm AERIS (${name} voice profile), AETHER's AI companion. What's on your mind?`;
+    return `Hello! I'm AERIS (${voiceName} voice profile), AETHER's AI companion. What's on your mind?`;
   }
 
   if (/^help\b/i.test(rawLower)) {
-    return "I can help you with questions, learning, programming, research, languages, explanations, and many other tasks. Tell me what you'd like to do!";
+    return isAetherCore
+      ? "I am AETHER Core. I can analyze technical problems, reason step-by-step, explain concepts, assist with code, and coordinate research. State what you want to examine."
+      : "I can help you with questions, learning, programming, research, languages, explanations, and many other tasks. Tell me what you'd like to do!";
   }
 
   if (/^(namaste|kaise ho|kya haal|how are you|sab badhiya|kya chal raha)\b/i.test(rawLower)) {
-    if (name === "Itachi") return "Main theek hoon. Shant aur focused — batao kya chal raha hai?";
-    if (name === "Mikasa") return "Main theek hoon. Sab ready hai — batao kya karna hai.";
-    if (name === "Hinata") return "Main bilkul theek hoon! Aap kaise hain? Bataiye aaj kis cheez par kaam karein?";
-    if (name === "AETHER") return "Main bilkul theek hoon — bataiye aaj kis kaam ya sawaal par focus karein?";
+    if (isAetherCore) {
+      return "AETHER Core online hai — shant aur ready. Aaj kis system, sawaal, ya analysis par kaam karein?";
+    }
+    if (voiceName === "Itachi") return "Main theek hoon. Shant aur focused — batao kya chal raha hai?";
+    if (voiceName === "Mikasa") return "Main theek hoon. Sab ready hai — batao kya karna hai.";
+    if (voiceName === "Hinata") return "Main bilkul theek hoon! Aap kaise hain? Bataiye aaj kis cheez par kaam karein?";
     return "Main badhiya hoon! Sab ready hai — batao aaj kis cheez pe kaam karein?";
   }
 
   if (/^(good morning|morning|gm)\b/i.test(rawLower)) {
-    return "Good morning. Ready whenever you are — what's first today?";
+    return isAetherCore
+      ? "Good morning. AETHER Core is online — what shall we analyze first today?"
+      : "Good morning. Ready whenever you are — what's first today?";
   }
   if (/^(good afternoon|good evening|good night)\b/i.test(rawLower)) {
     return rawLower.startsWith("good night")
-      ? "Good night — rest well, and ping me anytime you pick things back up."
+      ? isAetherCore
+        ? "Good night. AETHER Core will keep context intact for your next session."
+        : "Good night — rest well, and ping me anytime you pick things back up."
+      : isAetherCore
+      ? "Good day. AETHER Core is ready — what would you like to analyze?"
       : "Hey there. What's on your mind right now?";
   }
 
-  if (name === "Mikasa") return "Hey. I'm here — tell me what you need.";
-  if (name === "Hinata") return "Hi! Good to see you — what would you like to talk about or work on?";
-  if (name === "Itachi") return "Hey. Go ahead — what are we looking into?";
-  if (name === "AETHER") return "Hello. AETHER is ready — what would you like to work on?";
+  if (isAetherCore) return "Hello. AETHER Core is online — what would you like to analyze or work on?";
+  if (voiceName === "Mikasa") return "Hey. I'm here — tell me what you need.";
+  if (voiceName === "Hinata") return "Hi! Good to see you — what would you like to talk about or work on?";
+  if (voiceName === "Itachi") return "Hey. Go ahead — what are we looking into?";
   return "Hey! I'm here — what would you like to explore or work on today?";
 }
 
@@ -417,6 +429,7 @@ export function tryDeterministicLocalUtility(
     history: options?.history,
     webResults,
     voiceIdentity: options?.voiceIdentity,
+    activeCompanion: options?.activeCompanion,
     manualPreferredLocale: options?.manualPreferredLocale,
   });
   return {
@@ -437,6 +450,7 @@ export function generateBuiltinResponse(
     history: options?.history,
     webResults,
     voiceIdentity: options?.voiceIdentity,
+    activeCompanion: options?.activeCompanion,
     manualPreferredLocale: options?.manualPreferredLocale,
   }).content;
 }

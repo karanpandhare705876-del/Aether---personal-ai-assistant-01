@@ -61,6 +61,10 @@ import {
   saveLibraryItem as persistLibraryAsset,
 } from "./utils/assetStorage";
 import {
+  loadConversationsFromIndexedDb,
+  saveConversationsToIndexedDb,
+} from "./utils/conversationStorage";
+import {
   AerisCommandType,
   AerisSpatialState,
   AppVoiceCommandType,
@@ -96,13 +100,43 @@ interface BackendInterfaceCommand {
   targetVoiceResponse?: "auto_speak" | "text_only" | "on_request";
 }
 
+let aetherIdSeq = 0;
+
+function createUniqueId(prefix: string): string {
+  aetherIdSeq += 1;
+  const rand =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID().slice(0, 8)
+      : Math.random().toString(36).slice(2, 8);
+  return `${prefix}-${Date.now()}-${aetherIdSeq}-${rand}`;
+}
+
+function dedupeMessages(messages: ChatMessage[]): ChatMessage[] {
+  const seenIds = new Set<string>();
+  const out: ChatMessage[] = [];
+  for (const raw of messages) {
+    if (!raw || typeof raw.id !== "string" || !raw.id) continue;
+    const normalized: ChatMessage = { ...raw, isStreaming: false };
+    if (seenIds.has(normalized.id)) {
+      const idx = out.findIndex((m) => m.id === normalized.id);
+      if (idx >= 0 && normalized.content.length >= out[idx].content.length) {
+        out[idx] = normalized;
+      }
+      continue;
+    }
+    seenIds.add(normalized.id);
+    out.push(normalized);
+  }
+  return out;
+}
+
 function createEmptyConversation(
   title = "New Conversation",
   projectId?: string
 ): ChatConversation {
   const now = Date.now();
   return {
-    id: `conv-${now}-${Math.random().toString(36).slice(2, 7)}`,
+    id: createUniqueId("conv"),
     title,
     projectId,
     messages: [],
@@ -146,9 +180,44 @@ export default function App() {
     () => (coreMode === "hologram" ? "aeris" : "aether")
   );
   const [floatingOpen, setFloatingOpen] = useState(false);
-  const [chatbotSidebarOpen, setChatbotSidebarOpen] = useState(false);
+  const [chatbotSidebarOpen, setChatbotSidebarOpen] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 768 : false
+  );
   const [chatbotSearchTick, setChatbotSearchTick] = useState(0);
+  const [chatbotMenuTick, setChatbotMenuTick] = useState(0);
+  const [isFullScreen, setIsFullScreen] = useState(false);
   const [dashboardSettingsOpen, setDashboardSettingsOpen] = useState(false);
+
+  useEffect(() => {
+    const syncNativeFs = () => {
+      setIsFullScreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener("fullscreenchange", syncNativeFs);
+    return () => document.removeEventListener("fullscreenchange", syncNativeFs);
+  }, []);
+
+  const handleToggleFullScreen = useCallback(async () => {
+    const next = !isFullScreen;
+    setIsFullScreen(next);
+    if (next) {
+      setChatbotSidebarOpen(false);
+      try {
+        if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+          await document.documentElement.requestFullscreen();
+        }
+      } catch {
+        // Safe CSS fullscreen fallback inside iframe / mobile WebView
+      }
+    } else {
+      try {
+        if (document.fullscreenElement && document.exitFullscreen) {
+          await document.exitFullscreen();
+        }
+      } catch {
+        // Safe CSS exit
+      }
+    }
+  }, [isFullScreen]);
   const [speechAmplitude, setSpeechAmplitude] = useState(0);
   const [activity, setActivity] = useState<AetherActivityState>("idle");
   const [interactionSettings, setInteractionSettings] = useState<InteractionSettingsState>(() => {
@@ -247,7 +316,7 @@ export default function App() {
         if (Array.isArray(parsed) && parsed.length > 0) {
           return parsed.map((c) => ({
             ...c,
-            messages: c.messages.map((m) => ({ ...m, isStreaming: false })),
+            messages: dedupeMessages(Array.isArray(c.messages) ? c.messages : []),
           }));
         }
       }
@@ -255,15 +324,16 @@ export default function App() {
       if (legacy) {
         const legacyMsgs = JSON.parse(legacy) as ChatMessage[];
         if (Array.isArray(legacyMsgs) && legacyMsgs.length > 0) {
+          const cleanLegacy = dedupeMessages(legacyMsgs);
           const firstTitle =
-            legacyMsgs.find((m) => m.role === "user")?.content.slice(0, 40) ||
+            cleanLegacy.find((m) => m.role === "user")?.content.slice(0, 40) ||
             "Previous Conversation";
           return [
             {
-              id: `conv-migrated-${Date.now()}`,
+              id: createUniqueId("conv-migrated"),
               title: firstTitle,
-              messages: legacyMsgs.map((m) => ({ ...m, isStreaming: false })),
-              createdAt: legacyMsgs[0]?.createdAt ?? Date.now(),
+              messages: cleanLegacy,
+              createdAt: cleanLegacy[0]?.createdAt ?? Date.now(),
               updatedAt: Date.now(),
             },
           ];
@@ -281,6 +351,7 @@ export default function App() {
 
   const [isChatStreaming, setIsChatStreaming] = useState(false);
   const chatAbortRef = useRef<AbortController | null>(null);
+  const activeStreamRequestRef = useRef<Map<string, string>>(new Map());
   const activePageRef = useRef<ActivePage>(activePage);
   activePageRef.current = activePage;
   const conversationsHydratedRef = useRef(false);
@@ -344,6 +415,11 @@ export default function App() {
         setChatbotSidebarOpen(false);
         setFloatingOpen(false);
         setChatbotSearchTick(0);
+        setDashboardSettingsOpen(false);
+        setIsFullScreen(false);
+        if (typeof document !== "undefined" && document.fullscreenElement && document.exitFullscreen) {
+          void document.exitFullscreen().catch(() => {});
+        }
         setActivePage("dashboard");
         setWorkspaceTab("chat");
         const st = window.history.state as Partial<AetherHistoryState> | null;
@@ -408,10 +484,15 @@ export default function App() {
           ? { page: state.page, tab: state.tab ?? ("chat" as ChatbotWorkspaceTab) }
           : parseLocationHash(window.location.hash);
 
-      // Android Back from any chatbot / nested chatbot screen returns to main Dashboard
+      // Android Back from any chatbot / nested chatbot screen returns directly to main Dashboard
       if (activePageRef.current !== "dashboard" && parsed.page !== "dashboard") {
         setChatbotSidebarOpen(false);
         setFloatingOpen(false);
+        setDashboardSettingsOpen(false);
+        setIsFullScreen(false);
+        if (document.fullscreenElement && document.exitFullscreen) {
+          void document.exitFullscreen().catch(() => {});
+        }
         setActivePage("dashboard");
         setWorkspaceTab("chat");
         window.history.replaceState(
@@ -425,6 +506,11 @@ export default function App() {
       if (parsed.page === "dashboard") {
         setChatbotSidebarOpen(false);
         setFloatingOpen(false);
+        setDashboardSettingsOpen(false);
+        setIsFullScreen(false);
+        if (document.fullscreenElement && document.exitFullscreen) {
+          void document.exitFullscreen().catch(() => {});
+        }
         setActivePage("dashboard");
         setWorkspaceTab("chat");
       } else {
@@ -461,50 +547,58 @@ export default function App() {
     });
 
     let mounted = true;
+    const mergeRemoteOrLocalConvs = (incoming: ChatConversation[]) => {
+      const cleanConvs = incoming.map((c) => ({
+        ...c,
+        messages: dedupeMessages(Array.isArray(c.messages) ? c.messages : []),
+      }));
+      if (cleanConvs.length === 0) return;
+
+      setConversations((prev) => {
+        const merged = new Map<string, ChatConversation>();
+        const hasNonEmptyIncoming = cleanConvs.some((c) => c.messages.length > 0);
+        for (const local of prev) {
+          if (hasNonEmptyIncoming && local.messages.length === 0 && local.title === "New Conversation") {
+            continue;
+          }
+          merged.set(local.id, local);
+        }
+        for (const remote of cleanConvs) {
+          const existing = merged.get(remote.id);
+          if (!existing) {
+            merged.set(remote.id, remote);
+          } else {
+            const preferRemote =
+              remote.messages.length > existing.messages.length ||
+              (remote.messages.length === existing.messages.length &&
+                remote.updatedAt > existing.updatedAt);
+            if (preferRemote) {
+              merged.set(remote.id, remote);
+            }
+          }
+        }
+        const list = Array.from(merged.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+        if (list.length > 0) {
+          setActiveConversationId((curId) =>
+            list.some((c) => c.id === curId) ? curId : list[0].id
+          );
+          return list;
+        }
+        return prev;
+      });
+    };
+
+    void loadConversationsFromIndexedDb().then((idbConvs) => {
+      if (mounted && idbConvs.length > 0) {
+        mergeRemoteOrLocalConvs(idbConvs);
+      }
+    });
+
     void fetch(apiUrl("/api/conversations"))
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { ok?: boolean; conversations?: ChatConversation[] } | null) => {
         if (!mounted || !data?.ok || !Array.isArray(data.conversations)) return;
-        const serverConvs = data.conversations.map((c) => ({
-          ...c,
-          messages: Array.isArray(c.messages)
-            ? c.messages.map((m) => ({ ...m, isStreaming: false }))
-            : [],
-        }));
-        if (serverConvs.length === 0) return;
-
-        setConversations((prev) => {
-          const merged = new Map<string, ChatConversation>();
-          const hasNonEmptyServer = serverConvs.some((c) => c.messages.length > 0);
-          for (const local of prev) {
-            if (hasNonEmptyServer && local.messages.length === 0 && local.title === "New Conversation") {
-              continue;
-            }
-            merged.set(local.id, local);
-          }
-          for (const remote of serverConvs) {
-            const existing = merged.get(remote.id);
-            if (!existing) {
-              merged.set(remote.id, remote);
-            } else {
-              const preferRemote =
-                remote.messages.length > existing.messages.length ||
-                (remote.messages.length === existing.messages.length &&
-                  remote.updatedAt > existing.updatedAt);
-              if (preferRemote) {
-                merged.set(remote.id, remote);
-              }
-            }
-          }
-          const list = Array.from(merged.values()).sort((a, b) => b.updatedAt - a.updatedAt);
-          if (list.length > 0) {
-            setActiveConversationId((curId) =>
-              list.some((c) => c.id === curId) ? curId : list[0].id
-            );
-            return list;
-          }
-          return prev;
-        });
+        mergeRemoteOrLocalConvs(data.conversations);
       })
       .catch(() => {})
       .finally(() => {
@@ -553,12 +647,12 @@ export default function App() {
         userProfile.retentionDays > 0
           ? Date.now() - userProfile.retentionDays * 86400_000
           : 0;
-      const sanitized = conversations
+      const fullSanitized = conversations
         .filter((c) => c.messages.length === 0 || c.updatedAt >= cutoff)
-        .slice(0, 35)
+        .slice(0, 60)
         .map((c) => ({
           ...c,
-          messages: c.messages.slice(-45).map((m) => ({
+          messages: c.messages.slice(-2000).map((m) => ({
             ...m,
             isStreaming: false,
             attachments: m.attachments?.map((a) => ({
@@ -568,18 +662,23 @@ export default function App() {
             })),
           })),
         }));
+      const compactLocalCache = fullSanitized.slice(0, 35).map((c) => ({
+        ...c,
+        messages: c.messages.slice(-100),
+      }));
       try {
-        localStorage.setItem(CONVS_STORAGE_KEY, JSON.stringify(sanitized));
+        localStorage.setItem(CONVS_STORAGE_KEY, JSON.stringify(compactLocalCache));
       } catch {
         // Ignore quota errors
       }
+      void saveConversationsToIndexedDb(fullSanitized);
       if (conversationsHydratedRef.current) {
         const shouldReplace = forceReplaceConversationsRef.current;
         forceReplaceConversationsRef.current = false;
         void fetch(apiUrl("/api/conversations"), {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ conversations: sanitized, replace: shouldReplace }),
+          body: JSON.stringify({ conversations: fullSanitized, replace: shouldReplace }),
         }).catch(() => {});
       }
     }, 650);
@@ -1261,11 +1360,17 @@ export default function App() {
       },
       projectForContext?: ChatProject | null
     ) => {
+      const requestId = createUniqueId("req");
+      activeStreamRequestRef.current.set(convId, requestId);
+      const isCurrentRequest = () =>
+        activeStreamRequestRef.current.get(convId) === requestId;
+
       inFlightSendRef.current = true;
       setIsChatStreaming(true);
       setActivity("thinking");
 
       const controller = new AbortController();
+      chatAbortRef.current?.abort();
       chatAbortRef.current = controller;
 
       const historyPayload = historyMessages.slice(-12).map((m) => ({
@@ -1280,12 +1385,17 @@ export default function App() {
       }));
 
       const lastPrompt = historyMessages[historyMessages.length - 1]?.content ?? "";
-      const kbHits = searchPersonalKnowledgeBase({
-        query: lastPrompt.split(/\s+/).slice(0, 4).join(" "),
-        libraryItems: libraryItemsRef.current,
-        chatProjects: chatProjectsRef.current,
-        conversations: conversationsRef.current,
-      });
+      const promptWords = lastPrompt.trim().split(/\s+/).filter(Boolean);
+      const isTrivialGreetingPrompt =
+        promptWords.length <= 2 && !/[?/]/.test(lastPrompt) && lastPrompt.trim().length <= 18;
+      const kbHits = isTrivialGreetingPrompt
+        ? []
+        : searchPersonalKnowledgeBase({
+            query: promptWords.slice(0, 4).join(" "),
+            libraryItems: libraryItemsRef.current,
+            chatProjects: chatProjectsRef.current,
+            conversations: conversationsRef.current.slice(0, 12),
+          });
       const knowledgeContext =
         kbHits.length > 0
           ? "Relevant Personal Knowledge Matches:\n" +
@@ -1309,6 +1419,7 @@ export default function App() {
       let flushRafId = 0;
 
       const patchAssistant = (fn: (m: ChatMessage) => ChatMessage) => {
+        if (!isCurrentRequest()) return;
         setConversations((prev) =>
           prev.map((c) =>
             c.id === convId
@@ -1326,7 +1437,7 @@ export default function App() {
 
       const flushPendingDeltas = () => {
         flushRafId = 0;
-        if (!pendingContent && !pendingThought) return;
+        if (!isCurrentRequest() || (!pendingContent && !pendingThought)) return;
         const cDelta = pendingContent;
         const tDelta = pendingThought;
         pendingContent = "";
@@ -1339,7 +1450,7 @@ export default function App() {
       };
 
       const scheduleDeltaFlush = () => {
-        if (flushRafId) return;
+        if (flushRafId || !isCurrentRequest()) return;
         flushRafId = requestAnimationFrame(flushPendingDeltas);
       };
 
@@ -1349,6 +1460,7 @@ export default function App() {
           headers: { "Content-Type": "application/json" },
           signal: controller.signal,
           body: JSON.stringify({
+            requestId,
             messages: historyPayload,
             deepThinking: options.deepThinking,
             webSearch: options.webSearch,
@@ -1368,6 +1480,7 @@ export default function App() {
           }),
         });
 
+        if (!isCurrentRequest()) return null;
         performanceManager.recordSubmitLatency(performance.now() - startedPerf);
 
         if (!resp.ok || !resp.body) {
@@ -1379,7 +1492,7 @@ export default function App() {
         let buffer = "";
 
         const handleEvent = (evType: string, rawData: string) => {
-          if (!rawData) return;
+          if (!rawData || !isCurrentRequest()) return;
           const payload = JSON.parse(rawData) as Record<string, unknown>;
           if (evType === "state") {
             const st = payload.state;
@@ -1471,7 +1584,7 @@ export default function App() {
 
         while (true) {
           const { done, value } = await reader.read();
-          if (done) break;
+          if (done || !isCurrentRequest()) break;
           buffer += decoder.decode(value, { stream: true });
           const blocks = buffer.split("\n\n");
           buffer = blocks.pop() ?? "";
@@ -1491,14 +1604,16 @@ export default function App() {
           flushRafId = 0;
         }
         flushPendingDeltas();
-        performanceManager.recordTotalStream(performance.now() - startedPerf);
+        if (isCurrentRequest()) {
+          performanceManager.recordTotalStream(performance.now() - startedPerf);
+        }
       } catch (err) {
         if (flushRafId) {
           cancelAnimationFrame(flushRafId);
           flushRafId = 0;
         }
         flushPendingDeltas();
-        if ((err as Error).name !== "AbortError") {
+        if ((err as Error).name !== "AbortError" && isCurrentRequest()) {
           hadTurnError = true;
           const msg =
             err instanceof Error
@@ -1510,18 +1625,39 @@ export default function App() {
         if (flushRafId) {
           cancelAnimationFrame(flushRafId);
         }
-        flushPendingDeltas();
-        patchAssistant((m) => ({ ...m, isStreaming: false }));
-        inFlightSendRef.current = false;
-        setIsChatStreaming(false);
-        const endState = hadTurnError ? "error" : "success";
-        setActivity(endState);
-        window.setTimeout(() => {
-          setActivity((cur) => (cur === endState ? "idle" : cur));
-        }, 1100);
-        chatAbortRef.current = null;
+        if (isCurrentRequest()) {
+          flushPendingDeltas();
+          patchAssistant((m) => ({ ...m, isStreaming: false }));
+          activeStreamRequestRef.current.delete(convId);
+          inFlightSendRef.current = false;
+          setIsChatStreaming(false);
+          const endState = hadTurnError ? "error" : "success";
+          setActivity(endState);
+          window.setTimeout(() => {
+            setActivity((cur) => (cur === endState ? "idle" : cur));
+          }, 1100);
+          if (chatAbortRef.current === controller) {
+            chatAbortRef.current = null;
+          }
+        } else {
+          // Ensure orphaned streaming placeholder never stays stuck with spinner
+          setConversations((prev) =>
+            prev.map((c) =>
+              c.id === convId
+                ? {
+                    ...c,
+                    messages: c.messages.map((m) =>
+                      m.id === assistantId && m.isStreaming
+                        ? { ...m, isStreaming: false }
+                        : m
+                    ),
+                  }
+                : c
+            )
+          );
+        }
       }
-      return accumulatedReply.trim() || null;
+      return isCurrentRequest() ? accumulatedReply.trim() || null : null;
     },
     [applyBackendInterfaceCommand]
   );
@@ -1565,7 +1701,7 @@ export default function App() {
         : null;
 
       const userMsg: ChatMessage = {
-        id: `${Date.now()}-user`,
+        id: createUniqueId("user"),
         role: "user",
         content: text,
         attachments: attachments.length > 0 ? attachments : undefined,
@@ -1574,7 +1710,7 @@ export default function App() {
         createdAt: Date.now(),
       };
 
-      const assistantId = `${Date.now()}-ai`;
+      const assistantId = createUniqueId("ai");
       const assistantMsg: ChatMessage = {
         id: assistantId,
         role: "assistant",
@@ -1617,15 +1753,16 @@ export default function App() {
 
   const handleGenerateInlineImage = useCallback(
     async (prompt: string) => {
-      if (isChatStreaming) return;
-      const convId = activeConversation.id;
+      if (isChatStreamingRef.current || inFlightSendRef.current) return;
+      inFlightSendRef.current = true;
+      const convId = activeConversationRef.current.id;
       const userMsg: ChatMessage = {
-        id: `${Date.now()}-user-img`,
+        id: createUniqueId("user-img"),
         role: "user",
         content: `/image ${prompt}`,
         createdAt: Date.now(),
       };
-      const assistantId = `${Date.now()}-ai-img`;
+      const assistantId = createUniqueId("ai-img");
       const assistantMsg: ChatMessage = {
         id: assistantId,
         role: "assistant",
@@ -1714,11 +1851,12 @@ export default function App() {
           )
         );
       } finally {
+        inFlightSendRef.current = false;
         setIsChatStreaming(false);
         setActivity("idle");
       }
     },
-    [activeConversation.id, handleSaveGeneratedImage, isChatStreaming]
+    [handleSaveGeneratedImage]
   );
 
   const handleRegenerateResponse = useCallback(
@@ -1740,7 +1878,7 @@ export default function App() {
         : null;
 
       const truncatedHistory = conv.messages.slice(0, targetIdx);
-      const freshAssistantId = `${Date.now()}-regen`;
+      const freshAssistantId = createUniqueId("regen");
       const freshAssistant: ChatMessage = {
         id: freshAssistantId,
         role: "assistant",
@@ -1795,7 +1933,7 @@ export default function App() {
         createdAt: Date.now(),
       };
       const truncatedHistory = [...conv.messages.slice(0, targetIdx), updatedUserMsg];
-      const freshAssistantId = `${Date.now()}-edit-ai`;
+      const freshAssistantId = createUniqueId("edit-ai");
       const freshAssistant: ChatMessage = {
         id: freshAssistantId,
         role: "assistant",
@@ -1942,12 +2080,14 @@ export default function App() {
             paused: typeof s.paused === "boolean" ? s.paused : prev.paused,
           }));
           if (Array.isArray(s.activeMessages) && s.activeMessages.length > 0) {
-            const hydratedMsgs: ChatMessage[] = s.activeMessages.map((m) => ({
-              id: m.id,
-              role: m.role,
-              content: m.content,
-              createdAt: m.createdAt,
-            }));
+            const hydratedMsgs: ChatMessage[] = dedupeMessages(
+              s.activeMessages.map((m) => ({
+                id: m.id,
+                role: m.role,
+                content: m.content,
+                createdAt: m.createdAt,
+              }))
+            );
             setConversations((prev) => {
               if (prev.length === 1 && prev[0].messages.length === 0) {
                 const firstUser = hydratedMsgs.find((m) => m.role === "user");
@@ -2052,12 +2192,12 @@ export default function App() {
       }
 
       const userMsg: ChatMessage = {
-        id: `${Date.now()}-user`,
+        id: createUniqueId("user"),
         role: "user",
         content: clean,
         createdAt: Date.now(),
       };
-      const assistantId = `${Date.now()}-ai`;
+      const assistantId = createUniqueId("ai");
       const assistantMsg: ChatMessage = {
         id: assistantId,
         role: "assistant",
@@ -2198,8 +2338,12 @@ export default function App() {
     (payload: AetherSafeBackupPayload) => {
       if (Array.isArray(payload.conversations) && payload.conversations.length > 0) {
         forceReplaceConversationsRef.current = true;
-        setConversations(payload.conversations);
-        setActiveConversationId(payload.conversations[0].id);
+        const cleanedConvs = payload.conversations.map((c) => ({
+          ...c,
+          messages: dedupeMessages(Array.isArray(c.messages) ? c.messages : []),
+        }));
+        setConversations(cleanedConvs);
+        setActiveConversationId(cleanedConvs[0].id);
       }
       if (Array.isArray(payload.chatProjects)) setChatProjects(payload.chatProjects);
       if (payload.memoryPrefs) handleUpdateMemoryPrefs(payload.memoryPrefs);
@@ -2221,9 +2365,9 @@ export default function App() {
   return (
     <div
       className={
-        activePage === "dashboard" || activePage === "voice"
-          ? "flex h-[100dvh] flex-col overflow-hidden bg-black text-neutral-100"
-          : "min-h-screen bg-black text-neutral-100"
+        isFullScreen
+          ? "fixed inset-0 z-50 flex h-[100dvh] w-screen flex-col overflow-hidden bg-black text-neutral-100"
+          : "flex h-[100dvh] w-full flex-col overflow-hidden bg-black text-neutral-100"
       }
     >
       <TopBar
@@ -2249,6 +2393,15 @@ export default function App() {
                 setChatbotSearchTick((t) => t + 1);
               }
             : undefined
+        }
+        onToggleChatbotMenu={
+          activePage === "chatbot"
+            ? () => setChatbotMenuTick((t) => t + 1)
+            : undefined
+        }
+        isFullScreen={isFullScreen}
+        onToggleFullScreen={
+          activePage === "chatbot" ? () => void handleToggleFullScreen() : undefined
         }
         onOpenDashboardSettings={
           activePage === "dashboard"
@@ -2320,6 +2473,8 @@ export default function App() {
           sidebarOpen={chatbotSidebarOpen}
           onSetSidebarOpen={setChatbotSidebarOpen}
           searchTriggerTick={chatbotSearchTick}
+          chatMenuTriggerTick={chatbotMenuTick}
+          isFullScreen={isFullScreen}
           conversations={conversations}
           activeConversationId={activeConversation.id}
           memoryPrefs={memoryPrefs}
@@ -2368,10 +2523,24 @@ export default function App() {
           onRegenerateResponse={handleRegenerateResponse}
           onEditAndResendMessage={handleEditAndResendMessage}
           onStopStreaming={() => {
+            activeStreamRequestRef.current.clear();
             chatAbortRef.current?.abort();
+            chatAbortRef.current = null;
             inFlightSendRef.current = false;
             setIsChatStreaming(false);
             setActivity("idle");
+            setConversations((prev) =>
+              prev.map((c) =>
+                c.messages.some((m) => m.isStreaming)
+                  ? {
+                      ...c,
+                      messages: c.messages.map((m) =>
+                        m.isStreaming ? { ...m, isStreaming: false } : m
+                      ),
+                    }
+                  : c
+              )
+            );
           }}
           onActivityChange={setActivity}
           onSaveLibraryItem={handleSaveLibraryItem}
@@ -2446,7 +2615,7 @@ export default function App() {
                       messages: [
                         ...c.messages,
                         {
-                          id: `${Date.now()}-proactive-ai`,
+                          id: createUniqueId("proactive-ai"),
                           role: "assistant" as const,
                           content: checkInMsg,
                           activeProviderName: "AERIS Proactive Companion",

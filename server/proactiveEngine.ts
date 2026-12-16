@@ -255,6 +255,29 @@ function saveStore(state: ProactiveStoreState): void {
   }
 }
 
+let pendingStoreSaveTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleSaveStore(state: ProactiveStoreState): void {
+  memoryState = state;
+  if (pendingStoreSaveTimer) clearTimeout(pendingStoreSaveTimer);
+  pendingStoreSaveTimer = setTimeout(() => {
+    pendingStoreSaveTimer = null;
+    const snapshot = memoryState;
+    if (!snapshot) return;
+    void fs.promises
+      .mkdir(DATA_DIR, { recursive: true })
+      .then(() =>
+        fs.promises.writeFile(PROACTIVE_FILE, JSON.stringify(snapshot, null, 2), {
+          encoding: "utf8",
+          mode: 0o600,
+        })
+      )
+      .catch(() => {
+        // Ignore non-writable container edge cases cleanly
+      });
+  }, 450);
+  pendingStoreSaveTimer.unref?.();
+}
+
 function emitSseEvent(event: string, payload: Record<string, unknown>): void {
   for (const listener of sseListeners) {
     try {
@@ -389,7 +412,7 @@ export function recordUserContextSnapshot(input: {
     state.consecutiveIgnored = 0;
   }
 
-  saveStore(state);
+  scheduleSaveStore(state);
   return { ...state.context };
 }
 

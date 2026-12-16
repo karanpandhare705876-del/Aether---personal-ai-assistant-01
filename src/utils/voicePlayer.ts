@@ -1,7 +1,9 @@
 import { VoiceIdentityId, VoiceProfileConfig, VoiceProviderId } from "../types/aether";
+import { apiUrl } from "./apiClient";
 import {
   detectClientSpeechLanguage,
   splitTextIntoNaturalClauses,
+  splitTextIntoTtsChunks,
 } from "./voiceProfiles";
 
 export type VoicePlaybackStatus = "idle" | "loading" | "playing" | "paused";
@@ -108,6 +110,7 @@ class VoiceAudioController {
   private activeProgressCallback:
     | ((info: { ratio: number; spokenCharIndex: number; textLength: number }) => void)
     | null = null;
+  private ttsAbortCtrl: AbortController | null = null;
   private playSeq = 0;
 
   private stopMeters() {
@@ -216,6 +219,14 @@ class VoiceAudioController {
 
   public stop(triggerDone = false) {
     this.playSeq += 1;
+    if (this.ttsAbortCtrl) {
+      try {
+        this.ttsAbortCtrl.abort();
+      } catch {
+        // Ignore abort error
+      }
+      this.ttsAbortCtrl = null;
+    }
     this.cleanupAudioNodes();
     if ("speechSynthesis" in window && (this.synthSpeaking || window.speechSynthesis.speaking)) {
       window.speechSynthesis.cancel();
@@ -297,6 +308,11 @@ class VoiceAudioController {
         this.activeAmpCallback?.(0);
         return;
       }
+      if (this.currentMuted) {
+        this.activeAmpCallback?.(0);
+        this.rafId = requestAnimationFrame(tick);
+        return;
+      }
       this.analyser.getByteTimeDomainData(bins);
       let sumSq = 0;
       for (let i = 0; i < bins.length; i++) {
@@ -316,6 +332,11 @@ class VoiceAudioController {
     const tick = () => {
       if (!this.synthSpeaking || this.synthPaused) {
         this.activeAmpCallback?.(0);
+        return;
+      }
+      if (this.currentMuted) {
+        this.activeAmpCallback?.(0);
+        this.synthFallbackRaf = requestAnimationFrame(tick);
         return;
       }
       phase += 0.24;
@@ -583,7 +604,7 @@ class VoiceAudioController {
         gain.gain.setTargetAtTime(level, t, 0.015);
         gain.gain.setTargetAtTime(level * 0.25, t + stepMs * 0.0006, 0.03);
 
-        this.activeAmpCallback?.(0.35 + ((charSeed % 5) / 5) * 0.45);
+        this.activeAmpCallback?.(this.currentMuted ? 0 : 0.35 + ((charSeed % 5) / 5) * 0.45);
         this.activeProgressCallback?.({
           ratio: Math.min(1, charsElapsed / Math.max(1, text.length)),
           spokenCharIndex: charsElapsed,
@@ -624,14 +645,26 @@ class VoiceAudioController {
 
     opts.onStatusChange?.("loading");
 
-    // Try server neural TTS unless user explicitly chose browser-speech
+    // Progressive chunked server neural TTS with lookahead prefetch & AbortController barge-in
     if (opts.provider !== "browser-speech") {
-      try {
-        const resp = await fetch("/api/tts", {
+      const abortCtrl = new AbortController();
+      this.ttsAbortCtrl = abortCtrl;
+      const chunks = splitTextIntoTtsChunks(cleaned, 210);
+
+      type ChunkTtsResult = {
+        audioBase64: string;
+        mimeType: string;
+        providerUsed?: string;
+        voiceModelTier?: string;
+      };
+
+      const fetchTtsChunk = async (chunkText: string): Promise<ChunkTtsResult> => {
+        const resp = await fetch(apiUrl("/api/tts"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: abortCtrl.signal,
           body: JSON.stringify({
-            text: cleaned,
+            text: chunkText,
             voiceIdentity: opts.profile.id,
             provider: opts.provider,
             language: opts.profile.language,
@@ -641,83 +674,132 @@ class VoiceAudioController {
             customElevenLabsVoiceId: opts.profile.customElevenLabsVoiceId,
           }),
         });
+        if (!resp.ok) {
+          const errJson = (await resp.json().catch(() => ({}))) as { error?: string };
+          throw new Error(errJson.error || `Selected provider unavailable (${resp.status}).`);
+        }
+        const data = (await resp.json()) as {
+          audioBase64?: string;
+          mimeType?: string;
+          providerUsed?: string;
+          voiceModelTier?: string;
+        };
+        if (!data.audioBase64) {
+          throw new Error("Empty audio payload returned from voice server.");
+        }
+        return {
+          audioBase64: data.audioBase64,
+          mimeType: data.mimeType || "audio/wav",
+          providerUsed: data.providerUsed,
+          voiceModelTier: data.voiceModelTier,
+        };
+      };
 
-        if (seq !== this.playSeq) return;
+      try {
+        let nextChunkPromise: Promise<ChunkTtsResult> | null = fetchTtsChunk(chunks[0]);
+        let completedChars = 0;
 
-        if (resp.ok) {
-          const data = (await resp.json()) as {
-            audioBase64?: string;
-            mimeType?: string;
-            providerUsed?: string;
-            voiceModelTier?: string;
-          };
-          if (data.audioBase64) {
-            const mime = data.mimeType || "audio/wav";
-            const audio = new Audio(`data:${mime};base64,${data.audioBase64}`);
+        for (let idx = 0; idx < chunks.length; idx++) {
+          if (seq !== this.playSeq || abortCtrl.signal.aborted) return;
+          const chunkText = chunks[idx];
+          const chunkData = await nextChunkPromise!;
+          if (seq !== this.playSeq || abortCtrl.signal.aborted) return;
+
+          // Prefetch chunk i+1 in parallel while chunk i plays
+          nextChunkPromise =
+            idx + 1 < chunks.length ? fetchTtsChunk(chunks[idx + 1]) : null;
+          if (nextChunkPromise) {
+            nextChunkPromise.catch(() => {
+              // Handled cleanly when iteration reaches idx + 1 or aborted
+            });
+          }
+
+          if (idx === 0) {
+            const tierNote =
+              chunkData.voiceModelTier === "custom-voice-model"
+                ? "custom voice model"
+                : chunkData.voiceModelTier === "similar-style"
+                ? "similar synthesized style"
+                : "neural voice";
+            opts.onProviderUsed?.(`${chunkData.providerUsed || "neural-tts"} (${tierNote})`);
+            opts.onStatusChange?.("playing");
+          }
+
+          await new Promise<void>((resolve, reject) => {
+            const audio = new Audio(`data:${chunkData.mimeType};base64,${chunkData.audioBase64}`);
             audio.volume = this.currentMuted ? 0 : this.currentVolume;
             audio.playbackRate = Math.max(0.65, Math.min(1.6, opts.profile.speed));
+            this.cleanupAudioNodes();
             this.audioEl = audio;
 
+            const chunkStartChars = completedChars;
             audio.ontimeupdate = () => {
               if (seq !== this.playSeq) return;
-              const ratio =
+              const chunkRatio =
                 audio.duration && Number.isFinite(audio.duration) && audio.duration > 0
                   ? Math.min(1, Math.max(0, audio.currentTime / audio.duration))
                   : 0;
+              const spokenCharIndex = Math.min(
+                cleaned.length,
+                chunkStartChars + Math.round(chunkText.length * chunkRatio)
+              );
               this.activeProgressCallback?.({
-                ratio,
-                spokenCharIndex: Math.round(cleaned.length * ratio),
+                ratio: Math.min(1, spokenCharIndex / Math.max(1, cleaned.length)),
+                spokenCharIndex,
                 textLength: cleaned.length,
               });
             };
-
-            await this.attachAnalyser(audio, opts.profile.id);
 
             audio.onended = () => {
-              if (seq !== this.playSeq) return;
-              this.activeProgressCallback?.({
-                ratio: 1,
-                spokenCharIndex: cleaned.length,
-                textLength: cleaned.length,
-              });
+              if (seq !== this.playSeq) {
+                resolve();
+                return;
+              }
+              completedChars = Math.min(cleaned.length, chunkStartChars + chunkText.length + 1);
               this.cleanupAudioNodes();
-              this.activeStatusCallback?.("idle");
-              const done = this.activeDoneCallback;
-              this.activeDoneCallback = null;
-              done?.();
-            };
-            audio.onerror = () => {
-              if (seq !== this.playSeq) return;
-              this.cleanupAudioNodes();
-              this.activeStatusCallback?.("idle");
-              opts.onError?.("Audio playback stream encountered an error.");
-              const done = this.activeDoneCallback;
-              this.activeDoneCallback = null;
-              done?.();
+              resolve();
             };
 
-            const tierNote =
-              data.voiceModelTier === "custom-voice-model"
-                ? "custom voice model"
-                : data.voiceModelTier === "similar-style"
-                ? "similar synthesized style"
-                : "neural voice";
-            opts.onProviderUsed?.(`${data.providerUsed || "neural-tts"} (${tierNote})`);
-            opts.onStatusChange?.("playing");
-            await audio.play();
-            this.startAnalyserLoop();
-            return;
-          }
-        } else {
-          const errJson = (await resp.json().catch(() => ({}))) as { error?: string };
-          if (opts.provider !== "auto") {
-            opts.onWarning?.(
-              `${errJson.error || `Selected provider unavailable (${resp.status}).`} Switched gracefully to local voice fallback.`
-            );
-          }
+            audio.onerror = () => {
+              this.cleanupAudioNodes();
+              reject(new Error("Audio playback stream encountered an error."));
+            };
+
+            void this.attachAnalyser(audio, opts.profile.id)
+              .then(() => {
+                if (seq !== this.playSeq || abortCtrl.signal.aborted) {
+                  resolve();
+                  return;
+                }
+                return audio.play();
+              })
+              .then(() => {
+                if (seq === this.playSeq && !abortCtrl.signal.aborted) {
+                  this.startAnalyserLoop();
+                }
+              })
+              .catch(reject);
+          });
         }
+
+        if (seq !== this.playSeq || abortCtrl.signal.aborted) return;
+        this.ttsAbortCtrl = null;
+        this.activeProgressCallback?.({
+          ratio: 1,
+          spokenCharIndex: cleaned.length,
+          textLength: cleaned.length,
+        });
+        this.activeStatusCallback?.("idle");
+        this.activeAmpCallback?.(0);
+        const done = this.activeDoneCallback;
+        this.activeDoneCallback = null;
+        done?.();
+        return;
       } catch (err) {
-        if (seq !== this.playSeq) return;
+        if (this.ttsAbortCtrl === abortCtrl) {
+          this.ttsAbortCtrl = null;
+        }
+        if (seq !== this.playSeq || abortCtrl.signal.aborted) return;
         if (opts.provider !== "auto") {
           opts.onWarning?.(
             `${err instanceof Error ? err.message : "Voice API unavailable."} Switched gracefully to local voice fallback.`

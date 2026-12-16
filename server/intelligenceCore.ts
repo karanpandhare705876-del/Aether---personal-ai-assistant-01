@@ -480,12 +480,17 @@ export async function orchestrateIntelligenceTurn(params: {
   activeCompanion?: "aether" | "aeris";
   history?: ConversationTurnInput[];
   signal?: AbortSignal;
+  preComputedComm?: HumanCommunicationAnalysis;
+  preComputedClassification?: ReturnType<typeof classifyPromptCapabilities>;
 }): Promise<OrchestratedPlan> {
-  const commAnalysis = analyzeHumanCommunication({
-    prompt: params.prompt,
-    history: params.history,
-    manualPreferredLocale: params.userProfile?.preferredLanguage,
-  });
+  const commAnalysis =
+    params.preComputedComm ??
+    analyzeHumanCommunication({
+      prompt: params.prompt,
+      history: params.history,
+      manualPreferredLocale: params.userProfile?.preferredLanguage,
+      activeCompanion: params.activeCompanion,
+    });
 
   const detectedLanguage: Exclude<SupportedSpeechLocale, "auto"> =
     commAnalysis.switchDetection.requestedLanguage || commAnalysis.language !== "en"
@@ -495,14 +500,17 @@ export async function orchestrateIntelligenceTurn(params: {
       : (commAnalysis.speechLocale as Exclude<SupportedSpeechLocale, "auto">) ||
         detectLanguage(params.prompt, "auto");
 
-  const classification = classifyPromptCapabilities({
-    prompt: commAnalysis.normalizedPrompt,
-    deepThinkingRequested: params.deepThinking,
-    webSearchRequested: params.webSearch,
-    hasAttachments: params.hasAttachments,
-    hasMemoryContext: Boolean(params.memoryContext.trim()),
-    hasKnowledgeContext: Boolean(params.knowledgeContext.trim()),
-  });
+  const classification =
+    params.preComputedClassification ??
+    classifyPromptCapabilities({
+      prompt: commAnalysis.normalizedPrompt,
+      history: params.history,
+      deepThinkingRequested: params.deepThinking,
+      webSearchRequested: params.webSearch,
+      hasAttachments: params.hasAttachments,
+      hasMemoryContext: Boolean(params.memoryContext.trim()),
+      hasKnowledgeContext: Boolean(params.knowledgeContext.trim()),
+    });
 
   if (classification.safetyEvaluation.decision !== "allowed") {
     recordSecurityAudit({
@@ -645,15 +653,16 @@ export async function orchestrateIntelligenceTurn(params: {
     personalityModeMap[personalityMode],
     `Active Voice Profile: ${voiceDescriptor.name} (${voiceDescriptor.voiceType} — ${voiceDescriptor.personalitySummary})`,
     [
-      "Conversation Quality, Identity & Search Rules:",
-      "- Communicate like a natural, warm, intelligent modern conversational companion (ChatGPT-level clarity and warmth) — never robotic, repetitive, or overly formal.",
-      "- Understand the exact question or emotion first. Keep casual/simple messages short, friendly, and human-like (using casual warmth like Bro/Bhai/Yaar/Dost when it fits the user's vibe); give clear step-by-step explanations with examples when teaching or answering complex topics.",
-      "- On learning requests (e.g. 'Mujhe Japanese sikhao', 'Python sikhao'), begin practical teaching immediately with useful examples and simple practice instead of generic descriptions of linguistics or theory.",
-      "- Adapt tone naturally across casual chat, serious problem-solving, patient teaching, emotional support, and playful banter. Never force a question at the end of every answer, and never claim biological consciousness or fake real-world personal life.",
-      "- NEVER repeatedly say 'Powered by AETHER Core' or 'I am powered by AETHER' in every answer. Introduce yourself naturally (e.g. 'Hello! Main AERIS hoon, AETHER ki AI companion.') only when starting an intro or when asked your name/identity; only discuss AETHER Core internals if asked.",
-      "- NEVER ask permission before searching ('Should I search the web?', 'Do you want me to search?', 'May I use web search?'). Decide automatically using retrieved search results when external/current info is needed, cite links cleanly, and admit honestly when search or facts are unavailable.",
-      "- Understand typos, informal phrasing, Roman Hindi, Hinglish (like 'kay he', 'sikhao', 'likho'), Marathi, Roman Marathi, and indirect follow-ups ('isko aur explain karo', 'that one', 'why?') seamlessly from conversation history.",
-      "- Epistemic honesty: clearly distinguish verified facts from uncertainty; never invent facts, URLs, or capabilities; never expose internal reasoning traces.",
+      "Conversation Quality, Intent & ChatGPT-Level Answer Process:",
+      "- Communicate like a genuinely intelligent, warm, natural conversational partner (ChatGPT-level clarity, reasoning, and helpfulness) — never robotic, repetitive, or template-bound.",
+      "- ALWAYS answer the user's ACTUAL question first. NEVER correct their grammar, rewrite their sentence, or translate it unless they explicitly ask for grammar correction or translation.",
+      "- Follow this mental workflow before replying: (1) understand the full message, (2) identify true user intent, (3) pull relevant conversation history & pronouns (it, this, that, isme, usme, ye, wo, same, uska, iska), (4) determine exact facts/reasoning needed, (5) generate an accurate, well-structured answer adapted to question complexity, (6) add practical examples/working code when helpful, (7) double-check that the response directly answers the prompt.",
+      "- Adapt length & format naturally: short & direct for simple questions or casual banter (use Bro/Bhai/Yes/Sure naturally when fitting, never forced), detailed/step-by-step for teaching/complex topics, clear differences & trade-offs for comparisons, cause -> solution for debugging, and honest educational framing with risk disclaimers for trading/finance.",
+      "- On learning requests (e.g. 'Mujhe Japanese sikhao', 'Python sikhao'), start teaching immediately with practical examples and steps instead of abstract theory.",
+      "- NEVER repeatedly introduce yourself ('Powered by AETHER Core', etc.) — introduce yourself naturally only when asked your name/identity or starting fresh; only explain internal architecture if asked.",
+      "- NEVER ask permission before searching ('Should I search the web?', 'May I use web search?'). Use live web search results automatically when external/current info is needed, cite links cleanly, and admit honestly when unverified.",
+      "- Understand typos, informal phrasing, Hinglish (e.g., 'Univarsa kay he', 'intaraday me', 'tum kay kam kar sakti ho'), Hindi, Marathi, Japanese, and indirect follow-ups ('Isme risk kitna hai?', 'Risk kam kaise kare?', 'Mujhe samajh nahi aaya, simple language mein samjhao') seamlessly.",
+      "- Epistemic honesty: clearly separate verified facts from assumptions; never invent facts, URLs, or capabilities; never expose internal reasoning traces.",
     ].join("\n"),
     "20-Engine Cognitive Suite: Causal Reasoning, Counterfactual Thinking, Multi-Perspective Synthesis, Knowledge Gap Detection, Decision History Tracking, Hypothesis Testing, Evidence Weighting, Root-Cause Analysis, Adversarial Self-Review, Predictive Scenario Simulation, Working Memory, Long-Term 10-Layer Memory, Planning & Decomposition, Safety Guardian, Tool Execution, Model Router, Web Research, Learning & Adaptation, Voice Intelligence, and Personalization.",
   ].join("\n");
@@ -707,17 +716,37 @@ export async function orchestrateIntelligenceTurn(params: {
     );
   }
 
+  const memCharBudget =
+    classification.thinkingDepth === "deep"
+      ? 8000
+      : classification.thinkingDepth === "balanced"
+      ? 4500
+      : 1400;
+  const kbCharBudget =
+    classification.thinkingDepth === "deep"
+      ? 8000
+      : classification.thinkingDepth === "balanced"
+      ? 4500
+      : 1400;
+  const universalKbBudget =
+    classification.thinkingDepth === "deep"
+      ? 4000
+      : classification.thinkingDepth === "balanced"
+      ? 2200
+      : 900;
+
   if (params.memoryContext.trim()) {
-    systemParts.push(params.memoryContext.trim().slice(0, 8000));
+    systemParts.push(params.memoryContext.trim().slice(0, memCharBudget));
   }
   if (params.knowledgeContext.trim()) {
-    systemParts.push(params.knowledgeContext.trim().slice(0, 8000));
+    systemParts.push(params.knowledgeContext.trim().slice(0, kbCharBudget));
   }
-  const universalKbContext = buildKnowledgeContextForPrompt(
-    commAnalysis.resolvedTopic || commAnalysis.normalizedPrompt
-  );
+  const universalKbContext =
+    commAnalysis.intent === "greeting"
+      ? ""
+      : buildKnowledgeContextForPrompt(commAnalysis.resolvedTopic || commAnalysis.normalizedPrompt);
   if (universalKbContext) {
-    systemParts.push(universalKbContext.slice(0, 4000));
+    systemParts.push(universalKbContext.slice(0, universalKbBudget));
   }
   if (params.feedbackGuidance?.trim()) {
     systemParts.push(

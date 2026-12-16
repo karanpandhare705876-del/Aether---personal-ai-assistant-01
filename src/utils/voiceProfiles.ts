@@ -433,18 +433,70 @@ export function detectClientSpeechLanguage(
 }
 
 /**
- * Splits long speech text into natural Hindi/English/Marathi sentence & clause segments
+ * Splits long speech text into natural Hindi/English/Marathi/CJK sentence & clause segments
  * so local speech speaks with expressive breathing pauses rather than monotone runs.
  */
 export function splitTextIntoNaturalClauses(text: string): string[] {
   const cleaned = text.replace(/\s+/g, " ").trim();
   if (!cleaned) return [];
   const rawSegments = cleaned
-    .split(/(?<=[।?!.])\s+|\s+—\s+/)
+    .split(/(?<=[।?!.。！？])\s+|\s+—\s+/)
     .map((s) => s.trim())
     .filter(Boolean);
   if (rawSegments.length > 0) return rawSegments;
   return [cleaned];
+}
+
+/**
+ * Groups clauses into ~maxChunkChars progressive TTS batches so chunk 0 starts
+ * playing rapidly while later chunks pre-fetch in parallel.
+ */
+export function splitTextIntoTtsChunks(
+  text: string,
+  maxChunkChars = 210
+): string[] {
+  const cleaned = text.replace(/\s+/g, " ").trim();
+  if (!cleaned) return [];
+  const clauses = splitTextIntoNaturalClauses(cleaned);
+  const chunks: string[] = [];
+  let current = "";
+
+  const pushOversized = (segment: string) => {
+    const words = segment.split(/\s+/);
+    let buf = "";
+    for (const word of words) {
+      if (!buf) {
+        buf = word;
+      } else if (buf.length + 1 + word.length <= maxChunkChars) {
+        buf += ` ${word}`;
+      } else {
+        chunks.push(buf);
+        buf = word;
+      }
+    }
+    if (buf) chunks.push(buf);
+  };
+
+  for (const clause of clauses) {
+    if (clause.length > maxChunkChars) {
+      if (current) {
+        chunks.push(current);
+        current = "";
+      }
+      pushOversized(clause);
+      continue;
+    }
+    if (!current) {
+      current = clause;
+    } else if (current.length + 1 + clause.length <= maxChunkChars) {
+      current = `${current} ${clause}`;
+    } else {
+      chunks.push(current);
+      current = clause;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks.length > 0 ? chunks : [cleaned];
 }
 
 export function getActiveVoiceProfile(

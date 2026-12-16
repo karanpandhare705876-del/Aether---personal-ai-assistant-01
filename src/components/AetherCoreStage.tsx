@@ -46,12 +46,13 @@ import {
   classifyVoiceCommand,
 } from "../utils/aerisVoiceCommands";
 import {
-  HologramIdentityTarget,
   StoredAerisModel,
   StoredCoreVisual,
+  clearCustomCoreVisual,
   clearCustomHologramModel,
   loadCustomCoreVisual,
   loadCustomHologramModel,
+  saveCustomCoreVisual,
   saveCustomHologramModel,
 } from "../utils/assetStorage";
 import { performanceManager } from "../utils/performanceManager";
@@ -135,8 +136,7 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
 }) => {
   const fallbackCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const hologramFileRef = useRef<HTMLInputElement | null>(null);
-  const uploadTargetRef = useRef<HologramIdentityTarget>("aeris");
-
+  const uploadTargetRef = useRef<"aeris" | "core">("aeris");
   const [webglError, setWebglError] = useState(false);
   const [cameraPreset] = useState<HologramCameraPreset>("front");
   const [autoOrbit] = useState(true);
@@ -183,7 +183,6 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
   }, [overlayVisibility]);
 
   const [customAerisModel, setCustomAerisModel] = useState<StoredAerisModel | null>(null);
-  const [customAetherModel, setCustomAetherModel] = useState<StoredAerisModel | null>(null);
   const [customCoreVisual, setCustomCoreVisual] = useState<StoredCoreVisual | null>(null);
 
   const [modelStatus, setModelStatus] = useState<{
@@ -231,7 +230,6 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
   });
 
   const isHologram = mode === "hologram";
-  const activeCustomModel = isHologram ? customAerisModel : customAetherModel;
   const combinedAmplitude = Math.max(speechAmplitude, micAmp);
   const effectiveActivity: AetherActivityState =
     micActive && activity === "idle" ? "listening" : activity;
@@ -246,17 +244,15 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
 
   const syncedTurnCount = activeMessages.length;
 
-  // Load persisted custom holograms (AERIS & AETHER) and custom Core visual from IndexedDB
+  // Load persisted custom AERIS hologram and custom AETHER Core visual from IndexedDB
   useEffect(() => {
     let mounted = true;
     void Promise.all([
       loadCustomHologramModel("aeris"),
-      loadCustomHologramModel("aether"),
       loadCustomCoreVisual(),
-    ]).then(([aerisMod, aetherMod, coreVis]) => {
+    ]).then(([aerisMod, coreVis]) => {
       if (!mounted) return;
       if (aerisMod) setCustomAerisModel(aerisMod);
-      if (aetherMod) setCustomAetherModel(aetherMod);
       if (coreVis) setCustomCoreVisual(coreVis);
     });
     return () => {
@@ -609,7 +605,7 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
     }
   };
 
-  const triggerHologramUpload = (target: HologramIdentityTarget) => {
+  const triggerHologramUpload = (target: "aeris" | "core") => {
     uploadTargetRef.current = target;
     hologramFileRef.current?.click();
   };
@@ -643,6 +639,49 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
     }
 
     try {
+      if (target === "core") {
+        if (lower.endsWith(".vrm")) {
+          setModelStatus((prev) => ({
+            ...prev,
+            error: "AETHER Core supports .glb or image (.png/.jpg/.webp) visuals.",
+          }));
+          return;
+        }
+        let storedCore: StoredCoreVisual;
+        if (isModel3d) {
+          const buffer = await file.arrayBuffer();
+          storedCore = {
+            name: file.name,
+            format: "glb",
+            mimeType: file.type || "model/gltf-binary",
+            buffer,
+            updatedAt: Date.now(),
+          };
+        } else {
+          const dataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result ?? ""));
+            reader.onerror = () => reject(new Error("Could not read image file."));
+            reader.readAsDataURL(file);
+          });
+          storedCore = {
+            name: file.name,
+            format: "image",
+            mimeType: file.type || "image/png",
+            dataUrl,
+            updatedAt: Date.now(),
+          };
+        }
+        await saveCustomCoreVisual(storedCore);
+        setCustomCoreVisual(storedCore);
+        onModeChange?.("core");
+        setModelStatus({
+          loadedType: storedCore.format,
+          modelName: storedCore.name,
+        });
+        return;
+      }
+
       let stored: StoredAerisModel;
       if (isModel3d) {
         const buffer = await file.arrayBuffer();
@@ -667,14 +706,9 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
         };
       }
 
-      await saveCustomHologramModel(stored, target);
-      if (target === "aeris") {
-        setCustomAerisModel(stored);
-        onModeChange?.("hologram");
-      } else {
-        setCustomAetherModel(stored);
-        onModeChange?.("core");
-      }
+      await saveCustomHologramModel(stored, "aeris");
+      setCustomAerisModel(stored);
+      onModeChange?.("hologram");
       setModelStatus({
         loadedType: stored.format,
         modelName: stored.name,
@@ -721,7 +755,7 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
         {/* Dedicated 3D AETHER Core Orb vs AERIS 3D Hologram */}
         {!webglError ? (
           <div className="relative z-20 h-full w-full">
-            {!isHologram && !activeCustomModel ? (
+            {!isHologram ? (
               <AetherCoreOrb3D
                 activity={effectiveActivity}
                 speechAmplitude={combinedAmplitude}
@@ -740,7 +774,6 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
               />
             ) : (
               <AerisHologram3D
-                variant={isHologram ? "aeris" : "aether"}
                 activity={effectiveActivity}
                 expression={expression}
                 speechAmplitude={combinedAmplitude}
@@ -748,7 +781,7 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                 autoOrbit={autoOrbit}
                 cameraPreset={cameraPreset}
                 resetSignal={resetCameraSignal}
-                customModel={activeCustomModel}
+                customModel={customAerisModel}
                 customCoreVisual={customCoreVisual}
                 animationSettings={animationSettings}
                 onModelStatusChange={(st) => {
@@ -1362,24 +1395,32 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                   </div>
                 )}
 
-                {/* Upload or Change Hologram */}
+                {/* Upload or Change Visuals (AERIS Hologram / AETHER Core) */}
                 {showHologramCard && (
                   <div className="rounded-xl border border-neutral-800 bg-[#05060f] p-3 space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-semibold text-white">
-                        Upload or Change Hologram
+                        Customize Hologram & Core
                       </span>
-                      {(customAerisModel || customAetherModel) && (
+                      {(customAerisModel || customCoreVisual) && (
                         <button
                           type="button"
                           onClick={async () => {
-                            await clearCustomHologramModel(isHologram ? "aeris" : "aether");
-                            if (isHologram) setCustomAerisModel(null);
-                            else setCustomAetherModel(null);
-                            setModelStatus({
-                              loadedType: "procedural",
-                              modelName: isHologram ? "AERIS" : "AETHER",
-                            });
+                            if (isHologram && customAerisModel) {
+                              await clearCustomHologramModel("aeris");
+                              setCustomAerisModel(null);
+                              setModelStatus({
+                                loadedType: "procedural",
+                                modelName: "AERIS",
+                              });
+                            } else if (customCoreVisual) {
+                              await clearCustomCoreVisual();
+                              setCustomCoreVisual(null);
+                              setModelStatus({
+                                loadedType: "procedural",
+                                modelName: "AETHER Core",
+                              });
+                            }
                           }}
                           className="text-[11px] text-sky-300 hover:text-white cursor-pointer"
                         >
@@ -1401,12 +1442,12 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
 
                       <button
                         type="button"
-                        onClick={() => triggerHologramUpload("aether")}
-                        data-testid="upload-aether-hologram-btn"
+                        onClick={() => triggerHologramUpload("core")}
+                        data-testid="upload-core-visual-btn"
                         className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-neutral-700 bg-neutral-900 px-3 py-2 text-xs font-medium text-neutral-200 hover:border-sky-400 cursor-pointer"
                       >
                         <Upload className="h-3.5 w-3.5" />
-                        <span>AETHER Hologram</span>
+                        <span>AETHER Core Visual</span>
                       </button>
                     </div>
                   </div>

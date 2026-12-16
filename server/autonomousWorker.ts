@@ -232,6 +232,8 @@ let diskState: WorkerDiskState = (() => {
   return structuredClone(DEFAULT_STATE);
 })();
 
+let workerWriteTimer: NodeJS.Timeout | null = null;
+
 function saveWorkerState(): void {
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -242,6 +244,24 @@ function saveWorkerState(): void {
   } catch {
     // Non-fatal in read-only env
   }
+}
+
+function scheduleWorkerStateSave(): void {
+  if (workerWriteTimer) return;
+  workerWriteTimer = setTimeout(() => {
+    workerWriteTimer = null;
+    const snapshot = JSON.stringify(diskState);
+    void fs.promises
+      .mkdir(DATA_DIR, { recursive: true })
+      .then(() =>
+        fs.promises.writeFile(WORKER_STORE_FILE, snapshot, {
+          encoding: "utf8",
+          mode: 0o600,
+        })
+      )
+      .catch(() => {});
+  }, 250);
+  workerWriteTimer.unref?.();
 }
 
 export function decomposeGoalToSteps(
@@ -328,7 +348,7 @@ export function recordTwinInteraction(params: {
   twin.topFocusDomains.sort((a, b) => b.count - a.count);
   twin.topFocusDomains = twin.topFocusDomains.slice(0, 6);
   twin.lastUpdatedAt = Date.now();
-  saveWorkerState();
+  scheduleWorkerStateSave();
 }
 
 export function getTwinMetrics(): CognitiveTwinMetrics {
