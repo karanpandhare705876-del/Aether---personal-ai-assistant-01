@@ -41,10 +41,10 @@ export const LANGUAGE_OPTIONS: LanguageOption[] = [
 
 export interface VoiceIdentityMetadata {
   id: VoiceIdentityId;
-  name: "MIKASA" | "HINATA" | "ITACHI";
-  belongsTo: "AETHER & AERIS";
+  name: "AETHER" | "AERIS" | "MIKASA" | "HINATA" | "ITACHI";
+  belongsTo: "AETHER" | "AERIS" | "AETHER & AERIS";
   voiceType: "Female" | "Male";
-  authenticityType: "similar-style";
+  authenticityType: "native-ai" | "similar-style";
   authenticityBadge: string;
   tagline: string;
   personality: string[];
@@ -56,21 +56,75 @@ export interface VoiceIdentityMetadata {
 }
 
 export const VOICE_IDENTITY_METADATA: Record<VoiceIdentityId, VoiceIdentityMetadata> = {
+  aeris: {
+    id: "aeris",
+    name: "AERIS",
+    belongsTo: "AERIS",
+    voiceType: "Female",
+    authenticityType: "native-ai",
+    authenticityBadge: "Native AI Voice (Default)",
+    tagline: "AERIS Companion — Natural, expressive, warm female AI voice",
+    personality: [
+      "Clear, natural, intelligent, and approachable conversational partner",
+      "Speaks directly without robotic repetition or filler",
+      "Adapts fluidly between English, Hindi, Hinglish, and Marathi",
+    ],
+    styleNotes: [
+      "Native AERIS AI voice profile with warm conversational clarity",
+      "Distinct female acoustic contour and crisp articulation",
+      "Supports Gemini/OpenAI/ElevenLabs neural TTS + local browser/formant playback",
+    ],
+    sampleEn:
+      "Hello! I am AERIS, AETHER's AI companion. What would you like to explore today?",
+    sampleHi:
+      "Hello! Main AERIS hoon, AETHER ki AI companion. Bataiye aaj kis cheez mein madad karoon?",
+    sampleMr:
+      "नमस्कार! मी AERIS आहे, AETHER ची AI companion. आज मी तुम्हाला कशी मदत करू?",
+    sampleJa:
+      "こんにちは！AETHERのAIコンパニオン、AERISです。今日は何をお手伝いしましょうか？",
+  },
+  aether: {
+    id: "aether",
+    name: "AETHER",
+    belongsTo: "AETHER",
+    voiceType: "Male",
+    authenticityType: "native-ai",
+    authenticityBadge: "Native AI Voice (Default)",
+    tagline: "AETHER Core — Calm, confident, intelligent masculine AI voice",
+    personality: [
+      "Grounded, analytical, calm, and clear central system voice",
+      "Designed for AETHER Core Orb interactions and technical walkthroughs",
+      "Balanced authority without stiffness across Indian English, Hindi, and Marathi",
+    ],
+    styleNotes: [
+      "Native AETHER AI core voice with steady masculine resonance",
+      "Distinct low-warm baritone EQ and measured pacing",
+      "Supports Gemini/OpenAI/ElevenLabs neural TTS + local browser/formant playback",
+    ],
+    sampleEn:
+      "AETHER Core is active. Tell me what you want to understand, solve, or build.",
+    sampleHi:
+      "AETHER Core सक्रिय है। बताइए आज हम किस विषय को समझें या तैयार करें।",
+    sampleMr:
+      "AETHER Core सक्रिय आहे. आज आपल्याला काय समजून घ्यायचे किंवा तयार करायचे ते सांगा.",
+    sampleJa:
+      "AETHERコアが起動しました。理解したいことや構築したいものを教えてください。",
+  },
   mikasa: {
     id: "mikasa",
     name: "MIKASA",
     belongsTo: "AETHER & AERIS",
     voiceType: "Female",
     authenticityType: "similar-style",
-    authenticityBadge: "Similar Style · Synthesized",
-    tagline: "Mikasa Ackerman — Composed, steadfast, focused female vocal style",
+    authenticityBadge: "Inspired / Synthesized Preset",
+    tagline: "Mikasa Style — Composed, steadfast, focused female vocal style",
     personality: [
       "Calm, composed, sharp, and decisive under pressure",
       "Focused, protective, and practical problem solver",
       "Confident clarity without unnecessary chatter",
     ],
     styleNotes: [
-      "Similar vocal style: steadfast mature female timbre with crisp articulation",
+      "Inspired vocal style: steadfast mature female timbre with crisp articulation",
       "Natural English and Hindi cadence with steady pauses",
       "Synthesized preset (enter an authorized ElevenLabs Voice ID below for a custom voice)",
     ],
@@ -89,15 +143,15 @@ export const VOICE_IDENTITY_METADATA: Record<VoiceIdentityId, VoiceIdentityMetad
     belongsTo: "AETHER & AERIS",
     voiceType: "Female",
     authenticityType: "similar-style",
-    authenticityBadge: "Similar Style · Synthesized",
-    tagline: "Hinata Hyuga — Gentle, warm, attentive female vocal style",
+    authenticityBadge: "Inspired / Synthesized Preset",
+    tagline: "Hinata Style — Gentle, warm, attentive female vocal style",
     personality: [
       "Gentle, warm, empathetic, and deeply encouraging",
       "Patient listener tuned for thoughtful collaboration",
       "Kind, reassuring tone without losing accuracy",
     ],
     styleNotes: [
-      "Similar vocal style: soft warm female timbre with gentle medium-high inflection",
+      "Inspired vocal style: soft warm female timbre with gentle medium-high inflection",
       "Smooth English and expressive Hindi flow",
       "Synthesized preset (enter an authorized ElevenLabs Voice ID below for a custom voice)",
     ],
@@ -116,15 +170,15 @@ export const VOICE_IDENTITY_METADATA: Record<VoiceIdentityId, VoiceIdentityMetad
     belongsTo: "AETHER & AERIS",
     voiceType: "Male",
     authenticityType: "similar-style",
-    authenticityBadge: "Similar Style · Synthesized",
-    tagline: "Itachi Uchiha — Deep, calm, analytical male vocal style",
+    authenticityBadge: "Inspired / Synthesized Preset",
+    tagline: "Itachi Style — Deep, calm, analytical male vocal style",
     personality: [
       "Deep, calm, analytical, and farsighted",
       "Strategic systems thinker with quiet composure",
       "Deliberate, insightful, and grounded",
     ],
     styleNotes: [
-      "Similar vocal style: deep resonant baritone with deliberate measured pauses",
+      "Inspired vocal style: deep resonant baritone with deliberate measured pauses",
       "Precise English and grounded Hindi delivery",
       "Synthesized preset (enter an authorized ElevenLabs Voice ID below for a custom voice)",
     ],
@@ -140,10 +194,13 @@ export const VOICE_IDENTITY_METADATA: Record<VoiceIdentityId, VoiceIdentityMetad
 };
 
 export function normalizeVoiceId(raw?: string | null): VoiceIdentityId {
-  if (raw === "mikasa" || raw === "aeris") return "mikasa";
-  if (raw === "hinata") return "hinata";
-  if (raw === "itachi" || raw === "aether") return "itachi";
-  return "mikasa";
+  const clean = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (clean === "aether") return "aether";
+  if (clean === "aeris") return "aeris";
+  if (clean === "mikasa") return "mikasa";
+  if (clean === "hinata") return "hinata";
+  if (clean === "itachi") return "itachi";
+  return "aeris";
 }
 
 function sanitizeClientElevenLabsId(raw?: string | null): string {
@@ -152,19 +209,43 @@ function sanitizeClientElevenLabsId(raw?: string | null): string {
 }
 
 export const DEFAULT_VOICE_SETTINGS: VoiceSettingsState = {
-  activeVoice: "mikasa",
-  syncWithVisualMode: false,
+  activeVoice: "aeris",
+  syncWithVisualMode: true,
   provider: "auto",
   muted: false,
   autoSpeakReplies: false,
   profiles: {
+    aether: {
+      id: "aether",
+      name: "AETHER",
+      belongsTo: "AETHER",
+      voiceType: "Male",
+      speed: 0.98,
+      pitch: 0.9,
+      volume: 1.0,
+      language: "auto",
+      emotion: "confident",
+      customElevenLabsVoiceId: "",
+    },
+    aeris: {
+      id: "aeris",
+      name: "AERIS",
+      belongsTo: "AERIS",
+      voiceType: "Female",
+      speed: 1.0,
+      pitch: 1.04,
+      volume: 1.0,
+      language: "auto",
+      emotion: "warm",
+      customElevenLabsVoiceId: "",
+    },
     mikasa: {
       id: "mikasa",
       name: "MIKASA",
       belongsTo: "AETHER & AERIS",
       voiceType: "Female",
-      speed: 0.99,
-      pitch: 0.97,
+      speed: 0.97,
+      pitch: 0.95,
       volume: 1.0,
       language: "auto",
       emotion: "calm",
@@ -175,8 +256,8 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettingsState = {
       name: "HINATA",
       belongsTo: "AETHER & AERIS",
       voiceType: "Female",
-      speed: 0.96,
-      pitch: 1.1,
+      speed: 0.94,
+      pitch: 1.13,
       volume: 1.0,
       language: "auto",
       emotion: "warm",
@@ -187,8 +268,8 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettingsState = {
       name: "ITACHI",
       belongsTo: "AETHER & AERIS",
       voiceType: "Male",
-      speed: 0.92,
-      pitch: 0.84,
+      speed: 0.9,
+      pitch: 0.81,
       volume: 1.0,
       language: "auto",
       emotion: "serious",
@@ -221,11 +302,16 @@ export function normalizeVoiceSettings(
 
   return {
     activeVoice: normalizeVoiceId(parsed?.activeVoice),
-    syncWithVisualMode: Boolean(parsed?.syncWithVisualMode ?? false),
+    syncWithVisualMode:
+      typeof parsed?.syncWithVisualMode === "boolean"
+        ? parsed.syncWithVisualMode
+        : DEFAULT_VOICE_SETTINGS.syncWithVisualMode,
     provider: parsed?.provider ?? "auto",
     muted: Boolean(parsed?.muted),
     autoSpeakReplies: Boolean(parsed?.autoSpeakReplies),
     profiles: {
+      aether: buildProfile("aether", DEFAULT_VOICE_SETTINGS.profiles.aether),
+      aeris: buildProfile("aeris", DEFAULT_VOICE_SETTINGS.profiles.aeris),
       mikasa: buildProfile("mikasa", DEFAULT_VOICE_SETTINGS.profiles.mikasa),
       hinata: buildProfile("hinata", DEFAULT_VOICE_SETTINGS.profiles.hinata),
       itachi: buildProfile("itachi", DEFAULT_VOICE_SETTINGS.profiles.itachi),
@@ -316,7 +402,9 @@ export function detectClientSpeechLanguage(
   }
   if (/[\u0900-\u097F]/.test(text)) {
     if (
-      /(मराठी|तुला|मला|आहे|येते|बोलता|माझं|तुझं|काय|आपण|नक्की|नमस्कार)/.test(text)
+      /(मराठी|तुला|मला|आहे|येते|बोलता|माझं|तुझं|काय|आपण|नक्की|नमस्कार|सांगा|तुमचं|माझ्या|कशी|कसा)/.test(
+        text
+      )
     ) {
       return "mr-IN";
     }
@@ -328,7 +416,14 @@ export function detectClientSpeechLanguage(
   if (/[ãõç]|(\bolá\b|\bobrigado\b|\bportuguês\b)/i.test(text)) return "pt-BR";
   if (/(\bciao\b|\bgrazie\b|\bitaliano\b)/i.test(text)) return "it-IT";
   if (
-    /\b(namaste|kaise ho|kya haal|dhanyavaad|shukriya|batao|samjhao|achha|theek hai|mera naam|hindi mein|yaar|bhai|karo|banao|dikhao|chalo|sunao|kyunki|lekin|samajh|sikhao)\b/i.test(
+    /\b(marathi|tula|mala|aahe|aahet|kasa|kashi|kay|majha|tujha|tumcha|aapan|nakki|krupa|karayla|bolayla|shikaycha)\b/i.test(
+      text
+    )
+  ) {
+    return "mr-IN";
+  }
+  if (
+    /\b(namaste|kaise ho|kya haal|dhanyavaad|shukriya|batao|samjhao|achha|theek hai|mera naam|hindi mein|yaar|bhai|karo|banao|dikhao|chalo|sunao|kyunki|lekin|samajh|sikhao|bolo|aawaz)\b/i.test(
       text
     )
   ) {
@@ -338,8 +433,8 @@ export function detectClientSpeechLanguage(
 }
 
 /**
- * Splits long speech text into natural Hindi/English sentence & clause segments
- * so browser fallback speaks with expressive breathing pauses rather than monotone runs.
+ * Splits long speech text into natural Hindi/English/Marathi sentence & clause segments
+ * so local speech speaks with expressive breathing pauses rather than monotone runs.
  */
 export function splitTextIntoNaturalClauses(text: string): string[] {
   const cleaned = text.replace(/\s+/g, " ").trim();
@@ -357,5 +452,27 @@ export function getActiveVoiceProfile(
   overrideId?: VoiceIdentityId
 ): VoiceProfileConfig {
   const id = normalizeVoiceId(overrideId ?? settings.activeVoice);
-  return settings.profiles[id] ?? settings.profiles.mikasa;
+  return settings.profiles[id] ?? settings.profiles.aeris;
+}
+
+export function resolveVoiceForCompanion(
+  settings: VoiceSettingsState,
+  companion: "aether" | "aeris"
+): VoiceIdentityId {
+  if (!settings.syncWithVisualMode) {
+    return normalizeVoiceId(settings.activeVoice);
+  }
+  // Keep user's selected character preset if it matches the companion's gender/role,
+  // otherwise use AETHER (male) for Core Orb and AERIS (female) for Hologram.
+  if (companion === "aether") {
+    return settings.activeVoice === "itachi" ? "itachi" : "aether";
+  }
+  if (
+    settings.activeVoice === "mikasa" ||
+    settings.activeVoice === "hinata" ||
+    settings.activeVoice === "aeris"
+  ) {
+    return settings.activeVoice;
+  }
+  return "aeris";
 }

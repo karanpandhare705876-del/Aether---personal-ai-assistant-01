@@ -43,7 +43,11 @@ export type UserEmotionalCue =
   | "tired"
   | "playful"
   | "urgent"
-  | "corrective";
+  | "corrective"
+  | "bored"
+  | "happy_excited"
+  | "sad_low"
+  | "seeking_help";
 
 export interface HumanCommunicationAnalysis {
   rawPrompt: string;
@@ -84,6 +88,13 @@ const SPELLING_AND_SLANG_MAP: Array<[RegExp, string]> = [
   [/\b(?:nam|naam)\s+kay\s+(?:he|hai)\b/gi, "naam kya hai"],
   [/\bnam\s+(?:kya|kay)\b/gi, "naam kya"],
   [/\bkay\s+(?:kam|kaam)\b/gi, "kya kaam"],
+  [/\bkay\s+(he|hai|hota|hoti|krna|karna|matlab|mtlb)\b/gi, "kya $1"],
+  [/\b(kya|kaisa|kaisi|theek|thik|sahi|galat|acha|achha|bura|kon|kaun|kahan|hota|hoti|chalta|chalti|rehta|rehti|krta|karti|karta|raha|rahi|rha|pta|pata|naam|nam|matlab|mtlb)\s+he\b/gi, "$1 hai"],
+  [/\b(kar|bol|ja|aa|le|de|kha|pi)\s+(raha|rahi|rha|rhi)\s+he\b/gi, "$1 $2 hai"],
+  [/\b(kya|kaise|kaisa|theek|thik|hota|hoti|raha|rahi|kar|hai|nahi)\s+h\b/gi, "$1 hai"],
+  [/\bmood\s+acha\b/gi, "mood achha"],
+  [/\bbor\s+ho\b/gi, "bore ho"],
+  [/\bkr\s+(rahi|raha)\b/gi, "kar $1"],
   [/\bsmjha\b/gi, "samjha"],
   [/\bsamjh\b/gi, "samajh"],
   [/\bnhi\b/gi, "nahi"],
@@ -119,6 +130,15 @@ const SPELLING_AND_SLANG_MAP: Array<[RegExp, string]> = [
   [/\bwht\b/gi, "what"],
   [/\bhw\b/gi, "how"],
   [/\bm\b(?=\s+(?:samjha|batao|likho|karo))/gi, "mein"],
+  [/\bmtlb\b/gi, "matlab"],
+  [/\bsmjhao\b/gi, "samjhao"],
+  [/\bbtaiye\b/gi, "bataiye"],
+  [/\bkhabr\b/gi, "khabar"],
+  [/\bmausm\b/gi, "mausam"],
+  [/\bkeemt\b/gi, "keemat"],
+  [/\bsikho\b/gi, "seekho"],
+  [/\bkya\s+hta\b/gi, "kya hota"],
+  [/\bnh\b/gi, "nahi"],
 ];
 
 export function normalizeHumanText(raw: string): string {
@@ -156,8 +176,9 @@ function extractTopicPhrase(text: string): string {
   }
 
   const cleaned = base
+    .replace(/\blanguage\s+(?:likho|likh\s+do|sikhao|seekho)\b/gi, " ")
     .replace(
-      /\b(arey|bhai|yaar|dost|bro|hey|hi|hello|namaste|please|can you|could you|let'?s|tell me|explain|teach me|how to|what is|what are|kaise|kya hai|kya hoti hai|kya hota hai|samjhao|batao|sikhao|seekh jao|seekho|seekh lo|ab mujhe|mujhe|ab|in simple words|step by step|beginner|intermediate|advanced|detail mein|aur|karo|is topic ko|ko|isko|iske|ise|baare mein|roman hinglish mein|hinglish mein|in english|in hindi|this|that)\b/gi,
+      /\b(arey|bhai|yaar|dost|bro|hey|hi|hello|namaste|please|can you|could you|let'?s|tell me|explain|teach me|how to|what is|what are|kaise|kya hai|kya hoti hai|kya hota hai|kya|kay|he|hai|samjhao|samjhaiye|batao|bataiye|sikhao|sikhaiye|sikhado|sikha do|likho|likh do|likh|seekh jao|seekho|seekh lo|ab mujhe|mujhe|ab|in simple words|step by step|beginner|intermediate|advanced|detail mein|aur|karo|karogi|karoge|rahi ho|raha ho|raha hoon|rahi hoon|is topic ko|ko|isko|iske|ise|baare mein|roman hinglish mein|hinglish mein|in english|in hindi|this|that)\b/gi,
       " "
     )
     .replace(/[?!.,'":]+/g, " ")
@@ -170,7 +191,10 @@ function isMetaConversationTurn(text: string): boolean {
   const raw = text.trim();
   const norm = normalizeHumanText(raw).toLowerCase();
   if (
-    /^(hi+|hello+|hey+|hii+|namaste|namaskar|hi bhai|good morning|good evening|good night|ok|cool|thanks|thank you)[!.\s]*$/i.test(
+    /^(hi+|hello+|hey+|hii+|namaste|namaskar|hi bhai|good morning|good evening|good night|ok|okay|cool|thanks|thank you|bro+|bhai+|yaar+|dost+|hmm+|nice+|great+)[!.\s]*$/i.test(
+      norm
+    ) ||
+    /^(?:bro+|bhai+|yaar+|dost+)?[,\s]*(kya kar rahi ho|kya kar rahe ho|what are you doing|bore ho raha|bore ho rahi|meri help karogi|help karogi|aaj mood achha nahi|mood achha nahi|kaam complete ho gaya)[!?\s]*$/i.test(
       norm
     ) ||
     /^(bhai\s+)?(samjha nahi|samajh nahi aaya|didn't get|confused|aur example|next step|more detail|why\??|explain again|continue|go on)[!.\s]*$/i.test(
@@ -357,17 +381,71 @@ export function analyzeHumanCommunication(params: {
 
   const requestedStepNumber = parseRequestedStepNumber(lower);
 
-  const hasExplicitAnaphoraOrContinuation =
-    isConfusionRetry ||
-    requestedStepNumber !== undefined ||
-    /\b(aur ek|one more|another example|example do|next step|aage|why\??|how does that|how does it|what about that|what about it|what about the|explain (?:the )?(?:second|first|third|last|previous|that|this) one|explain this|tell me more about (?:it|that|this)|continue\b|go on\b|is topic ko|iska|isko|iske|ise|uska|tyache|its\s+[a-z]+|their\s+[a-z]+|that one|above|same thing|detail mein|aur explain|aur batao|in code|practical use|of that|of it)\b/i.test(
+  const isBareCasualCall =
+    /^(bro+|bhai+|yaar+|dost+|buddy|mate|aeris|aether|hey bro|hi bro|hello bro|hi buddy|suno|oye|oyo?)[?!.,\s]*$/i.test(
       lower
     );
+
+  const isCasualCheckIn =
+    /\b(kya kar rahi ho|kya kar rahe ho|kya kr rahi ho|what are you doing|kya chal raha|what'?s going on|whats going on|sab badhiya|kaisa chal raha|kaise ja raha)\b/i.test(
+      lower
+    );
+
+  const isBoredom =
+    /\b(bore ho raha|bore ho rahi|i'?m bored|so bored|feeling bored|boring lag raha|man nahi lag|mann nahi lag|kuch interesting batao|kuch interesting karte)\b/i.test(
+      lower
+    );
+
+  const isGoodNews =
+    /\b(kaam complete|kaam ho gaya|complete ho gaya|ho gaya aaj|finally done|i did it|i passed|got selected|got the job|great news|good news|maza aa gaya|jeet gaya|success mil|achha ho gaya)\b/i.test(
+      lower
+    );
+
+  const isSadLow =
+    /\b(mood achha nahi|mood kharab|mood off|udaas hoon|sad feel|feeling sad|feeling down|low feel|depressed|lonely|akela lag|dil nahi lag|bura lag raha|acha nahi lag raha|achha nahi lag raha)\b/i.test(
+      lower
+    );
+
+  const isGeneralHelpOffer =
+    /^(?:bro+|bhai+|yaar+|dost+|aeris|hey|hi)?[,!\s]*(?:meri\s+)?(?:help|madad)\s+(?:karogi|karoge|karo|kardo|kar\s+sakti\s+ho|kar\s+sakte\s+ho|chahiye)[?!.\s]*$/i.test(
+      lower
+    ) ||
+    /^(?:can you help me|will you help me|help me please|i need help|help me bro|help me yaar)[?!.\s]*$/i.test(
+      lower
+    );
+
+  const isCasualAck =
+    /^(ok+|okay+|acha+|achha+|theek hai|thik hai|sahi hai|nice+|cool+|great+|awesome+|superb+|haha+|hehe+|lol+|thanks+|thank you+|shukriya+|dhanyawad+|hmm+|haan+|bilkul+|bye+|good bye|goodbye|see you)(?:\s+(?:bro|bhai|yaar|dost|aeris))?[?!.,\s]*$/i.test(
+      lower
+    );
+
+  const isNaturalCasualSocial =
+    !isIdentityQuery &&
+    !isCapabilitiesQuery &&
+    !isBrainOrPlatformQuery &&
+    !isAutonomousLearnCommand &&
+    !isTopicChange &&
+    (isBareCasualCall ||
+      isCasualCheckIn ||
+      isBoredom ||
+      isGoodNews ||
+      isSadLow ||
+      isGeneralHelpOffer ||
+      isCasualAck);
+
+  const hasExplicitAnaphoraOrContinuation =
+    !isNaturalCasualSocial &&
+    (isConfusionRetry ||
+      requestedStepNumber !== undefined ||
+      /\b(aur ek|one more|another example|example do|next step|aage|why\??|how does that|how does it|what about that|what about it|what about the|explain (?:the )?(?:second|first|third|last|previous|that|this) one|explain this|tell me more about (?:it|that|this)|continue\b|go on\b|is topic ko|iska|isko|iske|ise|uska|tyache|its\s+[a-z]+|their\s+[a-z]+|that one|above|same thing|detail mein|aur explain|aur batao|in code|practical use|of that|of it)\b/i.test(
+        lower
+      ));
 
   const isStandaloneQuestion =
     !hasExplicitAnaphoraOrContinuation &&
     !isTopicChange &&
-    (/\b(what is|what are|who is|who are|where is|when did|explain|define|tell me about|describe|latest|news|taaza|samachar|compare|how to build|kya hota hai|kya hoti hai)\b/i.test(
+    !isNaturalCasualSocial &&
+    (/\b(what is|what are|who is|who are|where is|when did|explain|define|tell me about|describe|latest|news|taaza|samachar|compare|how to build|kya hota hai|kya hoti hai|kya hai|likho)\b/i.test(
       lower
     ) ||
       isIdentityQuery ||
@@ -378,6 +456,7 @@ export function analyzeHumanCommunication(params: {
       interfaceCommand.isPureSwitchCommand);
 
   const isShortContinuationCue =
+    !isNaturalCasualSocial &&
     normalizedPrompt.split(/\s+/).length <= 4 &&
     Boolean(previousTopic) &&
     /^(why|how|example|details|more|continue|advantages|benefits|disadvantages|pros|cons|aur|phir|next)[?!.\s]*$/i.test(
@@ -386,6 +465,7 @@ export function analyzeHumanCommunication(params: {
 
   const isFollowUp =
     !isTopicChange &&
+    !isNaturalCasualSocial &&
     !isIdentityQuery &&
     !isCapabilitiesQuery &&
     !isBrainOrPlatformQuery &&
@@ -416,9 +496,14 @@ export function analyzeHumanCommunication(params: {
     isExplicitGreeting
   ) {
     intent = "greeting";
+  } else if (isNaturalCasualSocial) {
+    intent = "casual_chat";
   } else if (isFollowUp && !/\b(vs|compare|solve|\d+\s*[+\-*/=])\b/i.test(lower)) {
     intent = "follow_up";
-  } else if (isAutonomousLearnCommand || /\b(learn|seekhna|sikhao|roadmap|from scratch|zero se|course|syllabus|master)\b/i.test(lower)) {
+  } else if (
+    isAutonomousLearnCommand ||
+    /\b(learn|seekhna|sikhao|likho|roadmap|from scratch|zero se|course|syllabus|master)\b/i.test(lower)
+  ) {
     intent = "skill_learning";
   } else if (/\b(step by step|steps|kaise hoga|how do i|how to build)\b/i.test(lower)) {
     intent = "step_by_step_teaching";
@@ -437,7 +522,7 @@ export function analyzeHumanCommunication(params: {
   let depthLevel: ExplanationDepthLevel = params.preferredDepth ?? "intermediate";
   if (
     isConfusionRetry ||
-    /\b(beginner|simple|basic|eli5|zero se|shuru se|aasan|easy language|bachon jaisa|sikhao|seekhna)\b/i.test(
+    /\b(beginner|simple|basic|eli5|zero se|shuru se|aasan|easy language|bachon jaisa|sikhao|seekhna|likho|kya hai|kya hota)\b/i.test(
       lower
     )
   ) {
@@ -467,6 +552,10 @@ export function analyzeHumanCommunication(params: {
   let emotionalCue: UserEmotionalCue = "calm_curious";
   if (isUserCorrection) emotionalCue = "corrective";
   else if (isConfusionRetry) emotionalCue = "confused";
+  else if (isBoredom) emotionalCue = "bored";
+  else if (isGoodNews) emotionalCue = "happy_excited";
+  else if (isSadLow) emotionalCue = "sad_low";
+  else if (isGeneralHelpOffer) emotionalCue = "seeking_help";
   else if (/\b(tired|thak|thakan|exhausted|burnout|mood nahi|mann nahi)\b/i.test(lower)) {
     emotionalCue = "tired";
   } else if (/\b(frustrated|stuck|annoyed|irritating|hours|not working|bakwas)\b/i.test(lower)) {
@@ -478,7 +567,12 @@ export function analyzeHumanCommunication(params: {
   }
 
   const resolvedTopic = (() => {
-    if (isIdentityQuery || isCapabilitiesQuery || interfaceCommand.isPureSwitchCommand) {
+    if (
+      isIdentityQuery ||
+      isCapabilitiesQuery ||
+      isNaturalCasualSocial ||
+      interfaceCommand.isPureSwitchCommand
+    ) {
       return "";
     }
     if (isAutonomousLearnCommand && learnSubject) {
@@ -523,10 +617,12 @@ export function analyzeHumanCommunication(params: {
     !isConfusionRetry &&
     !isCapabilitiesQuery &&
     !isIdentityQuery &&
+    !isNaturalCasualSocial &&
     !previousTopic &&
     normalizedPrompt.split(/\s+/).length <= 2 &&
-    /\b(ye|that|this|fix it|help|issue|error|problem)\b/i.test(lower) &&
-    intent !== "greeting";
+    /\b(ye|that|this|fix it|issue|error|problem)\b/i.test(lower) &&
+    intent !== "greeting" &&
+    intent !== "casual_chat";
 
   const langDef = getLanguageDefinition(language);
   const directiveParts = [
@@ -803,6 +899,70 @@ const ADAPTIVE_LESSONS: AdaptiveLessonBlueprint[] = [
     ],
     practicePrompt: "Want to explore Japan's technology, culture, geography, or latest news?",
     practicePromptHinglish: "Batao Japan ke baare mein kya jaanna hai — history, culture, technology, ya latest news?",
+  },
+  {
+    keywords: /\b(japanese|nihongo|hiragana|katakana|kanji)\b/i,
+    title: "Japanese Language",
+    analogyBeginner:
+      "Japanese works like polite building blocks: start with friendly set phrases, then snap together 46 phonetic Hiragana sounds just like learning English ABCs.",
+    analogyBeginnerHinglish:
+      "Japanese seekhna bilkul simple building blocks jaisa hai: pehle daily bolne ke phrases seekho, phir 46 phonetic **Hiragana** sounds (bilkul Hindi/English alphabets jaisa) asaani se read karna aa jaata hai.",
+    analogyAlternate:
+      "Think of Hiragana and Katakana as two clean phonetic alphabets where every character has just one steady sound — much more consistent than English spelling!",
+    beginnerBody:
+      "Let's start with essential everyday Japanese phrases you can use right away:\n- **Konnichiwa (こんにちは)** – Hello / Good afternoon\n- **Arigatou (ありがとう)** – Thank you\n- **Ohayou (おはよう)** – Good morning\n- **Sumimasen (すみません)** – Excuse me / Sorry\n- **Sayounara (さようなら)** – Goodbye\n\nJapanese uses 3 writing scripts: **Hiragana** (native words & grammar), **Katakana** (foreign words), and **Kanji** (meaning characters).",
+    beginnerBodyHinglish:
+      "Bilkul bro! ❤️ Aaj basic Japanese se start karte hain. Sabse pehle ye simple daily words seekho:\n- **Konnichiwa (こんにちは)** – Hello / Namaste\n- **Arigatou (ありがとう)** – Thank you\n- **Ohayou (おはよう)** – Good morning\n- **Sumimasen (すみません)** – Excuse me / Sorry\n- **Sayounara (さようなら)** – Goodbye\n\nJapanese mein 3 scripts hoti hain: **Hiragana** (basic words), **Katakana** (foreign words), aur **Kanji** (symbol characters).",
+    intermediateBody:
+      "Once greetings feel easy, learn the 5 core Japanese vowels (`あ a`, `い i`, `う u`, `え e`, `お o`) and basic Subject–Object–Verb sentences using the topic marker **は (wa)** and polite ending **です (desu)** — e.g., `Watashi wa [Name] desu` (I am [Name]).",
+    intermediateBodyHinglish:
+      "Ab next step par aate hain: Japanese ke 5 basic vowels **あ (a), い (i), う (u), え (e), お (o)** aur simple sentence pattern (`Subject + wa + Noun + desu`) seekho — jaise **\"Watashi wa AERIS desu\"** (Main AERIS hoon).",
+    advancedBody:
+      "Fluent Japanese balances register levels (casual plain forms vs polite **-masu / -desu** vs honorific **Keigo**), particle nuances (**wa** topic vs **ga** subject, **ni/de/wo**), and roughly 2,136 Jōyō Kanji readings (`on'yomi` and `kun'yomi`).",
+    exampleCodeOrDemo:
+      "- **Hajimemashite (はじめまして)** — Nice to meet you\n- **Genki desu ka? (元気ですか？)** — How are you?\n- **Hai, genki desu! (はい、元気です！)** — Yes, I'm doing well!\n- **Wakarimashita (わかりました)** — I understood",
+    commonMistakes: [
+      "Pronouncing Japanese vowels inconsistently — keep `a` (ah), `i` (ee), `u` (oo), `e` (eh), `o` (oh) crisp and pure.",
+      "Using overly casual phrases with teachers or elders instead of polite `-masu` / `gozaimasu` forms.",
+    ],
+    commonMistakesHinglish: [
+      "Vowels ko English ki tarah stretch karna — Japanese sounds hamesha short aur crisp hote hain (`a, i, u, e, o`).",
+      "Formal jagah par `Arigatou` ke bajay polite **`Arigatou gozaimasu`** use karna zyada respectful hota hai.",
+    ],
+    practicePrompt: "Try practicing right now: reply with **\"Konnichiwa\"** or **\"Ohayou\"**, or ask me for the next 5 phrases!",
+    practicePromptHinglish: "Chalo, ab tum **\"Konnichiwa\"** bolkar ya likhkar practice karo! Agar next 5 phrases ya Hiragana seekhna ho toh batao.",
+  },
+  {
+    keywords: /\b(trading|trade|stock market|share market|forex|intraday|swing trading|options trading|crypto trading)\b/i,
+    title: "Trading",
+    analogyBeginner:
+      "Think of trading like buying mangoes from a wholesale market when prices are low in the morning and selling them later when demand pushes the price higher — except online in stocks, currencies, or commodities.",
+    analogyBeginnerHinglish:
+      "Trading ko aise samjho: jaise koi dukaan-daar saste mein saman kharid kar thoda price badhne par bechta hai aur beech ka difference kamata hai — bas yahan ye kaam digital markets (shares, crypto, forex, gold) mein hota hai.",
+    analogyAlternate:
+      "If long-term investing is planting a tree and waiting years for fruit, trading is catching shorter price waves over minutes, days, or weeks with strict rules.",
+    beginnerBody:
+      "**Trading** means buying and selling financial assets (like company stocks, currencies, commodities, or crypto) over short or medium timeframes to profit from price movements.\n- **Buy Low, Sell High:** Buy a share at $100 and sell at $115 -> $15 profit.\n- **Trading vs Investing:** Investing builds wealth over years; trading focuses on daily/weekly price moves.\n- **Golden Rule:** Markets also move against you, so real traders always manage risk using a **Stop-Loss** and never risk money they cannot afford to lose.",
+    beginnerBodyHinglish:
+      "**Trading** ka simple matlab hai kisi asset (jaise company ke **shares/stocks**, **gold**, **forex currency**, ya **crypto**) ko kam price par kharidna aur price badhne par bech kar profit kamana.\n\n1. **Simple Example:** Maan lo tumne kisi company ka share **₹100** mein kharida aur kuch din baad price **₹120** ho gaya — bechne par **₹20** tumhara profit hai.\n2. **Trading vs Investing:** Investing mein log saalon tak hold karte hain; trading mein log minutes, days ya weeks (Intraday, Swing trading) ke price moves par kaam karte hain.\n3. **Zaroori Risk Rule:** Price neeche bhi ja sakta hai, isliye hamesha **Stop-Loss** set karna aur bina seekhe bada paisa na lagana sabse zaroori hai.",
+    intermediateBody:
+      "Main trading styles include **Scalping** (seconds/minutes), **Intraday** (same-day open and close), **Swing Trading** (days to weeks), and **Positional** (weeks/months). Traders combine price action / support-resistance, volume, and strict risk-to-reward ratios (e.g., risking 1% of capital per trade with 1:2 R:R).",
+    intermediateBodyHinglish:
+      "Trading ke 4 main types hote hain: **Scalping** (minutes), **Intraday** (aaj hi kharidna aur aaj hi bechna), **Swing Trading** (kuch din se hafte hold karna), aur **Positional**. Successful traders chart patterns, volume, aur strict **Risk-to-Reward** (per trade max 1–2% risk) follow karte hain.",
+    advancedBody:
+      "Systematic trading evaluates expected value (`EV = p_win * avg_win - p_loss * avg_loss`), order-book liquidity/slippage, volatility-adjusted position sizing, Sharpe/Sortino ratios, and out-of-sample backtesting without lookahead bias.",
+    exampleCodeOrDemo:
+      "Example Risk Plan:\n- Capital: ₹10,000\n- Entry Price: ₹100 (10 shares = ₹1,000)\n- Stop-Loss: ₹95 (Max loss = ₹50)\n- Target: ₹112 (Potential profit = ₹120 · Risk:Reward = 1:2.4)",
+    commonMistakes: [
+      "Trading without a Stop-Loss and hoping a losing trade bounces back.",
+      "Over-leveraging or risking too much on one tip/rumor instead of position sizing.",
+    ],
+    commonMistakesHinglish: [
+      "Bina **Stop-Loss** lagaye trade lena aur loss badhne par wait karte rehna.",
+      "Kisi ki tip sun kar ya jaldi ameer banne ke chakkar mein poora paisa ek hi trade mein laga dena.",
+    ],
+    practicePrompt: "Want to know the difference between **Intraday vs Swing trading**, or how **Stop-Loss** works?",
+    practicePromptHinglish: "Batao kya samjhna hai next — **Intraday vs Swing trading**, **Share Market basics**, ya **Risk Management**?",
   },
 ];
 
@@ -1081,23 +1241,23 @@ function formatAetherBrainReply(analysis: HumanCommunicationAnalysis): string {
   }
   if (isHin) {
     return [
-      "**AETHER** (Advanced Universal Intelligence) ek unified personal AI platform hai jiska conversational/voice/3D interface **AERIS** hai — aur **AETHER Brain** is poore ecosystem ka central intelligence engine hai.",
+      "**AETHER** (Advanced Universal Intelligence) ek unified personal AI platform hai jiska conversational, voice aur 3D holographic companion **AERIS** hai — aur **AETHER Brain** is poore ecosystem ka central intelligence engine hai.",
       "",
       "**AETHER Brain ye saare kaam ek saath coordinate karta hai:**",
-      "1. **Input Understanding:** Tumhara actual question, intent, language (English/Hindi/Hinglish/Marathi), aur follow-up context samajhna.",
-      "2. **Persistent Shared Memory:** Chatbot, AERIS 3D Hologram, Core Orb, aur Voice ke beech ek hi conversation history aur long-term memory rakhna.",
+      "1. **Input Understanding:** Tumhara actual question, intent, language (English, Hindi, Hinglish, Marathi aur anya bhashayein), aur follow-up context samajhna.",
+      "2. **Persistent Shared Memory:** Chatbot, AERIS 3D Hologram, Core Orb, aur saari 5 voices (AETHER, AERIS, Mikasa, Hinata, Itachi) ke beech ek hi conversation history aur long-term memory rakhna.",
       "3. **Knowledge & Universal Learning:** Curated knowledge base, uploaded documents, aur guided learning workflows (`seekh jao`) ko store aur verify karna.",
       "4. **Reasoning & Planning:** Step-by-step problem breakdown, logic check, aur facts vs assumptions alag rakhna.",
       "5. **Controlled Tool Execution:** Live web research, math/equation solver, coding sandbox, aur workspace tools run karna.",
-      "6. **Response Verification:** Jawab dene se pehle check karna ki reply sahi sawaal ka aur sahi language mein ho — koi fake output ya galat greeting na aaye.",
+      "6. **Response Verification:** Jawab dene se pehle check karna ki reply sahi sawaal ka aur sahi language mein ho — bina unnecessary boilerplate ya galat topic ke.",
     ].join("\n");
   }
   return [
-    "**AETHER** is the unified personal AI intelligence platform (with **AERIS** as its conversational, voice, and 3D holographic interface), and **AETHER Brain** is the central intelligence architecture connecting everything.",
+    "**AETHER** is the unified personal AI intelligence platform (with **AERIS** as its conversational, voice, and 3D holographic companion), and **AETHER Brain** is the central intelligence architecture connecting everything.",
     "",
     "**What AETHER Brain does on every turn:**",
     "1. **Input Understanding:** Analyzes intent, language/script, standalone vs follow-up context, and corrections.",
-    "2. **Persistent Memory:** Maintains shared conversation history, preferences, and learned facts across Chatbot, AERIS 3D Hologram, Core Orb, and Voice.",
+    "2. **Persistent Memory:** Maintains shared conversation history, preferences, and learned facts across Chatbot, AERIS 3D Hologram, Core Orb, and all 5 voices (AETHER, AERIS, Mikasa, Hinata, Itachi).",
     "3. **Knowledge & Learning Engine:** Indexes curated knowledge, uploaded files (TXT/MD/CSV/JSON/ZIP/DOCX/PDF), and runs verified learning workflows.",
     "4. **Reasoning & Planning:** Decomposes multi-step tasks, runs sandbox verification, and separates confirmed facts from assumptions.",
     "5. **Tool Execution:** Coordinates live web research, math/code execution, and configured AI model providers.",
@@ -1219,7 +1379,15 @@ function buildKnowledgeGroundedTeachingReply(
 ): string | null {
   const hits = searchUniversalKnowledge(topicQuery, 3);
   const top = hits[0];
-  if (!top || top.score < 0.08) return null;
+  if (!top || top.score < 0.14) return null;
+
+  // Reject weak hits where only a generic single filler word ("language", "work", "time") overlapped
+  const nonGenericOverlap = top.matchedTerms.filter(
+    (term) => !/^(language|work|time|data|help|good|best|make|basic|learn)$/i.test(term)
+  );
+  if (nonGenericOverlap.length === 0 && top.score < 0.35) {
+    return null;
+  }
 
   const isHin = analysis.language === "hinglish";
   const graph = buildKnowledgeGraph();
@@ -1394,6 +1562,13 @@ export function verifyAndCorrectResponse(params: {
     };
   }
 
+  // 6. Strip unrequested web-search permission questions if any crept in
+  if (/(?:Should I search the web\?|Do you want me to search\?|May I use web search\?)/i.test(content)) {
+    content = content
+      .replace(/(?:Should I search the web\?|Do you want me to search\?|May I use web search\?)/gi, "")
+      .trim();
+  }
+
   return { content, selfCorrected: false };
 }
 
@@ -1533,12 +1708,12 @@ function buildDraftCommunicationReply(params: {
     }
   }
 
-  // 8. Emotional / Supportive / Casual Human Chat (no fake human emotions)
+  // 8. Emotional / Supportive / Casual Human Chat (no fake human emotions or scripted boilerplate)
   if (analysis.emotionalCue === "tired") {
     return {
       content: isHin
-        ? "Samajh sakta hoon — lagatar kaam ya debugging se dimaag thak jaata hai. Thoda 5–10 minute break le lo, paani piyo; jab mann kare tab kisi light topic ya ek chhote step se dobara shuru karenge."
-        : "That makes sense — staring at a screen for hours drains focus fast. Take a quick 5–10 minute breather if you can, and whenever you're ready we can tackle just one small step.",
+        ? "Samajh sakti hoon yaar — lagatar kaam ya screen dekhne se dimaag thak jaata hai. Thoda 5–10 minute break le lo, paani piyo; jab mann kare tab aaram se dobara shuru karenge."
+        : "That makes sense — staring at a screen for hours drains focus fast. Take a quick 5–10 minute breather if you can, and whenever you're ready we can take it one small step at a time.",
       usedKb: false,
       usedWeb: false,
     };
@@ -1547,11 +1722,103 @@ function buildDraftCommunicationReply(params: {
   if (analysis.emotionalCue === "frustrated" && !analysis.resolvedTopic) {
     return {
       content: isHin
-        ? "Haan, jab error ya problem stuck ho jaati hai toh kaafi irritating lagta hai. Error message ya snippet yahan daalo, main bina faltu ghumaye exact root cause isolate karne mein help karta hoon."
-        : "Being stuck on a stubborn issue is genuinely frustrating. Paste the exact error or snippet here and we'll isolate the root cause step by step.",
+        ? "Haan bro, jab koi error ya kaam atak jaata hai toh sach mein irritating lagta hai. Batao exact kya dikkat aa rahi hai, milke solve karte hain."
+        : "Being stuck on a stubborn issue is genuinely frustrating. Share what's going wrong here and we'll sort it out step by step.",
       usedKb: false,
       usedWeb: false,
     };
+  }
+
+  if (analysis.emotionalCue === "bored") {
+    return {
+      content: isHin
+        ? "Arey bro! 😄 Chalo kuch interesting karte hain. Tumse aise hi baat karein, koi mazedar topic explore karein, ya koi nayi cheez seekhein?"
+        : "Let's fix that! 😄 Want to chat, explore a cool topic, try a quick coding or trivia challenge, or learn something new?",
+      usedKb: false,
+      usedWeb: false,
+    };
+  }
+
+  if (analysis.emotionalCue === "happy_excited") {
+    return {
+      content: isHin
+        ? "Arey wah bro! 🎉 Great! Mehnat rang layi — kaisa feel ho raha hai ab?"
+        : "Awesome news, congrats!! 🎉 That must feel really good — what are you up to next?",
+      usedKb: false,
+      usedWeb: false,
+    };
+  }
+
+  if (analysis.emotionalCue === "sad_low") {
+    return {
+      content: isHin
+        ? "Kya hua bro? Agar batana chaho toh batao. Main yahin hoon aur dhyan se sun rahi hoon."
+        : "What happened? If you feel like sharing, I'm right here and listening.",
+      usedKb: false,
+      usedWeb: false,
+    };
+  }
+
+  if (analysis.emotionalCue === "seeking_help") {
+    return {
+      content: isHin
+        ? "Haan bilkul bro! Batao, kya problem hai? Main samajhne aur solve karne mein help karti hoon."
+        : "Of course! Tell me what's going on and we'll figure it out together.",
+      usedKb: false,
+      usedWeb: false,
+    };
+  }
+
+  if (analysis.intent === "casual_chat") {
+    if (/\b(kya kar rahi|kya kar rahe|what are you doing|kya chal raha|what'?s going on|whats going on)\b/i.test(normLower)) {
+      return {
+        content: isHin
+          ? "Kuch khaas nahi bro, tumse baat kar rahi hoon! 😄 Tum batao, kya chal raha hai?"
+          : isHi
+          ? "कुछ खास नहीं दोस्त, बस तुमसे बात करने के लिए यहीं हूँ! बताओ आज क्या चल रहा है?"
+          : "Just right here hanging out and talking with you! 😄 How's everything going on your side?",
+        usedKb: false,
+        usedWeb: false,
+      };
+    }
+    if (/^(bro+|bhai+|yaar+|dost+|buddy|mate|aeris|aether|hey bro|hi bro|hello bro|hi buddy|suno|oye|oyo?)[?!.,\s]*$/i.test(normLower)) {
+      return {
+        content: isHin
+          ? "Haan bro! Bolo, kya haal hai? 😄 Kya baat karni hai ya kis cheez mein help chahiye?"
+          : isHi
+          ? "हाँ दोस्त, बोलो! क्या हाल है? आज किस बारे में बात करें?"
+          : "Hey bro! What's up? What's on your mind today?",
+        usedKb: false,
+        usedWeb: false,
+      };
+    }
+    if (/^(thanks+|thank you+|shukriya+|dhanyawad+)(?:\s+(?:bro|bhai|yaar|dost|aeris))?[?!.,\s]*$/i.test(normLower)) {
+      return {
+        content: isHin
+          ? "Anytime bro! 😄 Aur koi baat ya sawaal ho toh bina jhijhak poochna."
+          : "Anytime! Always happy to help whenever you need anything.",
+        usedKb: false,
+        usedWeb: false,
+      };
+    }
+    if (/^(bye+|good bye|goodbye|see you)(?:\s+(?:bro|bhai|yaar|dost|aeris))?[?!.,\s]*$/i.test(normLower)) {
+      return {
+        content: isHin
+          ? "Bye bro! Apna khayal rakhna — jab bhi baat karni ho wapas aa jaana."
+          : "Catch you later! Take care and ping me anytime you're back.",
+        usedKb: false,
+        usedWeb: false,
+      };
+    }
+    if (/^(ok+|okay+|acha+|achha+|theek hai|thik hai|sahi hai|nice+|cool+|great+|awesome+|superb+|haha+|hehe+|lol+|hmm+|haan+|bilkul+)(?:\s+(?:bro|bhai|yaar|dost|aeris))?[?!.,\s]*$/i.test(normLower)) {
+      return {
+        content: isHin
+          ? "Bilkul bro! 👍 Aage kuch aur poochna ya karna ho toh batao."
+          : "Got it! Let me know whenever you want to dive into something next.",
+        usedKb: false,
+        usedWeb: false,
+      };
+    }
   }
 
   // 9. Multi-website live web evidence synthesis (when web results exist)
@@ -1725,12 +1992,12 @@ function buildDraftCommunicationReply(params: {
 
   return {
     content: isHin
-      ? `Is topic **${cleanSubject}** par agar aap live information chahte hain toh Web Search ke saath pooch sakte hain, ya bataiye aapko iska kaunsa specific angle samajhna hai.`
+      ? `Haan bro, samajh rahi hoon — **${cleanSubject}** ke baare mein tumhe exact kya jaanna ya seekhna hai? Thoda batao toh main seedha clear jawab doon.`
       : isHi
-      ? `**${cleanSubject}** के बारे में आप कौन-सा विशेष पहलू समझना चाहते हैं? ताज़ा जानकारी के लिए आप लाइव सर्च के साथ भी पूछ सकते हैं।`
+      ? `**${cleanSubject}** के बारे में आप क्या जानना या समझना चाहते हैं? थोड़ा स्पष्ट बताएं तो मैं सीधे सरल उत्तर दूँगी।`
       : analysis.language === "mr"
-      ? `**${cleanSubject}** बद्दल तुम्हाला नेमकं काय जाणून घ्यायचं आहे? अधिक ताज्या माहितीसाठी तुम्ही सर्चसह विचारू शकता.`
-      : `Could you share a little more about what you want to know or do regarding **${cleanSubject}**? If you need current real-time facts on it, try enabling Web Search as well.`,
+      ? `**${cleanSubject}** बद्दल तुम्हाला नेमकं काय जाणून घ्यायचं आहे? थोडक्यात सांगा म्हणजे मी लगेच स्पष्ट उत्तर देते.`
+      : `Got it — what specific thing about **${cleanSubject}** would you like me to explain or help you with?`,
     usedKb: false,
     usedWeb: false,
   };

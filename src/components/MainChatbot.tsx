@@ -65,7 +65,6 @@ import {
   GeneratedImageArtifact,
   LibraryItem,
   ModelRouterPreference,
-  RoutedModelCandidate,
   TaskManagerItem,
   UserProfileState,
   VoiceSettingsState,
@@ -400,7 +399,6 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     prevSearchTriggerTickRef.current = searchTriggerTick;
   }, [searchTriggerTick]);
 
-  const [routedModels, setRoutedModels] = useState<RoutedModelCandidate[]>([]);
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [plusOpen, setPlusOpen] = useState(false);
@@ -463,6 +461,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
   const voiceLoopRef = useRef(false);
   const lastSpokenAssistantIdRef = useRef<string | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const submitLockRef = useRef(false);
 
   voiceLoopRef.current = voiceConversationMode;
 
@@ -486,22 +485,6 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
       },
     });
   };
-
-  const refreshRoutedModels = async () => {
-    try {
-      const resp = await fetch("/api/models/router");
-      if (resp.ok) {
-        const d = (await resp.json()) as { models?: RoutedModelCandidate[] };
-        setRoutedModels(d.models ?? []);
-      }
-    } catch {
-      // Ignore network hiccup
-    }
-  };
-
-  useEffect(() => {
-    void refreshRoutedModels();
-  }, [workspaceTab]);
 
   useEffect(() => {
     setPlusOpen(false);
@@ -647,9 +630,13 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     };
   }, []);
 
-  // Automatically speak completed AI replies (skipping empty & error messages) when Voice Mode or Auto-Speak is active
+  // Automatically speak completed AI replies (skipping muted, empty, & error messages) when Voice Mode or Auto-Speak is active
   useEffect(() => {
-    if ((!voiceConversationMode && !voiceSettings.autoSpeakReplies) || isStreaming) {
+    if (
+      voiceSettings.muted ||
+      (!voiceConversationMode && !voiceSettings.autoSpeakReplies) ||
+      isStreaming
+    ) {
       return;
     }
     const last = messages[messages.length - 1];
@@ -668,7 +655,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
         }
       });
     }
-  }, [voiceConversationMode, voiceSettings.autoSpeakReplies, isStreaming, messages]);
+  }, [voiceConversationMode, voiceSettings.autoSpeakReplies, voiceSettings.muted, isStreaming, messages]);
 
   const { activeConversationsList, archivedConversationsList } = useMemo(() => {
     const active = conversations
@@ -1567,9 +1554,18 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     const readyAttachments = attachments.filter(
       (a) => a.uploadStatus !== "error" && a.uploadStatus !== "reading"
     );
-    if (stillReading || (!trimmed && readyAttachments.length === 0) || isStreaming) {
+    if (
+      submitLockRef.current ||
+      stillReading ||
+      (!trimmed && readyAttachments.length === 0) ||
+      isStreaming
+    ) {
       return;
     }
+    submitLockRef.current = true;
+    window.setTimeout(() => {
+      submitLockRef.current = false;
+    }, 220);
     stopVoicePlayback();
     setInput("");
     setInterimTranscript("");
@@ -1577,11 +1573,6 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     setPlusOpen(false);
     void dispatchMessage(trimmed, readyAttachments);
   };
-
-  const connectedModelsList = useMemo(
-    () => routedModels.filter((m) => m.connected && m.enabled),
-    [routedModels]
-  );
 
   return (
     <div
@@ -1993,7 +1984,6 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
               routerPref={modelRouterPref}
               onUpdateRouterPref={onUpdateModelRouterPref}
               onStatusChanged={() => {
-                void refreshRoutedModels();
                 onIntegrationsChanged();
               }}
             />
@@ -2004,7 +1994,6 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
           <Suspense fallback={<TabLoader />}>
             <IntegrationsView
               onStatusChanged={() => {
-                void refreshRoutedModels();
                 onIntegrationsChanged();
               }}
             />
@@ -2200,7 +2189,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                       Voice &amp; Character Studio
                     </div>
                     <p className="mt-1 text-xs text-neutral-400 leading-relaxed">
-                      Tune Mikasa, Hinata, and Itachi voices, pitch, speed, and TTS provider.
+                      Tune AERIS, AETHER, Mikasa, Hinata, and Itachi voices, pitch, speed, and TTS provider.
                     </p>
                   </div>
                 </button>
@@ -2248,6 +2237,9 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                     <h2 className="font-display text-2xl sm:text-3xl font-semibold text-white tracking-tight">
                       Hello, I am AERIS
                     </h2>
+                    <p className="mt-2 text-xs text-neutral-500">
+                      Ask anything or speak naturally.
+                    </p>
                     {proactiveCheckIn && (
                       <div className="mt-4 w-full rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-4 text-left space-y-2.5">
                         <div className="flex items-center justify-between gap-2">
@@ -2280,18 +2272,6 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                             <span>Continue Conversation</span>
                           </button>
                         )}
-                      </div>
-                    )}
-                    {connectedModelsList.length === 0 && (
-                      <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setWorkspaceTab("integrations")}
-                          className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-neutral-700 bg-neutral-950 px-4 py-2 text-xs font-medium text-white hover:border-neutral-500 cursor-pointer"
-                        >
-                          <Plug className="h-3.5 w-3.5" />
-                          <span>Connect AI Model Provider</span>
-                        </button>
                       </div>
                     )}
                   </div>

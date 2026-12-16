@@ -283,6 +283,32 @@ export default function App() {
   const chatAbortRef = useRef<AbortController | null>(null);
   const activePageRef = useRef<ActivePage>(activePage);
   activePageRef.current = activePage;
+  const conversationsHydratedRef = useRef(false);
+  const projectsHydratedRef = useRef(false);
+  const forceReplaceConversationsRef = useRef(false);
+  const inFlightSendRef = useRef(false);
+  const isChatStreamingRef = useRef(isChatStreaming);
+  isChatStreamingRef.current = isChatStreaming;
+  const conversationsRef = useRef(conversations);
+  conversationsRef.current = conversations;
+  const chatProjectsRef = useRef(chatProjects);
+  chatProjectsRef.current = chatProjects;
+  const memoryPrefsRef = useRef(memoryPrefs);
+  memoryPrefsRef.current = memoryPrefs;
+  const feedbackEntriesRef = useRef(feedbackEntries);
+  feedbackEntriesRef.current = feedbackEntries;
+  const libraryItemsRef = useRef(libraryItems);
+  libraryItemsRef.current = libraryItems;
+  const userProfileRef = useRef(userProfile);
+  userProfileRef.current = userProfile;
+  const modelRouterPrefRef = useRef(modelRouterPref);
+  modelRouterPrefRef.current = modelRouterPref;
+  const voiceSettingsRef = useRef(voiceSettings);
+  voiceSettingsRef.current = voiceSettings;
+  const interactionSettingsRef = useRef(interactionSettings);
+  interactionSettingsRef.current = interactionSettings;
+  const activeCompanionRef = useRef(activeCompanion);
+  activeCompanionRef.current = activeCompanion;
 
   // Ensure a guaranteed #dashboard base history entry exists so Android Back never exits accidentally
   useEffect(() => {
@@ -433,6 +459,83 @@ export default function App() {
         setVoiceSettings(serverVoice);
       }
     });
+
+    let mounted = true;
+    void fetch(apiUrl("/api/conversations"))
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { ok?: boolean; conversations?: ChatConversation[] } | null) => {
+        if (!mounted || !data?.ok || !Array.isArray(data.conversations)) return;
+        const serverConvs = data.conversations.map((c) => ({
+          ...c,
+          messages: Array.isArray(c.messages)
+            ? c.messages.map((m) => ({ ...m, isStreaming: false }))
+            : [],
+        }));
+        if (serverConvs.length === 0) return;
+
+        setConversations((prev) => {
+          const merged = new Map<string, ChatConversation>();
+          const hasNonEmptyServer = serverConvs.some((c) => c.messages.length > 0);
+          for (const local of prev) {
+            if (hasNonEmptyServer && local.messages.length === 0 && local.title === "New Conversation") {
+              continue;
+            }
+            merged.set(local.id, local);
+          }
+          for (const remote of serverConvs) {
+            const existing = merged.get(remote.id);
+            if (!existing) {
+              merged.set(remote.id, remote);
+            } else {
+              const preferRemote =
+                remote.messages.length > existing.messages.length ||
+                (remote.messages.length === existing.messages.length &&
+                  remote.updatedAt > existing.updatedAt);
+              if (preferRemote) {
+                merged.set(remote.id, remote);
+              }
+            }
+          }
+          const list = Array.from(merged.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+          if (list.length > 0) {
+            setActiveConversationId((curId) =>
+              list.some((c) => c.id === curId) ? curId : list[0].id
+            );
+            return list;
+          }
+          return prev;
+        });
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (mounted) conversationsHydratedRef.current = true;
+      });
+
+    void fetch(apiUrl("/api/projects"))
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { ok?: boolean; projects?: ChatProject[] } | null) => {
+        if (!mounted || !data?.ok || !Array.isArray(data.projects)) return;
+        if (data.projects.length === 0) return;
+        setChatProjects((prev) => {
+          const map = new Map<string, ChatProject>();
+          for (const local of prev) map.set(local.id, local);
+          for (const remote of data.projects!) {
+            const existing = map.get(remote.id);
+            if (!existing || remote.updatedAt >= existing.updatedAt) {
+              map.set(remote.id, remote);
+            }
+          }
+          return Array.from(map.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+        });
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (mounted) projectsHydratedRef.current = true;
+      });
+
+    return () => {
+      mounted = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -446,29 +549,38 @@ export default function App() {
   useEffect(() => {
     if (!userProfile.saveChatHistory || isChatStreaming) return;
     const timer = setTimeout(() => {
-      try {
-        const cutoff =
-          userProfile.retentionDays > 0
-            ? Date.now() - userProfile.retentionDays * 86400_000
-            : 0;
-        const sanitized = conversations
-          .filter((c) => c.messages.length === 0 || c.updatedAt >= cutoff)
-          .slice(0, 35)
-          .map((c) => ({
-            ...c,
-            messages: c.messages.slice(-45).map((m) => ({
-              ...m,
-              isStreaming: false,
-              attachments: m.attachments?.map((a) => ({
-                ...a,
-                dataBase64: undefined,
-                previewUrl: undefined,
-              })),
+      const cutoff =
+        userProfile.retentionDays > 0
+          ? Date.now() - userProfile.retentionDays * 86400_000
+          : 0;
+      const sanitized = conversations
+        .filter((c) => c.messages.length === 0 || c.updatedAt >= cutoff)
+        .slice(0, 35)
+        .map((c) => ({
+          ...c,
+          messages: c.messages.slice(-45).map((m) => ({
+            ...m,
+            isStreaming: false,
+            attachments: m.attachments?.map((a) => ({
+              ...a,
+              dataBase64: undefined,
+              previewUrl: undefined,
             })),
-          }));
+          })),
+        }));
+      try {
         localStorage.setItem(CONVS_STORAGE_KEY, JSON.stringify(sanitized));
       } catch {
         // Ignore quota errors
+      }
+      if (conversationsHydratedRef.current) {
+        const shouldReplace = forceReplaceConversationsRef.current;
+        forceReplaceConversationsRef.current = false;
+        void fetch(apiUrl("/api/conversations"), {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ conversations: sanitized, replace: shouldReplace }),
+        }).catch(() => {});
       }
     }, 650);
     return () => clearTimeout(timer);
@@ -483,14 +595,26 @@ export default function App() {
     } catch {
       // Ignore quota errors
     }
+    if (!projectsHydratedRef.current) return;
+    const timer = window.setTimeout(() => {
+      void fetch(apiUrl("/api/projects"), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ projects: chatProjects }),
+      }).catch(() => {});
+    }, 550);
+    return () => window.clearTimeout(timer);
   }, [chatProjects]);
 
   const handleUpdateVoiceSettings = useCallback((next: VoiceSettingsState) => {
     setVoiceSettings(next);
+    voiceSettingsRef.current = next;
     saveVoiceSettings(next);
     if (next.syncWithVisualMode) {
       const nextComp: AssistantCompanionId =
-        next.activeVoice === "itachi" ? "aether" : "aeris";
+        next.activeVoice === "aether" || next.activeVoice === "itachi"
+          ? "aether"
+          : "aeris";
       setActiveCompanion(nextComp);
       setCoreMode(nextComp === "aeris" ? "hologram" : "core");
     }
@@ -502,21 +626,27 @@ export default function App() {
       const nextComp: AssistantCompanionId =
         nextMode === "hologram" ? "aeris" : "aether";
       setActiveCompanion(nextComp);
-      if (voiceSettings.syncWithVisualMode) {
+      const curVoice = voiceSettingsRef.current;
+      if (curVoice.syncWithVisualMode) {
         const syncedVoice: VoiceSettingsState["activeVoice"] =
           nextMode === "hologram"
-            ? voiceSettings.activeVoice === "hinata"
-              ? "hinata"
-              : "mikasa"
-            : "itachi";
-        if (voiceSettings.activeVoice !== syncedVoice) {
-          const updated = { ...voiceSettings, activeVoice: syncedVoice };
+            ? curVoice.activeVoice === "hinata" ||
+              curVoice.activeVoice === "mikasa" ||
+              curVoice.activeVoice === "aeris"
+              ? curVoice.activeVoice
+              : "aeris"
+            : curVoice.activeVoice === "itachi"
+            ? "itachi"
+            : "aether";
+        if (curVoice.activeVoice !== syncedVoice) {
+          const updated = { ...curVoice, activeVoice: syncedVoice };
           setVoiceSettings(updated);
+          voiceSettingsRef.current = updated;
           saveVoiceSettings(updated);
         }
       }
     },
-    [voiceSettings]
+    []
   );
 
   const handleChangeCompanion = useCallback(
@@ -524,21 +654,27 @@ export default function App() {
       setActiveCompanion(companion);
       const nextMode: CoreVisualMode = companion === "aeris" ? "hologram" : "core";
       setCoreMode(nextMode);
-      if (voiceSettings.syncWithVisualMode) {
+      const curVoice = voiceSettingsRef.current;
+      if (curVoice.syncWithVisualMode) {
         const syncedVoice: VoiceSettingsState["activeVoice"] =
           companion === "aeris"
-            ? voiceSettings.activeVoice === "hinata"
-              ? "hinata"
-              : "mikasa"
-            : "itachi";
-        if (voiceSettings.activeVoice !== syncedVoice) {
-          const updated = { ...voiceSettings, activeVoice: syncedVoice };
+            ? curVoice.activeVoice === "hinata" ||
+              curVoice.activeVoice === "mikasa" ||
+              curVoice.activeVoice === "aeris"
+              ? curVoice.activeVoice
+              : "aeris"
+            : curVoice.activeVoice === "itachi"
+            ? "itachi"
+            : "aether";
+        if (curVoice.activeVoice !== syncedVoice) {
+          const updated = { ...curVoice, activeVoice: syncedVoice };
           setVoiceSettings(updated);
+          voiceSettingsRef.current = updated;
           saveVoiceSettings(updated);
         }
       }
     },
-    [voiceSettings]
+    []
   );
 
   useEffect(() => {
@@ -845,6 +981,7 @@ export default function App() {
             micMode:
               cmd.targetCommMode === "voice" ? "continuous" : prev.micMode,
           };
+          interactionSettingsRef.current = next;
           try {
             localStorage.setItem(INTERACTION_SETTINGS_KEY, JSON.stringify(next));
           } catch {
@@ -852,18 +989,19 @@ export default function App() {
           }
           return next;
         });
+        const curVoice = voiceSettingsRef.current;
         if (cmd.targetVoiceResponse === "text_only") {
-          handleUpdateVoiceSettings({ ...voiceSettings, muted: true });
+          handleUpdateVoiceSettings({ ...curVoice, muted: true });
         } else if (cmd.targetVoiceResponse === "auto_speak" || cmd.targetCommMode === "voice") {
           handleUpdateVoiceSettings({
-            ...voiceSettings,
+            ...curVoice,
             muted: false,
             autoSpeakReplies: true,
           });
         }
       }
     },
-    [handleChangeCompanion, handleUpdateVoiceSettings, navigateTo, voiceSettings]
+    [handleChangeCompanion, handleUpdateVoiceSettings, navigateTo]
   );
 
   const handleAerisVoiceCommand = useCallback(
@@ -879,7 +1017,9 @@ export default function App() {
   );
 
   const handleAppVoiceCommand = useCallback(
-    (cmd: AppVoiceCommandType, _rawText?: string) => {
+    (cmd: AppVoiceCommandType, rawText?: string) => {
+      const curVoice = voiceSettingsRef.current;
+      const curInteraction = interactionSettingsRef.current;
       if (cmd === "hey_aether" || cmd === "switch_core") {
         handleChangeCompanion("aether");
         navigateTo("dashboard");
@@ -890,39 +1030,51 @@ export default function App() {
         navigateTo("dashboard");
         setInteractionSettings((prev) => ({ ...prev, preferredInterface: "hologram" }));
         pushNotification("Stage Focused", "AERIS hologram view is now active.", "voice");
+      } else if (cmd === "switch_voice" && rawText) {
+        const targetMatch = rawText.toLowerCase().match(/\b(aether|aeris|mikasa|hinata|itachi)\b/);
+        const target = (targetMatch?.[1] as VoiceSettingsState["activeVoice"] | undefined) ?? "aeris";
+        handleUpdateVoiceSettings({
+          ...curVoice,
+          activeVoice: target,
+        });
+        pushNotification(
+          "Voice Profile Switched",
+          `Active voice changed to ${target.toUpperCase()}.`,
+          "voice"
+        );
       } else if (cmd === "switch_search") {
         navigateTo("chatbot", "chat");
         setInteractionSettings((prev) => ({ ...prev, preferredInterface: "search" }));
         pushNotification("Interface Switched", "Search Bar chat is now active.", "voice");
       } else if (cmd === "start_voice_chat") {
         handleUpdateInteractionSettings({
-          ...interactionSettings,
+          ...curInteraction,
           communicationMode: "voice",
           voiceResponseMode: "auto_speak",
           micMode: "continuous",
           paused: false,
           continuousVoiceConversation: true,
         });
-        handleUpdateVoiceSettings({ ...voiceSettings, muted: false, autoSpeakReplies: true });
+        handleUpdateVoiceSettings({ ...curVoice, muted: false, autoSpeakReplies: true });
       } else if (cmd === "reply_text_only") {
         handleUpdateInteractionSettings({
-          ...interactionSettings,
+          ...curInteraction,
           communicationMode: "text",
           voiceResponseMode: "text_only",
         });
-        handleUpdateVoiceSettings({ ...voiceSettings, muted: true });
+        handleUpdateVoiceSettings({ ...curVoice, muted: true });
         handleInterruptSpeech();
       } else if (cmd === "reply_speak") {
         handleUpdateInteractionSettings({
-          ...interactionSettings,
+          ...curInteraction,
           communicationMode: "text_voice",
           voiceResponseMode: "auto_speak",
         });
-        handleUpdateVoiceSettings({ ...voiceSettings, muted: false, autoSpeakReplies: true });
+        handleUpdateVoiceSettings({ ...curVoice, muted: false, autoSpeakReplies: true });
       } else if (cmd === "pause_conversation") {
-        handleUpdateInteractionSettings({ ...interactionSettings, paused: true });
+        handleUpdateInteractionSettings({ ...curInteraction, paused: true });
       } else if (cmd === "resume_conversation") {
-        handleUpdateInteractionSettings({ ...interactionSettings, paused: false });
+        handleUpdateInteractionSettings({ ...curInteraction, paused: false });
       } else if (cmd === "interrupt_speech") {
         handleInterruptSpeech();
       }
@@ -932,10 +1084,8 @@ export default function App() {
       handleInterruptSpeech,
       handleUpdateInteractionSettings,
       handleUpdateVoiceSettings,
-      interactionSettings,
       navigateTo,
       pushNotification,
-      voiceSettings,
     ]
   );
 
@@ -972,6 +1122,8 @@ export default function App() {
       conversations[0],
     [conversations, activeConversationId]
   );
+  const activeConversationRef = useRef(activeConversation);
+  activeConversationRef.current = activeConversation;
 
   const handleRateMessage = useCallback(
     (
@@ -1109,6 +1261,7 @@ export default function App() {
       },
       projectForContext?: ChatProject | null
     ) => {
+      inFlightSendRef.current = true;
       setIsChatStreaming(true);
       setActivity("thinking");
 
@@ -1129,9 +1282,9 @@ export default function App() {
       const lastPrompt = historyMessages[historyMessages.length - 1]?.content ?? "";
       const kbHits = searchPersonalKnowledgeBase({
         query: lastPrompt.split(/\s+/).slice(0, 4).join(" "),
-        libraryItems,
-        chatProjects,
-        conversations,
+        libraryItems: libraryItemsRef.current,
+        chatProjects: chatProjectsRef.current,
+        conversations: conversationsRef.current,
       });
       const knowledgeContext =
         kbHits.length > 0
@@ -1142,8 +1295,10 @@ export default function App() {
               .join("\n")
           : "";
 
-      const feedbackGuidance =
-        aetherFeedbackStore.buildAdaptationGuidance(feedbackEntries);
+      const feedbackGuidance = aetherFeedbackStore.buildAdaptationGuidance(
+        feedbackEntriesRef.current
+      );
+      const curMemory = memoryPrefsRef.current;
 
       const startedPerf = performance.now();
       let firstTokenRecorded = false;
@@ -1199,17 +1354,17 @@ export default function App() {
             webSearch: options.webSearch,
             forceWebSearch: Boolean(options.forceWebSearch),
             memoryContext: aetherMemoryStore.buildPromptContext(
-              memoryPrefs,
+              curMemory,
               projectForContext,
               lastPrompt
             ),
             knowledgeContext,
-            customBehavior: memoryPrefs.customBehavior,
+            customBehavior: curMemory.customBehavior,
             feedbackGuidance,
-            userProfile,
-            modelRouterPref,
-            voiceIdentity: voiceSettings.activeVoice,
-            activeCompanion,
+            userProfile: userProfileRef.current,
+            modelRouterPref: modelRouterPrefRef.current,
+            voiceIdentity: voiceSettingsRef.current.activeVoice,
+            activeCompanion: activeCompanionRef.current,
           }),
         });
 
@@ -1357,6 +1512,7 @@ export default function App() {
         }
         flushPendingDeltas();
         patchAssistant((m) => ({ ...m, isStreaming: false }));
+        inFlightSendRef.current = false;
         setIsChatStreaming(false);
         const endState = hadTurnError ? "error" : "success";
         setActivity(endState);
@@ -1367,18 +1523,7 @@ export default function App() {
       }
       return accumulatedReply.trim() || null;
     },
-    [
-      activeCompanion,
-      applyBackendInterfaceCommand,
-      chatProjects,
-      conversations,
-      feedbackEntries,
-      libraryItems,
-      memoryPrefs,
-      modelRouterPref,
-      userProfile,
-      voiceSettings.activeVoice,
-    ]
+    [applyBackendInterfaceCommand]
   );
 
   const handleSendChatMessage = useCallback(
@@ -1388,23 +1533,27 @@ export default function App() {
       options: { deepThinking: boolean; webSearch: boolean },
       targetConvId?: string
     ) => {
-      if (isChatStreaming) return;
-      const convId = targetConvId ?? activeConversation.id;
-      const currentConv =
-        conversations.find((c) => c.id === convId) ?? activeConversation;
+      if (isChatStreamingRef.current || inFlightSendRef.current) return;
+      inFlightSendRef.current = true;
 
+      const curActiveConv = activeConversationRef.current;
+      const convId = targetConvId ?? curActiveConv.id;
+      const currentConv =
+        conversationsRef.current.find((c) => c.id === convId) ?? curActiveConv;
+
+      const curMem = memoryPrefsRef.current;
       // Silent automatic background tiered memory learning
-      if (memoryPrefs.enabled && memoryPrefs.autoLearn) {
+      if (curMem.enabled && curMem.autoLearn) {
         const candidate = aetherMemoryStore.extractMemoryCandidate(text);
-        if (candidate && !memoryPrefs.notes.includes(candidate)) {
+        if (candidate && !curMem.notes.includes(candidate)) {
           const newEntry = createMemoryEntry(candidate, { sourceConversationId: convId });
           const updatedEntries = syncEntriesWithNotes({
-            ...memoryPrefs,
-            notes: [candidate, ...memoryPrefs.notes].slice(0, 40),
-            entries: [newEntry, ...(memoryPrefs.entries ?? [])].slice(0, 40),
+            ...curMem,
+            notes: [candidate, ...curMem.notes].slice(0, 40),
+            entries: [newEntry, ...(curMem.entries ?? [])].slice(0, 40),
           });
           handleUpdateMemoryPrefs({
-            ...memoryPrefs,
+            ...curMem,
             notes: updatedEntries.map((e) => e.content),
             entries: updatedEntries,
           });
@@ -1412,7 +1561,7 @@ export default function App() {
       }
 
       const projectForConv = currentConv.projectId
-        ? chatProjects.find((p) => p.id === currentConv.projectId) ?? null
+        ? chatProjectsRef.current.find((p) => p.id === currentConv.projectId) ?? null
         : null;
 
       const userMsg: ChatMessage = {
@@ -1463,15 +1612,7 @@ export default function App() {
         projectForConv
       );
     },
-    [
-      activeConversation,
-      chatProjects,
-      conversations,
-      handleUpdateMemoryPrefs,
-      isChatStreaming,
-      memoryPrefs,
-      streamIntoConversation,
-    ]
+    [handleUpdateMemoryPrefs, streamIntoConversation]
   );
 
   const handleGenerateInlineImage = useCallback(
@@ -1589,13 +1730,13 @@ export default function App() {
         forceWebSearch?: boolean;
       }
     ) => {
-      if (isChatStreaming) return;
-      const conv = activeConversation;
+      if (isChatStreamingRef.current || inFlightSendRef.current) return;
+      const conv = activeConversationRef.current;
       const targetIdx = conv.messages.findIndex((m) => m.id === assistantMsgId);
       if (targetIdx <= 0) return;
 
       const projectForConv = conv.projectId
-        ? chatProjects.find((p) => p.id === conv.projectId) ?? null
+        ? chatProjectsRef.current.find((p) => p.id === conv.projectId) ?? null
         : null;
 
       const truncatedHistory = conv.messages.slice(0, targetIdx);
@@ -1630,7 +1771,7 @@ export default function App() {
         projectForConv
       );
     },
-    [activeConversation, chatProjects, isChatStreaming, streamIntoConversation]
+    [streamIntoConversation]
   );
 
   const handleEditAndResendMessage = useCallback(
@@ -1639,13 +1780,13 @@ export default function App() {
       newText: string,
       options: { deepThinking: boolean; webSearch: boolean }
     ) => {
-      if (isChatStreaming || !newText.trim()) return;
-      const conv = activeConversation;
+      if (isChatStreamingRef.current || inFlightSendRef.current || !newText.trim()) return;
+      const conv = activeConversationRef.current;
       const targetIdx = conv.messages.findIndex((m) => m.id === userMsgId);
       if (targetIdx < 0) return;
 
       const projectForConv = conv.projectId
-        ? chatProjects.find((p) => p.id === conv.projectId) ?? null
+        ? chatProjectsRef.current.find((p) => p.id === conv.projectId) ?? null
         : null;
 
       const updatedUserMsg: ChatMessage = {
@@ -1685,7 +1826,7 @@ export default function App() {
         projectForConv
       );
     },
-    [activeConversation, chatProjects, isChatStreaming, streamIntoConversation]
+    [streamIntoConversation]
   );
 
   const handleNewConversation = (projectId?: string) => {
@@ -1738,6 +1879,9 @@ export default function App() {
     setConversations((prev) => {
       const target = prev.find((c) => c.id === id);
       if (target?.locked) return prev;
+      void fetch(apiUrl(`/api/conversations/${encodeURIComponent(id)}`), {
+        method: "DELETE",
+      }).catch(() => {});
       const next = prev.filter((c) => c.id !== id);
       if (next.length === 0) {
         const fresh = createEmptyConversation();
@@ -1753,6 +1897,7 @@ export default function App() {
   };
 
   const handleClearAllConversations = () => {
+    forceReplaceConversationsRef.current = true;
     setConversations((prev) => {
       const lockedOnly = prev.filter((c) => c.locked);
       if (lockedOnly.length > 0) {
@@ -1875,28 +2020,31 @@ export default function App() {
   const handleUnifiedStageAsk = useCallback(
     async (prompt: string): Promise<string | null> => {
       const clean = prompt.trim();
-      if (!clean || isChatStreaming) return null;
+      if (!clean || isChatStreamingRef.current || inFlightSendRef.current) return null;
+      inFlightSendRef.current = true;
 
-      if (interactionSettings.paused) {
-        handleUpdateInteractionSettings({ ...interactionSettings, paused: false });
+      const curInteraction = interactionSettingsRef.current;
+      if (curInteraction.paused) {
+        handleUpdateInteractionSettings({ ...curInteraction, paused: false });
       }
 
-      const conv = activeConversation;
+      const conv = activeConversationRef.current;
       const projectForConv = conv.projectId
-        ? chatProjects.find((p) => p.id === conv.projectId) ?? null
+        ? chatProjectsRef.current.find((p) => p.id === conv.projectId) ?? null
         : null;
 
-      if (memoryPrefs.enabled && memoryPrefs.autoLearn) {
+      const curMem = memoryPrefsRef.current;
+      if (curMem.enabled && curMem.autoLearn) {
         const candidate = aetherMemoryStore.extractMemoryCandidate(clean);
-        if (candidate && !memoryPrefs.notes.includes(candidate)) {
+        if (candidate && !curMem.notes.includes(candidate)) {
           const newEntry = createMemoryEntry(candidate, { sourceConversationId: conv.id });
           const updatedEntries = syncEntriesWithNotes({
-            ...memoryPrefs,
-            notes: [candidate, ...memoryPrefs.notes].slice(0, 40),
-            entries: [newEntry, ...(memoryPrefs.entries ?? [])].slice(0, 40),
+            ...curMem,
+            notes: [candidate, ...curMem.notes].slice(0, 40),
+            entries: [newEntry, ...(curMem.entries ?? [])].slice(0, 40),
           });
           handleUpdateMemoryPrefs({
-            ...memoryPrefs,
+            ...curMem,
             notes: updatedEntries.map((e) => e.content),
             entries: updatedEntries,
           });
@@ -1944,19 +2092,21 @@ export default function App() {
         projectForConv
       );
 
+      const latestInteraction = interactionSettingsRef.current;
+      const latestVoice = voiceSettingsRef.current;
       const shouldAutoSpeak =
         Boolean(finalReply) &&
-        interactionSettings.voiceResponseMode === "auto_speak" &&
-        interactionSettings.communicationMode !== "text" &&
-        !voiceSettings.muted;
+        latestInteraction.voiceResponseMode === "auto_speak" &&
+        latestInteraction.communicationMode !== "text" &&
+        !latestVoice.muted;
 
       if (shouldAutoSpeak && finalReply) {
-        const profile = getActiveVoiceProfile(voiceSettings);
+        const profile = getActiveVoiceProfile(latestVoice);
         setActivity("speaking");
         void voiceAudioController.play({
           text: finalReply,
           profile,
-          provider: voiceSettings.provider,
+          provider: latestVoice.provider,
           muted: false,
           onAmplitude: setSpeechAmplitude,
           onDone: () => {
@@ -1968,17 +2118,7 @@ export default function App() {
 
       return finalReply;
     },
-    [
-      activeConversation,
-      chatProjects,
-      handleUpdateInteractionSettings,
-      handleUpdateMemoryPrefs,
-      interactionSettings,
-      isChatStreaming,
-      memoryPrefs,
-      streamIntoConversation,
-      voiceSettings,
-    ]
+    [handleUpdateInteractionSettings, handleUpdateMemoryPrefs, streamIntoConversation]
   );
 
   const handleRunWorkflowHeadless = useCallback(
@@ -2057,6 +2197,7 @@ export default function App() {
   const handleRestoreBackup = useCallback(
     (payload: AetherSafeBackupPayload) => {
       if (Array.isArray(payload.conversations) && payload.conversations.length > 0) {
+        forceReplaceConversationsRef.current = true;
         setConversations(payload.conversations);
         setActiveConversationId(payload.conversations[0].id);
       }
@@ -2228,6 +2369,7 @@ export default function App() {
           onEditAndResendMessage={handleEditAndResendMessage}
           onStopStreaming={() => {
             chatAbortRef.current?.abort();
+            inFlightSendRef.current = false;
             setIsChatStreaming(false);
             setActivity("idle");
           }}

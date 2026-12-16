@@ -762,14 +762,13 @@ export async function executeRoutedChat(params: {
               params.model || "gemini-4-hydrogen",
               "gemini-4-hydrogen",
               "gemini-3.5-flash-lite",
-              "gemini-2.5-flash",
             ])
           );
           let lastGeminiErr: unknown;
           let completedGemini = false;
           for (const candidateModel of geminiFallbacks) {
             try {
-              const useThinking = !candidateModel.includes("flash-lite") && !candidateModel.includes("2.5-flash");
+              const useThinking = !candidateModel.includes("flash-lite");
               await runGemini(candidateModel, useThinking);
               completedGemini = true;
               break;

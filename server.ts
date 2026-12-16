@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createServer as createViteServer } from "vite";
 import { type Part } from "@google/genai";
-import { getAiClient, getGeminiApiKey } from "./server/gemini.ts";
+import { getAiClient, getGeminiApiKey, getTtsAiClient } from "./server/gemini.ts";
 import {
   buildStructuredResearchReport,
   clearSearchHistory,
@@ -106,11 +106,17 @@ import {
 import {
   clearBrainMemories,
   deleteBrainMemory,
+  deletePersistedConversation,
   executeAetherBrainTurn,
   getAetherBrainStatus,
   listBrainMemories,
+  listPersistedConversations,
+  listPersistedProjects,
+  savePersistedConversations,
+  savePersistedProjects,
   updateBrainMemory,
   upsertBrainMemory,
+  upsertPersistedConversation,
   type BrainMemoryCategory,
 } from "./server/aetherBrain.ts";
 import {
@@ -962,11 +968,7 @@ async function createApp(): Promise<express.Express> {
       }
 
       const resolvedIdentity: VoiceIdentityId = normalizeServerVoiceId(
-        voiceName === "Charon"
-          ? "aether"
-          : voiceName === "Aoede"
-          ? "hinata"
-          : voiceIdentity
+        voiceIdentity || (voiceName === "Charon" ? "aether" : voiceName === "Aoede" ? "hinata" : "aeris")
       );
 
       const result = await synthesizeVoiceSpeech({
@@ -1045,27 +1047,48 @@ async function createApp(): Promise<express.Express> {
         language && language !== "auto" ? getLanguageDefinition(language) : null;
 
       if (getGeminiApiKey()) {
-        const ai = getAiClient();
         const langInstruction = targetHint
           ? `The speaker is speaking ${targetHint.name} (${targetHint.nativeName}, locale ${targetHint.speechLocale}). Transcribe accurately in the appropriate script (keep English technical terms accurate).`
           : "Detect the spoken language automatically across English, Hindi, Hinglish, Marathi, Japanese, Korean, Chinese, Spanish, French, German, Arabic, Portuguese, Russian, Italian, Bengali, Tamil, Telugu, Gujarati, Punjabi, Urdu, or other supported languages. Return only the exact transcribed speech with proper punctuation and no commentary.";
-        const response = await ai.models.generateContent({
-          model: "gemini-3.5-transcribe",
-          contents: {
-            parts: [
+        let text = "";
+        try {
+          const ttsAi = getTtsAiClient();
+          const interaction = await ttsAi.interactions.create({
+            model: "gemini-3.5-transcribe",
+            input: [
               {
-                inlineData: {
-                  mimeType,
-                  data: audioBase64,
-                },
+                type: "audio",
+                data: audioBase64,
+                mime_type: mimeType,
               },
               {
+                type: "text",
                 text: `${langInstruction} Do not add labels, quotes, or explanations.`,
               },
             ],
-          },
-        });
-        const text = (response.text ?? "").trim();
+            store: false,
+          });
+          text = (interaction.output_text ?? "").trim();
+        } catch {
+          const ai = getAiClient();
+          const response = await ai.models.generateContent({
+            model: "gemini-2.5-flash",
+            contents: {
+              parts: [
+                {
+                  inlineData: {
+                    mimeType,
+                    data: audioBase64,
+                  },
+                },
+                {
+                  text: `${langInstruction} Do not add labels, quotes, or explanations.`,
+                },
+              ],
+            },
+          });
+          text = (response.text ?? "").trim();
+        }
         const detectedLanguage = detectLanguage(text, "auto");
         res.json({ text, detectedLanguage, provider: "gemini-3.5-transcribe" });
         return;
@@ -1133,6 +1156,64 @@ async function createApp(): Promise<express.Express> {
       res.json({ ok: true, session });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "Failed to save session." });
+    }
+  });
+
+  // Persistent Multi-Conversation & Project Storage (Disk-backed across Chatbot, Hologram, Core Orb, Voice)
+  app.get("/api/conversations", (_req, res) => {
+    res.json({ ok: true, conversations: listPersistedConversations() });
+  });
+
+  app.put("/api/conversations", (req, res) => {
+    try {
+      const body = req.body as { conversations?: unknown[]; replace?: boolean };
+      if (!Array.isArray(body?.conversations)) {
+        res.status(400).json({ error: "conversations array is required." });
+        return;
+      }
+      const conversations = savePersistedConversations(body.conversations, {
+        replace: Boolean(body.replace),
+      });
+      res.json({ ok: true, conversations });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to save conversations." });
+    }
+  });
+
+  app.put("/api/conversations/:id", (req, res) => {
+    try {
+      const body = (req.body?.conversation ?? req.body) as Record<string, unknown>;
+      const saved = upsertPersistedConversation({ ...body, id: req.params.id });
+      if (!saved) {
+        res.status(400).json({ error: "Valid conversation payload is required." });
+        return;
+      }
+      res.json({ ok: true, conversation: saved });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to save conversation." });
+    }
+  });
+
+  app.delete("/api/conversations/:id", (req, res) => {
+    const deleted = deletePersistedConversation(req.params.id);
+    res.json({ ok: true, deleted });
+  });
+
+  app.get("/api/projects", (_req, res) => {
+    res.json({ ok: true, projects: listPersistedProjects() });
+  });
+
+  app.put("/api/projects", (req, res) => {
+    try {
+      const body = req.body as { projects?: unknown[] };
+      if (!Array.isArray(body?.projects)) {
+        res.status(400).json({ error: "projects array is required." });
+        return;
+      }
+      const projects = savePersistedProjects(body.projects);
+      res.json({ ok: true, projects });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to save projects." });
     }
   });
 

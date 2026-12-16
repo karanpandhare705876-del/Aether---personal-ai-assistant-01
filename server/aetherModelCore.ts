@@ -573,6 +573,78 @@ export const BASE_COMMUNICATION_CORPUS: CommunicationDatasetEntry[] = [
     "I understood your question.",
     ["capabilities", "marathi"]
   ),
+  entry(
+    "cc-43",
+    "hinglish",
+    "casual_friendly",
+    "casual_chat",
+    "Bro, kya kar rahi ho?",
+    "Kuch khaas nahi bro, tumse baat kar rahi hoon! 😄 Tum batao, kya chal raha hai?",
+    "I am an artificial intelligence program waiting for user input.",
+    ["casual", "hinglish", "companion"]
+  ),
+  entry(
+    "cc-44",
+    "hinglish",
+    "casual_friendly",
+    "casual_chat",
+    "Bro, bore ho raha hoon",
+    "Arey bro! 😄 Chalo kuch interesting karte hain. Tumse baat karein ya koi nayi cheez seekhein?",
+    "I am sorry to hear you are experiencing boredom.",
+    ["boredom", "hinglish", "companion"]
+  ),
+  entry(
+    "cc-45",
+    "hinglish",
+    "casual_friendly",
+    "casual_chat",
+    "Meri help karogi?",
+    "Haan bilkul bro! Batao, kya problem hai? Main samajhne aur solve karne mein help karti hoon.",
+    "Yes, please specify your task.",
+    ["help", "hinglish", "supportive"]
+  ),
+  entry(
+    "cc-46",
+    "hinglish",
+    "casual_friendly",
+    "casual_chat",
+    "Bro, aaj mera kaam complete ho gaya!",
+    "Arey wah bro! 🎉 Great! Kaisa feel ho raha hai ab?",
+    "Congratulations on completing your task.",
+    ["celebration", "hinglish", "companion"]
+  ),
+  entry(
+    "cc-47",
+    "hinglish",
+    "empathetic_supportive",
+    "casual_chat",
+    "Aaj mood achha nahi hai",
+    "Kya hua bro? Agar batana chaho toh batao. Main sun rahi hoon.",
+    "I am an AI and do not possess emotions.",
+    ["empathy", "hinglish", "mood"]
+  ),
+  entry(
+    "cc-48",
+    "hinglish",
+    "teaching_beginner",
+    "skill_learning",
+    "Mujhe Japanese sikhao",
+    "Bilkul bro! Aaj basic Japanese se start karte hain: Konnichiwa (Hello), Arigatou (Thank you), Ohayou (Good morning).",
+    "Japanese is a Japonic language spoken primarily in Japan.",
+    ["japanese", "language_learning", "hinglish"],
+    "step_by_step"
+  ),
+  entry(
+    "cc-49",
+    "hinglish",
+    "teaching_beginner",
+    "explanation_request",
+    "Trading kay he",
+    "Trading ka simple matlab hai shares, currency ya assets ko kam price par kharidkar zyada price par bechna aur short-term profit kamana.",
+    "Financial ratios like Sharpe ratio evaluate quantitative risk.",
+    ["trading", "finance", "hinglish"],
+    "example_driven"
+  ),
 ];
 
 function safeReadModelStore(): PersistedModelStore {
@@ -917,6 +989,15 @@ export function trainIndependentCommunicationModel(options?: {
     { prompt: "tum kay kam kar sakti ho", intent: "capabilities_query" },
     { prompt: "nam kay he", intent: "casual_chat" },
     { prompt: "feeling tired today bro", intent: "casual_chat" },
+    { prompt: "bro", intent: "casual_chat" },
+    { prompt: "bro kya kar rahi ho", intent: "casual_chat" },
+    { prompt: "bro bore ho raha hoon", intent: "casual_chat" },
+    { prompt: "aaj mood achha nahi hai", intent: "casual_chat" },
+    { prompt: "bro aaj mera kaam complete ho gaya", intent: "casual_chat" },
+    { prompt: "meri help karogi", intent: "casual_chat" },
+    { prompt: "japanese language likho", intent: "skill_learning" },
+    { prompt: "mujhe japanese sikhao", intent: "skill_learning" },
+    { prompt: "trading kay he", intent: "explanation_request" },
     ...store.feedbackAdjustments.map((f) => ({
       prompt: f.prompt,
       intent: f.targetIntent,

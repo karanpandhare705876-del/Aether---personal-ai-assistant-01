@@ -213,16 +213,24 @@ export interface LocalUtilityOptions {
 }
 
 const IDENTITY_LABELS: Record<string, string> = {
+  aether: "AETHER",
+  aeris: "AERIS",
   mikasa: "Mikasa",
   hinata: "Hinata",
   itachi: "Itachi",
 };
 
 function buildNaturalGreeting(rawLower: string, opts?: LocalUtilityOptions): string {
-  const name = IDENTITY_LABELS[opts?.voiceIdentity ?? "mikasa"] ?? "AETHER";
+  const name = IDENTITY_LABELS[opts?.voiceIdentity ?? "aeris"] ?? "AERIS";
 
   if (/^(who are you|tum kaun ho|kaun ho)\b/i.test(rawLower)) {
-    return `I'm ${name}, powered by AETHER's unified intelligence core. Same memory, tools, and reasoning — what's on your mind?`;
+    if (name === "AETHER") {
+      return "Hello! I am AETHER, your unified AI intelligence. What would you like to explore or work on today?";
+    }
+    if (name === "AERIS") {
+      return "Hello! I am AERIS, AETHER's AI companion. How can I help you today?";
+    }
+    return `Hello! I'm AERIS (${name} voice profile), AETHER's AI companion. What's on your mind?`;
   }
 
   if (/^help\b/i.test(rawLower)) {
@@ -233,6 +241,7 @@ function buildNaturalGreeting(rawLower: string, opts?: LocalUtilityOptions): str
     if (name === "Itachi") return "Main theek hoon. Shant aur focused — batao kya chal raha hai?";
     if (name === "Mikasa") return "Main theek hoon. Sab ready hai — batao kya karna hai.";
     if (name === "Hinata") return "Main bilkul theek hoon! Aap kaise hain? Bataiye aaj kis cheez par kaam karein?";
+    if (name === "AETHER") return "Main bilkul theek hoon — bataiye aaj kis kaam ya sawaal par focus karein?";
     return "Main badhiya hoon! Sab ready hai — batao aaj kis cheez pe kaam karein?";
   }
 
@@ -248,8 +257,8 @@ function buildNaturalGreeting(rawLower: string, opts?: LocalUtilityOptions): str
   if (name === "Mikasa") return "Hey. I'm here — tell me what you need.";
   if (name === "Hinata") return "Hi! Good to see you — what would you like to talk about or work on?";
   if (name === "Itachi") return "Hey. Go ahead — what are we looking into?";
-  if (name === "AERIS") return "Hey! Good to hear from you — what are we exploring today?";
-  return "Hey! Good to see you — what's on your mind?";
+  if (name === "AETHER") return "Hello. AETHER is ready — what would you like to work on?";
+  return "Hey! I'm here — what would you like to explore or work on today?";
 }
 
 export function tryDeterministicLocalUtility(
@@ -321,9 +330,7 @@ export function tryDeterministicLocalUtility(
         `- **Top Ranked Source:** [${top.title}](${top.url}) (${top.reliabilityTier ?? top.source})`,
         ...(alt
           ? [`- **Open-Source / Free Candidate:** [${alt.title}](${alt.url})`]
-          : []),
-        "",
-        "_Connect an online AI provider in Plugins & APIs for deeper natural-language synthesis across these retrieved pages._"
+          : [])
       );
     }
 

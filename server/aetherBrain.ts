@@ -115,7 +115,63 @@ export interface AetherBrainTurnResult {
 
 const DATA_DIR = path.resolve(process.cwd(), ".aether-data");
 const BRAIN_MEMORY_FILE = path.join(DATA_DIR, "brain-memory.json");
+const CONVERSATIONS_FILE = path.join(DATA_DIR, "conversations.json");
+const PROJECTS_FILE = path.join(DATA_DIR, "projects.json");
 const MAX_BRAIN_MEMORIES = 250;
+const MAX_CONVERSATIONS = 100;
+const MAX_MESSAGES_PER_CONVERSATION = 160;
+
+export interface PersistedChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  thought?: string;
+  thinkingDurationMs?: number;
+  enginesUsed?: string[];
+  detectedLanguage?: string;
+  searchUnavailableReason?: string;
+  createdAt: number;
+  attachments?: Array<{
+    id: string;
+    name: string;
+    mimeType: string;
+    size: number;
+    dataUrl?: string;
+    textContent?: string;
+  }>;
+  groundingSources?: Array<{
+    title: string;
+    uri: string;
+    source?: string;
+    publishedAt?: string;
+    reliabilityScore?: number;
+    reliabilityTier?: string;
+  }>;
+  reasoningMeta?: Record<string, unknown>;
+  imageAsset?: {
+    dataUrl: string;
+    mimeType: string;
+    prompt: string;
+    aspectRatio: string;
+  };
+}
+
+export interface PersistedConversation {
+  id: string;
+  title: string;
+  messages: PersistedChatMessage[];
+  updatedAt: number;
+  pinned?: boolean;
+  archived?: boolean;
+  projectId?: string;
+}
+
+export interface PersistedChatProject {
+  id: string;
+  name: string;
+  createdAt: number;
+  instructions?: string;
+}
 
 function safeReadMemories(): BrainMemoryItem[] {
   try {
@@ -144,6 +200,231 @@ function safeWriteMemories(items: BrainMemoryItem[]): void {
   } catch {
     // Ignore read-only environments
   }
+}
+
+function atomicWriteJson(filePath: string, data: unknown): void {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const tmpPath = `${filePath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    fs.renameSync(tmpPath, filePath);
+  } catch {
+    // Ignore read-only environments
+  }
+}
+
+function sanitizeMessage(raw: unknown, idx: number): PersistedChatMessage | null {
+  if (!raw || typeof raw !== "object") return null;
+  const m = raw as Record<string, unknown>;
+  const content = typeof m.content === "string" ? m.content.slice(0, 48000) : "";
+  const id = typeof m.id === "string" && m.id.trim() ? m.id.trim().slice(0, 100) : `msg-${idx}-${Date.now()}`;
+  const role: "user" | "assistant" = m.role === "assistant" ? "assistant" : "user";
+  const createdAt =
+    typeof m.createdAt === "number" && Number.isFinite(m.createdAt) ? m.createdAt : Date.now();
+  const out: PersistedChatMessage = {
+    id,
+    role,
+    content,
+    createdAt,
+  };
+  if (typeof m.thought === "string" && m.thought) out.thought = m.thought.slice(0, 16000);
+  if (typeof m.thinkingDurationMs === "number" && Number.isFinite(m.thinkingDurationMs)) {
+    out.thinkingDurationMs = m.thinkingDurationMs;
+  }
+  if (Array.isArray(m.enginesUsed)) {
+    out.enginesUsed = m.enginesUsed.filter((e): e is string => typeof e === "string").slice(0, 24);
+  }
+  if (typeof m.detectedLanguage === "string" && m.detectedLanguage) {
+    out.detectedLanguage = m.detectedLanguage.slice(0, 32);
+  }
+  if (typeof m.searchUnavailableReason === "string" && m.searchUnavailableReason) {
+    out.searchUnavailableReason = m.searchUnavailableReason.slice(0, 400);
+  }
+  if (Array.isArray(m.groundingSources)) {
+    out.groundingSources = m.groundingSources
+      .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === "object"))
+      .slice(0, 12)
+      .map((s) => ({
+        title: typeof s.title === "string" ? s.title.slice(0, 300) : "Source",
+        uri: typeof s.uri === "string" ? s.uri.slice(0, 1000) : "",
+        source: typeof s.source === "string" ? s.source.slice(0, 80) : undefined,
+        publishedAt: typeof s.publishedAt === "string" ? s.publishedAt.slice(0, 80) : undefined,
+        reliabilityScore: typeof s.reliabilityScore === "number" ? s.reliabilityScore : undefined,
+        reliabilityTier: typeof s.reliabilityTier === "string" ? s.reliabilityTier.slice(0, 60) : undefined,
+      }))
+      .filter((s) => s.uri.length > 0);
+  }
+  if (Array.isArray(m.attachments)) {
+    out.attachments = m.attachments
+      .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === "object"))
+      .slice(0, 8)
+      .map((a, aIdx) => ({
+        id: typeof a.id === "string" ? a.id.slice(0, 80) : `att-${aIdx}`,
+        name: typeof a.name === "string" ? a.name.slice(0, 180) : "attachment",
+        mimeType: typeof a.mimeType === "string" ? a.mimeType.slice(0, 120) : "application/octet-stream",
+        size: typeof a.size === "number" ? a.size : 0,
+        dataUrl: typeof a.dataUrl === "string" ? a.dataUrl.slice(0, 500_000) : undefined,
+        textContent: typeof a.textContent === "string" ? a.textContent.slice(0, 20_000) : undefined,
+      }));
+  }
+  if (m.reasoningMeta && typeof m.reasoningMeta === "object") {
+    out.reasoningMeta = m.reasoningMeta as Record<string, unknown>;
+  }
+  if (m.imageAsset && typeof m.imageAsset === "object") {
+    const img = m.imageAsset as Record<string, unknown>;
+    if (typeof img.dataUrl === "string" && img.dataUrl) {
+      out.imageAsset = {
+        dataUrl: img.dataUrl.slice(0, 1_500_000),
+        mimeType: typeof img.mimeType === "string" ? img.mimeType : "image/png",
+        prompt: typeof img.prompt === "string" ? img.prompt.slice(0, 500) : "",
+        aspectRatio: typeof img.aspectRatio === "string" ? img.aspectRatio : "1:1",
+      };
+    }
+  }
+  return out;
+}
+
+function sanitizeConversation(raw: unknown): PersistedConversation | null {
+  if (!raw || typeof raw !== "object") return null;
+  const c = raw as Record<string, unknown>;
+  const id = typeof c.id === "string" ? c.id.trim().slice(0, 100) : "";
+  if (!id) return null;
+  const title = typeof c.title === "string" && c.title.trim() ? c.title.trim().slice(0, 160) : "New Chat";
+  const rawMessages = Array.isArray(c.messages) ? c.messages : [];
+  const messages = rawMessages
+    .slice(-MAX_MESSAGES_PER_CONVERSATION)
+    .map((m, idx) => sanitizeMessage(m, idx))
+    .filter((m): m is PersistedChatMessage => Boolean(m));
+  const updatedAt =
+    typeof c.updatedAt === "number" && Number.isFinite(c.updatedAt) ? c.updatedAt : Date.now();
+  return {
+    id,
+    title,
+    messages,
+    updatedAt,
+    pinned: Boolean(c.pinned),
+    archived: Boolean(c.archived),
+    projectId: typeof c.projectId === "string" && c.projectId.trim() ? c.projectId.trim().slice(0, 100) : undefined,
+  };
+}
+
+function safeReadConversations(): PersistedConversation[] {
+  try {
+    if (!fs.existsSync(CONVERSATIONS_FILE)) return [];
+    const parsed = JSON.parse(fs.readFileSync(CONVERSATIONS_FILE, "utf8")) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((c) => sanitizeConversation(c))
+      .filter((c): c is PersistedConversation => Boolean(c))
+      .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.updatedAt - a.updatedAt)
+      .slice(0, MAX_CONVERSATIONS);
+  } catch {
+    return [];
+  }
+}
+
+function safeReadProjects(): PersistedChatProject[] {
+  try {
+    if (!fs.existsSync(PROJECTS_FILE)) return [];
+    const parsed = JSON.parse(fs.readFileSync(PROJECTS_FILE, "utf8")) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === "object" && typeof (p as Record<string, unknown>).id === "string"))
+      .map((p) => ({
+        id: String(p.id).trim().slice(0, 100),
+        name: typeof p.name === "string" && p.name.trim() ? p.name.trim().slice(0, 120) : "Untitled Project",
+        createdAt: typeof p.createdAt === "number" && Number.isFinite(p.createdAt) ? p.createdAt : Date.now(),
+        instructions: typeof p.instructions === "string" ? p.instructions.slice(0, 2000) : undefined,
+      }))
+      .slice(0, 40);
+  } catch {
+    return [];
+  }
+}
+
+export function listPersistedConversations(): PersistedConversation[] {
+  return safeReadConversations();
+}
+
+export function savePersistedConversations(
+  incoming: unknown[],
+  options?: { replace?: boolean }
+): PersistedConversation[] {
+  const sanitizedIncoming = incoming
+    .map((c) => sanitizeConversation(c))
+    .filter((c): c is PersistedConversation => Boolean(c));
+
+  let merged: PersistedConversation[];
+  if (options?.replace) {
+    merged = sanitizedIncoming;
+  } else {
+    const byId = new Map<string, PersistedConversation>();
+    for (const existing of safeReadConversations()) {
+      byId.set(existing.id, existing);
+    }
+    for (const conv of sanitizedIncoming) {
+      const prev = byId.get(conv.id);
+      if (!prev) {
+        byId.set(conv.id, conv);
+      } else {
+        // Keep whichever is newer, preferring richer message history when timestamps match
+        const takeIncoming =
+          conv.updatedAt > prev.updatedAt ||
+          (conv.updatedAt === prev.updatedAt && conv.messages.length >= prev.messages.length);
+        byId.set(conv.id, takeIncoming ? conv : prev);
+      }
+    }
+    merged = [...byId.values()];
+  }
+
+  const finalList = merged
+    .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.updatedAt - a.updatedAt)
+    .slice(0, MAX_CONVERSATIONS);
+  atomicWriteJson(CONVERSATIONS_FILE, finalList);
+  return finalList;
+}
+
+export function upsertPersistedConversation(raw: unknown): PersistedConversation | null {
+  const clean = sanitizeConversation(raw);
+  if (!clean) return null;
+  const all = safeReadConversations().filter((c) => c.id !== clean.id);
+  const next = [clean, ...all]
+    .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.updatedAt - a.updatedAt)
+    .slice(0, MAX_CONVERSATIONS);
+  atomicWriteJson(CONVERSATIONS_FILE, next);
+  return clean;
+}
+
+export function deletePersistedConversation(id: string): boolean {
+  const cleanId = id.trim();
+  const current = safeReadConversations();
+  const next = current.filter((c) => c.id !== cleanId);
+  if (next.length !== current.length) {
+    atomicWriteJson(CONVERSATIONS_FILE, next);
+    return true;
+  }
+  return false;
+}
+
+export function listPersistedProjects(): PersistedChatProject[] {
+  return safeReadProjects();
+}
+
+export function savePersistedProjects(incoming: unknown[]): PersistedChatProject[] {
+  const clean = incoming
+    .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === "object" && typeof (p as Record<string, unknown>).id === "string"))
+    .map((p) => ({
+      id: String(p.id).trim().slice(0, 100),
+      name: typeof p.name === "string" && p.name.trim() ? p.name.trim().slice(0, 120) : "Untitled Project",
+      createdAt: typeof p.createdAt === "number" && Number.isFinite(p.createdAt) ? p.createdAt : Date.now(),
+      instructions: typeof p.instructions === "string" ? p.instructions.slice(0, 2000) : undefined,
+    }))
+    .slice(0, 40);
+  atomicWriteJson(PROJECTS_FILE, clean);
+  return clean;
 }
 
 let brainMemories: BrainMemoryItem[] = safeReadMemories();

@@ -5,13 +5,15 @@ import {
   ChevronUp,
   Code2,
   Database,
+  Eye,
   Loader2,
+  Maximize2,
   MessageSquare,
   Mic,
   MicOff,
+  Minimize2,
   Pause,
   Play,
-  RotateCcw,
   Search,
   Send,
   Sliders,
@@ -24,16 +26,13 @@ import {
 } from "lucide-react";
 import {
   AetherActivityState,
-  AnimationQualityTier,
   AnimationSettingsState,
   ChatMessage,
   ChatbotWorkspaceTab,
-  CommunicationMode,
   CoreVisualMode,
+  HologramCameraPreset,
   HologramExpression,
   InteractionSettingsState,
-  MicrophoneMode,
-  VoiceResponseMode,
   VoiceSettingsState,
 } from "../types/aether";
 import {
@@ -50,6 +49,7 @@ import {
   HologramIdentityTarget,
   StoredAerisModel,
   StoredCoreVisual,
+  clearCustomHologramModel,
   loadCustomCoreVisual,
   loadCustomHologramModel,
   saveCustomHologramModel,
@@ -131,7 +131,6 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
   isChatStreaming = false,
   onQuickAsk,
   onInterruptSpeech,
-  onClearConversation,
   preferredLanguage,
 }) => {
   const fallbackCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -139,10 +138,49 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
   const uploadTargetRef = useRef<HologramIdentityTarget>("aeris");
 
   const [webglError, setWebglError] = useState(false);
-  const [coreImgFailed, setCoreImgFailed] = useState(false);
+  const [cameraPreset] = useState<HologramCameraPreset>("front");
+  const [autoOrbit] = useState(true);
+  const [resetCameraSignal] = useState(0);
   const [stageInput, setStageInput] = useState("");
   const [stageSending, setStageSending] = useState(false);
   const [replyCaptionOpen, setReplyCaptionOpen] = useState(true);
+
+  type StageOverlaySize = "normal" | "compact";
+  type StageOverlayVisibility = "transparent" | "full" | "clear";
+
+  const [overlaySize, setOverlaySize] = useState<StageOverlaySize>(() => {
+    try {
+      const saved = localStorage.getItem("aether_stage_overlay_size");
+      return saved === "compact" ? "compact" : "normal";
+    } catch {
+      return "normal";
+    }
+  });
+  const [overlayVisibility, setOverlayVisibility] = useState<StageOverlayVisibility>(() => {
+    try {
+      const saved = localStorage.getItem("aether_stage_overlay_visibility");
+      if (saved === "full" || saved === "clear" || saved === "transparent") return saved;
+    } catch {
+      // Ignore storage failures
+    }
+    return "transparent";
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("aether_stage_overlay_size", overlaySize);
+    } catch {
+      // Ignore
+    }
+  }, [overlaySize]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("aether_stage_overlay_visibility", overlayVisibility);
+    } catch {
+      // Ignore
+    }
+  }, [overlayVisibility]);
 
   const [customAerisModel, setCustomAerisModel] = useState<StoredAerisModel | null>(null);
   const [customAetherModel, setCustomAetherModel] = useState<StoredAerisModel | null>(null);
@@ -680,32 +718,6 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
         }}
         className="relative flex h-full w-full items-center justify-center overflow-hidden select-none bg-[radial-gradient(circle_at_50%_45%,rgba(56,189,248,0.14)_0%,#02040a_58%,#000000_100%)]"
       >
-        {/* Soft ambient Core visual backdrop */}
-        {!isHologram && !customCoreVisual && !coreImgFailed && (
-          <div
-            className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-28 transition-opacity duration-300"
-            style={{
-              transform: `scale(${1 + combinedAmplitude * 0.08})`,
-            }}
-          >
-            <div
-              className="relative aspect-square h-56 w-56 sm:h-72 sm:w-72 overflow-hidden rounded-full"
-              style={{
-                maskImage: "radial-gradient(circle, rgba(0,0,0,1) 48%, rgba(0,0,0,0) 76%)",
-                WebkitMaskImage: "radial-gradient(circle, rgba(0,0,0,1) 48%, rgba(0,0,0,0) 76%)",
-              }}
-            >
-              <img
-                src="/assets/aistudio/Screenshot_20261213-151329_71e9b18c.jpg"
-                alt=""
-                referrerPolicy="no-referrer"
-                onError={() => setCoreImgFailed(true)}
-                className="h-full w-full object-cover object-center mix-blend-screen"
-              />
-            </div>
-          </div>
-        )}
-
         {/* Dedicated 3D AETHER Core Orb vs AERIS 3D Hologram */}
         {!webglError ? (
           <div className="relative z-20 h-full w-full">
@@ -714,8 +726,9 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                 activity={effectiveActivity}
                 speechAmplitude={combinedAmplitude}
                 aerisState={aerisState}
-                autoOrbit={true}
-                resetSignal={0}
+                autoOrbit={autoOrbit}
+                cameraPreset={cameraPreset}
+                resetSignal={resetCameraSignal}
                 customCoreVisual={customCoreVisual}
                 animationSettings={animationSettings}
                 onModelStatusChange={(st) => {
@@ -732,8 +745,9 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                 expression={expression}
                 speechAmplitude={combinedAmplitude}
                 aerisState={aerisState}
-                autoOrbit={true}
-                resetSignal={0}
+                autoOrbit={autoOrbit}
+                cameraPreset={cameraPreset}
+                resetSignal={resetCameraSignal}
                 customModel={activeCustomModel}
                 customCoreVisual={customCoreVisual}
                 animationSettings={animationSettings}
@@ -754,273 +768,383 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
         )}
 
         {/* Unified Direct Conversation & Interface Bar (No backdrop-blur over WebGL) */}
-        <div
-          data-testid="unified-stage-bar"
-          className="pointer-events-auto absolute inset-x-0 bottom-0 z-30 mx-auto w-full max-w-xl px-3 pb-[calc(0.65rem+env(safe-area-inset-bottom))] pt-1 space-y-1.5"
-        >
-          {modelStatus.error && (
-            <div className="rounded-lg border border-rose-500/40 bg-rose-950/95 px-3 py-1 text-center text-[11px] text-rose-200">
-              {modelStatus.error}
-            </div>
-          )}
+        {(() => {
+          const isCompactOverlay = overlaySize === "compact";
+          const overlaySurfaceClass =
+            overlayVisibility === "full"
+              ? "border-sky-500/35 bg-[#060914]/95 shadow-[0_8px_28px_rgba(0,0,0,0.8)]"
+              : overlayVisibility === "clear"
+              ? "border-transparent bg-transparent shadow-none opacity-45 hover:opacity-100 focus-within:opacity-100 transition-opacity"
+              : "border-sky-400/20 bg-black/20 shadow-[0_4px_18px_rgba(0,0,0,0.28)]";
+          const overlayPillGroupClass =
+            overlayVisibility === "full"
+              ? "border-neutral-800 bg-black"
+              : overlayVisibility === "clear"
+              ? "border-white/15 bg-black/15"
+              : "border-sky-400/20 bg-black/30";
+          const overlayChipClass =
+            overlayVisibility === "full"
+              ? "border-neutral-800 bg-black text-neutral-300"
+              : overlayVisibility === "clear"
+              ? "border-white/15 bg-black/20 text-white/85"
+              : "border-sky-400/20 bg-black/30 text-neutral-200";
+          const cycleVisibility = () => {
+            setOverlayVisibility((prev) =>
+              prev === "transparent" ? "full" : prev === "full" ? "clear" : "transparent"
+            );
+          };
+          const visibilityLabel =
+            overlayVisibility === "full"
+              ? "Full Visibility"
+              : overlayVisibility === "clear"
+              ? "Full Transparency"
+              : "Transparent";
 
-          {latestSyncedReply && replyCaptionOpen && (
+          return (
             <div
-              data-testid="stage-latest-reply"
-              className="rounded-xl border border-sky-500/25 bg-[#060914]/92 px-3 py-2 text-xs text-neutral-100 shadow-lg"
+              data-testid="unified-stage-bar"
+              data-overlay-size={overlaySize}
+              data-overlay-visibility={overlayVisibility}
+              className={`pointer-events-auto absolute inset-x-0 bottom-0 z-30 mx-auto w-full ${
+                isCompactOverlay ? "max-w-lg space-y-1" : "max-w-xl space-y-1.5"
+              } px-3 pb-[calc(0.65rem+env(safe-area-inset-bottom))] pt-1`}
             >
-              <div className="mb-0.5 flex items-center justify-between gap-2 text-[10px] font-medium text-sky-300">
-                <span>
-                  {isHologram ? "AERIS" : "AETHER"} · {effectiveActivity}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setReplyCaptionOpen(false)}
-                  aria-label="Hide reply caption"
-                  className="text-neutral-400 hover:text-white cursor-pointer"
-                >
-                  <ChevronDown className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              <p className="line-clamp-3 leading-relaxed text-neutral-200">
-                {latestSyncedReply}
-              </p>
-            </div>
-          )}
-
-          <div className="rounded-2xl border border-sky-500/25 bg-[#060914]/92 p-2 shadow-[0_8px_32px_rgba(0,0,0,0.75)] space-y-1.5">
-            {/* Top utility row: Interface Switch + Sync Status + Pause/Interrupt */}
-            <div className="flex flex-wrap items-center justify-between gap-1.5 px-1">
-              <div className="inline-flex items-center rounded-lg border border-neutral-800 bg-black p-0.5">
-                <button
-                  type="button"
-                  data-testid="stage-switch-core"
-                  onClick={() => onModeChange?.("core")}
-                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium cursor-pointer transition-colors ${
-                    !isHologram
-                      ? "bg-sky-600 text-white"
-                      : "text-neutral-400 hover:text-white"
-                  }`}
-                >
-                  Core Orb
-                </button>
-                <button
-                  type="button"
-                  data-testid="stage-switch-hologram"
-                  onClick={() => onModeChange?.("hologram")}
-                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium cursor-pointer transition-colors ${
-                    isHologram
-                      ? "bg-sky-600 text-white"
-                      : "text-neutral-400 hover:text-white"
-                  }`}
-                >
-                  Hologram
-                </button>
-                <button
-                  type="button"
-                  data-testid="stage-switch-search"
-                  onClick={() => onOpenChatbot?.()}
-                  className="rounded-md px-2 py-0.5 text-[11px] font-medium text-neutral-400 hover:text-white cursor-pointer transition-colors"
-                >
-                  Search Bar
-                </button>
-              </div>
-
-              {isHologram && (
-                <div
-                  data-testid="aeris-posture-controls"
-                  className="inline-flex items-center rounded-lg border border-neutral-800 bg-black p-0.5 text-[10px]"
-                >
-                  {(
-                    [
-                      { id: "hover", label: "Hover" },
-                      { id: "walking", label: "Walk" },
-                      { id: "sitting", label: "Sit" },
-                      { id: "flying", label: "Fly" },
-                    ] as const
-                  ).map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() =>
-                        onUpdateAerisState((prev) => ({
-                          ...prev,
-                          postureMode: p.id,
-                          lastCommand: `Posture: ${p.label}`,
-                        }))
-                      }
-                      className={`rounded-md px-1.5 py-0.5 font-medium cursor-pointer transition-colors ${
-                        (aerisState.postureMode ?? "hover") === p.id
-                          ? "bg-sky-500/30 text-sky-200"
-                          : "text-neutral-400 hover:text-white"
-                      }`}
-                    >
-                      {p.label}
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateAerisState((prev) => ({
-                        ...prev,
-                        gestureTrigger: prev.gestureTrigger === "wave" ? "nod" : "wave",
-                        lastCommand: "Gesture triggered",
-                      }))
-                    }
-                    className="rounded-md px-1.5 py-0.5 font-medium text-neutral-300 hover:text-sky-300 cursor-pointer"
-                    title="Trigger AERIS wave gesture"
-                  >
-                    Wave
-                  </button>
+              {modelStatus.error && (
+                <div className="rounded-lg border border-rose-500/40 bg-rose-950/95 px-3 py-1 text-center text-[11px] text-rose-200">
+                  {modelStatus.error}
                 </div>
               )}
 
-              <div className="flex items-center gap-1">
-                {latestSyncedReply && !replyCaptionOpen && (
-                  <button
-                    type="button"
-                    onClick={() => setReplyCaptionOpen(true)}
-                    className="inline-flex items-center gap-1 rounded-md border border-neutral-800 bg-black px-1.5 py-0.5 text-[10px] text-sky-300 hover:border-sky-500/40 cursor-pointer"
-                  >
-                    <ChevronUp className="h-3 w-3" />
-                    <span>Reply</span>
-                  </button>
-                )}
-
-                <span
-                  data-testid="stage-sync-count"
-                  className="rounded-md bg-black px-1.5 py-0.5 text-[10px] text-neutral-400"
-                >
-                  {syncedTurnCount} synced
-                </span>
-
-                {activity === "speaking" && onInterruptSpeech && (
-                  <button
-                    type="button"
-                    data-testid="stage-interrupt-btn"
-                    onClick={onInterruptSpeech}
-                    title="Interrupt speech"
-                    className="inline-flex items-center gap-1 rounded-md border border-rose-500/40 bg-rose-950/80 px-1.5 py-0.5 text-[10px] text-rose-200 hover:bg-rose-900 cursor-pointer"
-                  >
-                    <Square className="h-2.5 w-2.5" />
-                    <span>Stop</span>
-                  </button>
-                )}
-
-                {onUpdateInteractionSettings && (
-                  <button
-                    type="button"
-                    data-testid="stage-pause-btn"
-                    onClick={() =>
-                      onUpdateInteractionSettings({
-                        ...interactionSettings,
-                        paused: !interactionSettings.paused,
-                      })
-                    }
-                    title={interactionSettings.paused ? "Resume conversation" : "Pause conversation"}
-                    className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] cursor-pointer ${
-                      interactionSettings.paused
-                        ? "border-amber-500/50 bg-amber-950/70 text-amber-200"
-                        : "border-neutral-800 bg-black text-neutral-300 hover:text-white"
-                    }`}
-                  >
-                    {interactionSettings.paused ? (
-                      <>
-                        <Play className="h-2.5 w-2.5" />
-                        <span>Resume</span>
-                      </>
-                    ) : (
-                      <>
-                        <Pause className="h-2.5 w-2.5" />
-                        <span>Pause</span>
-                      </>
-                    )}
-                  </button>
-                )}
-
-                {voiceSettings && onUpdateVoiceSettings && (
-                  <button
-                    type="button"
-                    data-testid="stage-mute-toggle-btn"
-                    onClick={() => {
-                      const nextMuted = !voiceSettings.muted;
-                      if (nextMuted) voiceAudioController.stop(false);
-                      onUpdateVoiceSettings({ ...voiceSettings, muted: nextMuted });
-                    }}
-                    title={voiceSettings.muted ? "Unmute voice replies" : "Mute voice replies"}
-                    className="rounded-md border border-neutral-800 bg-black p-1 text-neutral-300 hover:text-white cursor-pointer"
-                  >
-                    {voiceSettings.muted ? (
-                      <VolumeX className="h-3 w-3 text-neutral-500" />
-                    ) : (
-                      <Volume2 className="h-3 w-3 text-sky-300" />
-                    )}
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Direct Text + Voice Input Form */}
-            <form
-              onSubmit={handleStageTextSubmit}
-              className="flex items-center gap-1.5"
-            >
-              <button
-                type="button"
-                data-testid="stage-mic-btn"
-                disabled={interactionSettings.micMode === "disabled"}
-                onClick={() => void handleToggleMicrophone()}
-                title={
-                  interactionSettings.micMode === "disabled"
-                    ? "Microphone disabled in settings"
-                    : micActive
-                    ? "Stop microphone"
-                    : "Start microphone"
-                }
-                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                  micActive
-                    ? "border-emerald-400/70 bg-emerald-600/25 text-emerald-200"
-                    : "border-neutral-800 bg-black text-neutral-300 hover:border-sky-400 hover:text-white"
+              {/* Pink-Marked Overlay Area: Latest Reply + Stage Mode/Utility Controls (Transparent by default) */}
+              <div
+                data-testid="stage-pink-overlay"
+                className={`rounded-2xl border ${overlaySurfaceClass} ${
+                  isCompactOverlay ? "px-2 py-1.5 space-y-1" : "px-2.5 py-2 space-y-1.5"
                 }`}
               >
-                {micActive ? (
-                  <Mic className="h-4 w-4 animate-pulse" />
-                ) : (
-                  <MicOff className="h-4 w-4" />
+                {latestSyncedReply && replyCaptionOpen && (
+                  <div
+                    data-testid="stage-latest-reply"
+                    className={`${
+                      isCompactOverlay ? "px-1 py-0.5 text-[11px]" : "px-1 py-1 text-xs"
+                    } text-neutral-100`}
+                  >
+                    <div className="mb-0.5 flex items-center justify-between gap-2 text-[10px] font-medium text-sky-300">
+                      <span>
+                        {isHologram ? "AERIS" : "AETHER"} · {effectiveActivity}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setReplyCaptionOpen(false)}
+                        aria-label="Hide reply caption"
+                        className="text-neutral-300 hover:text-white cursor-pointer"
+                      >
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <p
+                      className={`${
+                        isCompactOverlay ? "line-clamp-1" : "line-clamp-3"
+                      } leading-relaxed text-neutral-100 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]`}
+                    >
+                      {latestSyncedReply}
+                    </p>
+                  </div>
                 )}
-              </button>
 
-              <input
-                type="text"
-                data-testid="stage-chat-input"
-                value={stageInput}
-                onChange={(e) => setStageInput(e.target.value)}
-                placeholder={
-                  interactionSettings.paused
-                    ? "Conversation paused — type to resume..."
-                    : isHologram
-                    ? "Talk or type with AERIS Hologram..."
-                    : "Ask AETHER Core directly..."
-                }
-                className="min-w-0 flex-1 rounded-xl border border-neutral-800 bg-black px-3 py-2 text-xs text-white placeholder:text-neutral-500 focus:border-sky-400/60 focus:outline-none"
-              />
+                {/* Top utility row: AETHER / AERIS / Search Bar + Posture + Sync + Pause + Mute + Immediate Size/Visibility Controls */}
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <div className={`inline-flex items-center rounded-lg border p-0.5 ${overlayPillGroupClass}`}>
+                    <button
+                      type="button"
+                      data-testid="stage-switch-core"
+                      onClick={() => onModeChange?.("core")}
+                      className={`rounded-md font-medium cursor-pointer transition-colors ${
+                        isCompactOverlay ? "px-1.5 py-0.5 text-[10px]" : "px-2 py-0.5 text-[11px]"
+                      } ${
+                        !isHologram
+                          ? "bg-sky-600 text-white"
+                          : "text-neutral-200 hover:text-white"
+                      }`}
+                    >
+                      AETHER
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="stage-switch-hologram"
+                      onClick={() => onModeChange?.("hologram")}
+                      className={`rounded-md font-medium cursor-pointer transition-colors ${
+                        isCompactOverlay ? "px-1.5 py-0.5 text-[10px]" : "px-2 py-0.5 text-[11px]"
+                      } ${
+                        isHologram
+                          ? "bg-sky-600 text-white"
+                          : "text-neutral-200 hover:text-white"
+                      }`}
+                    >
+                      AERIS
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="stage-switch-search"
+                      onClick={() => onOpenChatbot?.()}
+                      className={`rounded-md font-medium text-neutral-200 hover:text-white cursor-pointer transition-colors ${
+                        isCompactOverlay ? "px-1.5 py-0.5 text-[10px]" : "px-2 py-0.5 text-[11px]"
+                      }`}
+                    >
+                      Search Bar
+                    </button>
+                  </div>
 
-              <button
-                type="submit"
-                data-testid="stage-chat-send"
-                disabled={!stageInput.trim() || stageSending || isChatStreaming}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-sky-500 text-white hover:bg-sky-400 disabled:opacity-40 cursor-pointer transition-colors"
-                aria-label="Send message"
+                  {isHologram && !isCompactOverlay && (
+                    <div
+                      data-testid="aeris-posture-controls"
+                      className={`inline-flex items-center rounded-lg border p-0.5 text-[10px] ${overlayPillGroupClass}`}
+                    >
+                      {(
+                        [
+                          { id: "hover", label: "Hover" },
+                          { id: "walking", label: "Walk" },
+                          { id: "sitting", label: "Sit" },
+                          { id: "flying", label: "Fly" },
+                        ] as const
+                      ).map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() =>
+                            onUpdateAerisState((prev) => ({
+                              ...prev,
+                              postureMode: p.id,
+                              lastCommand: `Posture: ${p.label}`,
+                            }))
+                          }
+                          className={`rounded-md px-1.5 py-0.5 font-medium cursor-pointer transition-colors ${
+                            (aerisState.postureMode ?? "hover") === p.id
+                              ? "bg-sky-500/35 text-sky-100"
+                              : "text-neutral-200 hover:text-white"
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateAerisState((prev) => ({
+                            ...prev,
+                            gestureTrigger: prev.gestureTrigger === "wave" ? "nod" : "wave",
+                            lastCommand: "Gesture triggered",
+                          }))
+                        }
+                        className="rounded-md px-1.5 py-0.5 font-medium text-neutral-200 hover:text-sky-300 cursor-pointer"
+                        title="Trigger AERIS wave gesture"
+                      >
+                        Wave
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-1">
+                    {latestSyncedReply && !replyCaptionOpen && (
+                      <button
+                        type="button"
+                        onClick={() => setReplyCaptionOpen(true)}
+                        className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] text-sky-200 hover:border-sky-400 cursor-pointer ${overlayChipClass}`}
+                      >
+                        <ChevronUp className="h-3 w-3" />
+                        <span>Reply</span>
+                      </button>
+                    )}
+
+                    {!isCompactOverlay && (
+                      <span
+                        data-testid="stage-sync-count"
+                        className={`rounded-md border px-1.5 py-0.5 text-[10px] ${overlayChipClass}`}
+                      >
+                        {syncedTurnCount} synced
+                      </span>
+                    )}
+
+                    {activity === "speaking" && onInterruptSpeech && (
+                      <button
+                        type="button"
+                        data-testid="stage-interrupt-btn"
+                        onClick={onInterruptSpeech}
+                        title="Interrupt speech"
+                        className="inline-flex items-center gap-1 rounded-md border border-rose-500/40 bg-rose-950/80 px-1.5 py-0.5 text-[10px] text-rose-200 hover:bg-rose-900 cursor-pointer"
+                      >
+                        <Square className="h-2.5 w-2.5" />
+                        <span>Stop</span>
+                      </button>
+                    )}
+
+                    {onUpdateInteractionSettings && (
+                      <button
+                        type="button"
+                        data-testid="stage-pause-btn"
+                        onClick={() =>
+                          onUpdateInteractionSettings({
+                            ...interactionSettings,
+                            paused: !interactionSettings.paused,
+                          })
+                        }
+                        title={interactionSettings.paused ? "Resume conversation" : "Pause conversation"}
+                        className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] cursor-pointer ${
+                          interactionSettings.paused
+                            ? "border-amber-500/50 bg-amber-950/75 text-amber-200"
+                            : `${overlayChipClass} hover:text-white`
+                        }`}
+                      >
+                        {interactionSettings.paused ? (
+                          <>
+                            <Play className="h-2.5 w-2.5" />
+                            <span>Resume</span>
+                          </>
+                        ) : (
+                          <>
+                            <Pause className="h-2.5 w-2.5" />
+                            <span>Pause</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+
+                    {voiceSettings && onUpdateVoiceSettings && (
+                      <button
+                        type="button"
+                        data-testid="stage-mute-toggle-btn"
+                        onClick={() => {
+                          const nextMuted = !voiceSettings.muted;
+                          if (nextMuted) voiceAudioController.stop(false);
+                          onUpdateVoiceSettings({ ...voiceSettings, muted: nextMuted });
+                        }}
+                        title={voiceSettings.muted ? "Unmute voice replies" : "Mute voice replies"}
+                        className={`rounded-md border p-1 hover:text-white cursor-pointer ${overlayChipClass}`}
+                      >
+                        {voiceSettings.muted ? (
+                          <VolumeX className="h-3 w-3 text-neutral-400" />
+                        ) : (
+                          <Volume2 className="h-3 w-3 text-sky-300" />
+                        )}
+                      </button>
+                    )}
+
+                    {/* Immediate Size & Visibility Quick Controls */}
+                    <button
+                      type="button"
+                      data-testid="stage-overlay-size-btn"
+                      onClick={() =>
+                        setOverlaySize((prev) => (prev === "normal" ? "compact" : "normal"))
+                      }
+                      title={
+                        isCompactOverlay
+                          ? "Switch overlay to Normal size"
+                          : "Switch overlay to Compact size"
+                      }
+                      aria-label={
+                        isCompactOverlay
+                          ? "Switch overlay to Normal size"
+                          : "Switch overlay to Compact size"
+                      }
+                      className={`rounded-md border p-1 hover:text-white cursor-pointer ${overlayChipClass}`}
+                    >
+                      {isCompactOverlay ? (
+                        <Maximize2 className="h-3 w-3 text-sky-300" />
+                      ) : (
+                        <Minimize2 className="h-3 w-3" />
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="stage-overlay-visibility-btn"
+                      onClick={cycleVisibility}
+                      title={`Overlay: ${visibilityLabel} (tap to switch)`}
+                      aria-label={`Overlay visibility: ${visibilityLabel}`}
+                      className={`rounded-md border p-1 hover:text-white cursor-pointer ${overlayChipClass}`}
+                    >
+                      <Eye
+                        className={`h-3 w-3 ${
+                          overlayVisibility === "full"
+                            ? "text-sky-300"
+                            : overlayVisibility === "clear"
+                            ? "text-neutral-300"
+                            : "text-emerald-300"
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Direct Text + Voice Input Form */}
+              <form
+                onSubmit={handleStageTextSubmit}
+                className={`flex items-center gap-1.5 rounded-2xl border p-1.5 ${
+                  overlayVisibility === "clear"
+                    ? "border-white/15 bg-black/25"
+                    : overlayVisibility === "transparent"
+                    ? "border-sky-500/25 bg-[#060914]/75"
+                    : "border-sky-500/30 bg-[#060914]/95 shadow-[0_8px_32px_rgba(0,0,0,0.75)]"
+                }`}
               >
-                {stageSending || isChatStreaming ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Send className="h-4 w-4" />
-                )}
-              </button>
-            </form>
-          </div>
-        </div>
+                <button
+                  type="button"
+                  data-testid="stage-mic-btn"
+                  disabled={interactionSettings.micMode === "disabled"}
+                  onClick={() => void handleToggleMicrophone()}
+                  title={
+                    interactionSettings.micMode === "disabled"
+                      ? "Microphone disabled in settings"
+                      : micActive
+                      ? "Stop microphone"
+                      : "Start microphone"
+                  }
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                    micActive
+                      ? "border-emerald-400/70 bg-emerald-600/25 text-emerald-200"
+                      : "border-neutral-800 bg-black/80 text-neutral-300 hover:border-sky-400 hover:text-white"
+                  }`}
+                >
+                  {micActive ? (
+                    <Mic className="h-4 w-4 animate-pulse" />
+                  ) : (
+                    <MicOff className="h-4 w-4" />
+                  )}
+                </button>
+
+                <input
+                  type="text"
+                  data-testid="stage-chat-input"
+                  value={stageInput}
+                  onChange={(e) => setStageInput(e.target.value)}
+                  placeholder={
+                    interactionSettings.paused
+                      ? "Conversation paused — type to resume..."
+                      : isHologram
+                      ? "Talk or type with AERIS..."
+                      : "Ask AETHER directly..."
+                  }
+                  className="min-w-0 flex-1 rounded-xl border border-neutral-800 bg-black/85 px-3 py-2 text-xs text-white placeholder:text-neutral-500 focus:border-sky-400/60 focus:outline-none"
+                />
+
+                <button
+                  type="submit"
+                  data-testid="stage-chat-send"
+                  disabled={!stageInput.trim() || stageSending || isChatStreaming}
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-sky-500 text-white hover:bg-sky-400 disabled:opacity-40 cursor-pointer transition-colors"
+                  aria-label="Send message"
+                >
+                  {stageSending || isChatStreaming ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Send className="h-4 w-4" />
+                  )}
+                </button>
+              </form>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Stage Settings Panel (opened via TopBar Settings icon) */}
@@ -1031,21 +1155,14 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
           "upload or change hologram".includes(q) ||
           "aeris hologram".includes(q) ||
           "aether hologram".includes(q);
-        const showInteractionCard =
+        const showOverlayCard =
           !q ||
-          "conversation & interaction".includes(q) ||
-          "communication mode".includes(q) ||
-          "voice response".includes(q) ||
-          "microphone mode".includes(q) ||
-          "interface".includes(q);
-        const showAnimationCard =
-          !q ||
-          "3d animation & graphics".includes(q) ||
-          "quality".includes(q) ||
-          "particles".includes(q) ||
-          "wings".includes(q) ||
-          "rings".includes(q) ||
-          "lightning".includes(q);
+          "overlay".includes(q) ||
+          "size".includes(q) ||
+          "compact".includes(q) ||
+          "visibility".includes(q) ||
+          "transparent".includes(q) ||
+          "transparency".includes(q);
         const systemItems: Array<{
           key: string;
           label: string;
@@ -1119,22 +1236,11 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
         const showSwitchMode = !q || switchModeLabel.toLowerCase().includes(q);
         const noMatches =
           !showHologramCard &&
-          !showInteractionCard &&
-          !showAnimationCard &&
+          !showOverlayCard &&
           systemItems.length === 0 &&
           !showCharMic &&
           !showChatbot &&
           !showSwitchMode;
-
-        const updateFx = (key: keyof AnimationSettingsState["effects"], val: boolean) => {
-          onUpdateAnimationSettings?.({
-            ...animationSettings,
-            effects: {
-              ...animationSettings.effects,
-              [key]: val,
-            },
-          });
-        };
 
         return (
           <div
@@ -1146,7 +1252,7 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
               onClick={(e) => e.stopPropagation()}
               className="flex w-full max-w-md max-h-[min(86dvh,calc(100dvh-1.5rem))] flex-col overflow-hidden rounded-2xl border border-purple-500/40 bg-[#090714] shadow-[0_0_50px_rgba(168,85,247,0.22)] aether-fade-in"
             >
-              {/* Fixed Top Header: "Settings" + Search Bar directly below it */}
+              {/* Fixed Top Header: "Settings" + Search Bar */}
               <div className="shrink-0 space-y-2.5 border-b border-purple-500/25 p-4 sm:px-5 sm:pt-4 sm:pb-3.5">
                 <div className="flex items-center justify-between">
                   <h2 className="font-display text-base font-semibold text-white">
@@ -1185,11 +1291,101 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                   </div>
                 )}
 
+                {/* Quick Actions Moved Directly Below Search Bar: Character Mic + Switch to Chatbot + Switch Mode */}
+                {(showCharMic || showChatbot || showSwitchMode) && (
+                  <div data-testid="settings-quick-actions" className="space-y-2">
+                    {showCharMic && (
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleMicrophone()}
+                        data-testid="stage-mic-toggle-btn"
+                        aria-pressed={micActive}
+                        aria-label={
+                          micActive
+                            ? "Character Mic ON, tap to turn OFF"
+                            : "Character Mic OFF, tap to turn ON"
+                        }
+                        className={`w-full inline-flex items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-xs font-semibold cursor-pointer transition-colors ${
+                          micActive
+                            ? "border-emerald-400/70 bg-emerald-600/25 text-emerald-100 hover:bg-emerald-600/35 shadow-[0_0_18px_rgba(16,185,129,0.2)]"
+                            : "border-neutral-700 bg-[#0d1222] text-neutral-200 hover:border-sky-400 hover:text-white"
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          {micActive ? (
+                            <Mic className="h-4 w-4 text-emerald-300" />
+                          ) : (
+                            <MicOff className="h-4 w-4 text-neutral-400" />
+                          )}
+                          <span>Character Mic</span>
+                        </span>
+                        <span
+                          className={`rounded-md px-2 py-0.5 text-[11px] font-bold tracking-wide ${
+                            micActive
+                              ? "bg-emerald-500/30 text-emerald-200"
+                              : "bg-neutral-800 text-neutral-400"
+                          }`}
+                        >
+                          {micActive ? "ON" : "OFF"}
+                        </span>
+                      </button>
+                    )}
+
+                    {showChatbot && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSettingsOpen(false);
+                          onOpenChatbot?.();
+                        }}
+                        data-testid="settings-switch-chatbot-btn"
+                        className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-sky-400/60 bg-sky-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-sky-500 cursor-pointer transition-colors shadow-[0_0_20px_rgba(56,189,248,0.22)]"
+                      >
+                        <MessageSquare className="h-4 w-4" />
+                        <span>Switch to Chatbot</span>
+                      </button>
+                    )}
+
+                    {showSwitchMode && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleIdentitySwitch();
+                          setSettingsOpen(false);
+                        }}
+                        data-testid="settings-switch-mode-btn"
+                        className="w-full rounded-xl bg-white px-4 py-2.5 text-xs font-semibold text-black hover:bg-neutral-200 cursor-pointer transition-colors"
+                      >
+                        {switchModeLabel}
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 {/* Upload or Change Hologram */}
                 {showHologramCard && (
                   <div className="rounded-xl border border-neutral-800 bg-[#05060f] p-3 space-y-2">
-                    <div className="text-xs font-semibold text-white">
-                      Upload or Change Hologram
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-white">
+                        Upload or Change Hologram
+                      </span>
+                      {(customAerisModel || customAetherModel) && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await clearCustomHologramModel(isHologram ? "aeris" : "aether");
+                            if (isHologram) setCustomAerisModel(null);
+                            else setCustomAetherModel(null);
+                            setModelStatus({
+                              loadedType: "procedural",
+                              modelName: isHologram ? "AERIS" : "AETHER",
+                            });
+                          }}
+                          className="text-[11px] text-sky-300 hover:text-white cursor-pointer"
+                        >
+                          Restore Default
+                        </button>
+                      )}
                     </div>
 
                     <div className="grid grid-cols-2 gap-2">
@@ -1216,206 +1412,70 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                   </div>
                 )}
 
-                {/* Conversation & Interaction Controls */}
-                {showInteractionCard && onUpdateInteractionSettings && (
+                {/* Stage Overlay Size & Visibility Controls */}
+                {showOverlayCard && (
                   <div
-                    data-testid="settings-interaction-section"
+                    data-testid="settings-overlay-controls"
                     className="rounded-xl border border-sky-500/25 bg-[#050814] p-3 space-y-2.5"
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-sky-200">
-                        Conversation &amp; Interaction
-                      </span>
-                      {onClearConversation && (
-                        <button
-                          type="button"
-                          onClick={() => onClearConversation()}
-                          className="inline-flex items-center gap-1 text-[11px] text-neutral-400 hover:text-white cursor-pointer"
-                        >
-                          <RotateCcw className="h-3 w-3" />
-                          <span>New Chat</span>
-                        </button>
-                      )}
+                    <div className="text-xs font-semibold text-sky-200">
+                      Stage Overlay
                     </div>
 
-                    <div className="space-y-1.5 text-[11px]">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-neutral-400">Communication</span>
-                        <div className="flex gap-1">
-                          {(
-                            [
-                              { id: "text", label: "Text" },
-                              { id: "voice", label: "Voice" },
-                              { id: "text_voice", label: "Both" },
-                            ] as Array<{ id: CommunicationMode; label: string }>
-                          ).map((opt) => (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() =>
-                                onUpdateInteractionSettings({
-                                  ...interactionSettings,
-                                  communicationMode: opt.id,
-                                  voiceResponseMode:
-                                    opt.id === "text"
-                                      ? "text_only"
-                                      : interactionSettings.voiceResponseMode === "text_only"
-                                      ? "auto_speak"
-                                      : interactionSettings.voiceResponseMode,
-                                })
-                              }
-                              className={`rounded-md px-2 py-1 cursor-pointer ${
-                                interactionSettings.communicationMode === opt.id
-                                  ? "bg-sky-600 text-white"
-                                  : "bg-black text-neutral-400 hover:text-white"
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-neutral-400">Voice Response</span>
-                        <div className="flex gap-1">
-                          {(
-                            [
-                              { id: "auto_speak", label: "Auto-Speak" },
-                              { id: "text_only", label: "Text-Only" },
-                              { id: "on_request", label: "On Request" },
-                            ] as Array<{ id: VoiceResponseMode; label: string }>
-                          ).map((opt) => (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() =>
-                                onUpdateInteractionSettings({
-                                  ...interactionSettings,
-                                  voiceResponseMode: opt.id,
-                                })
-                              }
-                              className={`rounded-md px-2 py-1 cursor-pointer ${
-                                interactionSettings.voiceResponseMode === opt.id
-                                  ? "bg-sky-600 text-white"
-                                  : "bg-black text-neutral-400 hover:text-white"
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-neutral-400">Microphone</span>
-                        <div className="flex gap-1">
-                          {(
-                            [
-                              { id: "push_to_talk", label: "Push" },
-                              { id: "continuous", label: "Continuous" },
-                              { id: "disabled", label: "Off" },
-                            ] as Array<{ id: MicrophoneMode; label: string }>
-                          ).map((opt) => (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => {
-                                if (opt.id === "disabled" && micActive) {
-                                  stopStageMicrophone(false);
-                                }
-                                onUpdateInteractionSettings({
-                                  ...interactionSettings,
-                                  micMode: opt.id,
-                                  continuousVoiceConversation: opt.id === "continuous",
-                                });
-                              }}
-                              className={`rounded-md px-2 py-1 cursor-pointer ${
-                                interactionSettings.micMode === opt.id
-                                  ? "bg-sky-600 text-white"
-                                  : "bg-black text-neutral-400 hover:text-white"
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* 3D Animation & Graphics Controls */}
-                {showAnimationCard && onUpdateAnimationSettings && (
-                  <div
-                    data-testid="settings-animation-section"
-                    className="rounded-xl border border-indigo-500/25 bg-[#050814] p-3 space-y-2.5"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-indigo-200">
-                        3D Animation &amp; Graphics
-                      </span>
-                      <div className="flex gap-1 text-[11px]">
-                        {(["low", "medium", "high"] as AnimationQualityTier[]).map((tier) => (
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="text-neutral-400">Size</span>
+                      <div className="flex gap-1">
+                        {(
+                          [
+                            { id: "normal", label: "Normal" },
+                            { id: "compact", label: "Compact" },
+                          ] as const
+                        ).map((opt) => (
                           <button
-                            key={tier}
+                            key={opt.id}
                             type="button"
-                            onClick={() =>
-                              onUpdateAnimationSettings({
-                                ...animationSettings,
-                                quality: tier,
-                              })
-                            }
-                            className={`rounded-md px-2 py-0.5 capitalize cursor-pointer ${
-                              animationSettings.quality === tier
-                                ? "bg-indigo-600 text-white"
+                            onClick={() => setOverlaySize(opt.id)}
+                            className={`rounded-md px-2.5 py-1 cursor-pointer transition-colors ${
+                              overlaySize === opt.id
+                                ? "bg-sky-600 text-white"
                                 : "bg-black text-neutral-400 hover:text-white"
                             }`}
                           >
-                            {tier}
+                            {opt.label}
                           </button>
                         ))}
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-1.5 text-[11px]">
-                      {(
-                        [
-                          { key: "particles", label: "Particles" },
-                          { key: "orbitalRings", label: "Orbital Rings" },
-                          { key: "lightningWaves", label: "Lightning" },
-                          { key: "energyWings", label: "Energy Wings" },
-                          { key: "scanSweep", label: "Scan Sweep" },
-                          { key: "facialExpressions", label: "Expressions" },
-                        ] as Array<{
-                          key: keyof AnimationSettingsState["effects"];
-                          label: string;
-                        }>
-                      ).map((fx) => {
-                        const enabled = animationSettings.effects[fx.key];
-                        return (
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="text-neutral-400">Visibility</span>
+                      <div className="flex flex-wrap justify-end gap-1">
+                        {(
+                          [
+                            { id: "transparent", label: "Transparent" },
+                            { id: "full", label: "Full Visibility" },
+                            { id: "clear", label: "Full Transparency" },
+                          ] as const
+                        ).map((opt) => (
                           <button
-                            key={fx.key}
+                            key={opt.id}
                             type="button"
-                            onClick={() => updateFx(fx.key, !enabled)}
-                            className={`flex items-center justify-between rounded-lg border px-2 py-1.5 cursor-pointer ${
-                              enabled
-                                ? "border-indigo-400/40 bg-indigo-950/40 text-indigo-100"
-                                : "border-neutral-800 bg-black text-neutral-500"
+                            onClick={() => setOverlayVisibility(opt.id)}
+                            className={`rounded-md px-2 py-1 cursor-pointer transition-colors ${
+                              overlayVisibility === opt.id
+                                ? "bg-sky-600 text-white"
+                                : "bg-black text-neutral-400 hover:text-white"
                             }`}
                           >
-                            <span>{fx.label}</span>
-                            <span className="text-[10px] font-semibold">
-                              {enabled ? "ON" : "OFF"}
-                            </span>
+                            {opt.label}
                           </button>
-                        );
-                      })}
+                        ))}
+                      </div>
                     </div>
                   </div>
                 )}
 
-                {/* Purple-Referenced Relevant Settings & System Options */}
+                {/* System & Workspace Options */}
                 {systemItems.length > 0 && (
                   <div className="rounded-xl border border-purple-500/30 bg-purple-950/15 p-3 space-y-2">
                     <div className="text-xs font-semibold text-purple-200">
@@ -1440,73 +1500,6 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                       })}
                     </div>
                   </div>
-                )}
-
-                {/* Compact Character Mic Toggle — directly above Switch to Chatbot */}
-                {showCharMic && (
-                  <button
-                    type="button"
-                    onClick={() => void handleToggleMicrophone()}
-                    data-testid="stage-mic-toggle-btn"
-                    aria-pressed={micActive}
-                    aria-label={
-                      micActive
-                        ? "Character Mic ON, tap to turn OFF"
-                        : "Character Mic OFF, tap to turn ON"
-                    }
-                    className={`w-full inline-flex items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-xs font-semibold cursor-pointer transition-colors ${
-                      micActive
-                        ? "border-emerald-400/70 bg-emerald-600/25 text-emerald-100 hover:bg-emerald-600/35 shadow-[0_0_18px_rgba(16,185,129,0.2)]"
-                        : "border-neutral-700 bg-[#0d1222] text-neutral-200 hover:border-sky-400 hover:text-white"
-                    }`}
-                  >
-                    <span className="inline-flex items-center gap-2">
-                      {micActive ? (
-                        <Mic className="h-4 w-4 text-emerald-300" />
-                      ) : (
-                        <MicOff className="h-4 w-4 text-neutral-400" />
-                      )}
-                      <span>Character Mic</span>
-                    </span>
-                    <span
-                      className={`rounded-md px-2 py-0.5 text-[11px] font-bold tracking-wide ${
-                        micActive
-                          ? "bg-emerald-500/30 text-emerald-200"
-                          : "bg-neutral-800 text-neutral-400"
-                      }`}
-                    >
-                      {micActive ? "ON" : "OFF"}
-                    </span>
-                  </button>
-                )}
-
-                {/* Blue Switch to Chatbot Action */}
-                {showChatbot && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSettingsOpen(false);
-                      onOpenChatbot?.();
-                    }}
-                    data-testid="settings-switch-chatbot-btn"
-                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-sky-400/60 bg-sky-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-sky-500 cursor-pointer transition-colors shadow-[0_0_20px_rgba(56,189,248,0.22)]"
-                  >
-                    <MessageSquare className="h-4 w-4" />
-                    <span>Switch to Chatbot</span>
-                  </button>
-                )}
-
-                {showSwitchMode && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handleIdentitySwitch();
-                      setSettingsOpen(false);
-                    }}
-                    className="w-full rounded-xl bg-white px-4 py-2.5 text-xs font-semibold text-black hover:bg-neutral-200 cursor-pointer transition-colors"
-                  >
-                    {switchModeLabel}
-                  </button>
                 )}
               </div>
             </div>

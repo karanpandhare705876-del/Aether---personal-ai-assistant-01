@@ -67,19 +67,21 @@ test("build10StepCognitiveCycle returns all 10 ordered cognitive steps", () => {
   );
 });
 
-test("voice identity supports MIKASA (default), HINATA, and ITACHI with legacy mapping", () => {
+test("voice identity supports AERIS (default), AETHER, MIKASA, HINATA, and ITACHI", () => {
   assert.deepEqual(Object.keys(VOICE_IDENTITIES).sort(), [
+    "aeris",
+    "aether",
     "hinata",
     "itachi",
     "mikasa",
   ]);
-  assert.equal(normalizeServerVoiceId(undefined), "mikasa");
-  assert.equal(normalizeServerVoiceId("aeris"), "mikasa");
-  assert.equal(normalizeServerVoiceId("aether"), "itachi");
+  assert.equal(normalizeServerVoiceId(undefined), "aeris");
+  assert.equal(normalizeServerVoiceId("aeris"), "aeris");
+  assert.equal(normalizeServerVoiceId("aether"), "aether");
   assert.equal(normalizeServerVoiceId("mikasa"), "mikasa");
   assert.equal(normalizeServerVoiceId("hinata"), "hinata");
   assert.equal(normalizeServerVoiceId("itachi"), "itachi");
-  assert.equal(normalizeServerVoiceId("unknown"), "mikasa");
+  assert.equal(normalizeServerVoiceId("unknown"), "aeris");
 });
 
 test("evaluateActionSafety blocks destructive/secret dumps and gates external sensitive actions", () => {

@@ -6,11 +6,14 @@ import zlib from "node:zlib";
 import JSZip from "jszip";
 import {
   deleteBrainMemory,
+  deletePersistedConversation,
   executeAetherBrainTurn,
   getAetherBrainStatus,
   listBrainMemories,
+  listPersistedConversations,
   searchBrainMemories,
   upsertBrainMemory,
+  upsertPersistedConversation,
 } from "./aetherBrain.ts";
 import { analyzeHumanCommunication } from "./communicationEngine.ts";
 import { classifyPromptCapabilities } from "./intelligenceCore.ts";
@@ -246,3 +249,100 @@ test("Locked missing provider returns explicit error instead of greeting fallbac
   assert.ok(res.error && res.error.length > 10);
   assert.ok(!/Hey!/.test(res.reply));
 });
+
+test("AERIS answers cleanly without repeating Powered by AETHER Core or asking permission to search", async () => {
+  const res = await executeAetherBrainTurn({
+    messages: [{ role: "user", content: "Tumhara naam kya hai?" }],
+    webSearch: true,
+    forceOffline: true,
+    activeCompanion: "aeris",
+  });
+  assert.equal(res.ok, true);
+  assert.match(res.reply, /AERIS/i);
+  assert.ok(!/powered by aether core/i.test(res.reply));
+  assert.ok(!/should i search the web/i.test(res.reply));
+  assert.ok(!/may i use web search/i.test(res.reply));
+});
+
+test("Persisted conversations upsert, list, and delete cleanly on disk", () => {
+  const testId = `conv-unit-test-${Date.now()}`;
+  const saved = upsertPersistedConversation({
+    id: testId,
+    title: "Unit Test Thread",
+    messages: [
+      { id: "m1", role: "user", content: "Hello AERIS", createdAt: Date.now() },
+      { id: "m2", role: "assistant", content: "Hello! Main AERIS hoon.", createdAt: Date.now() },
+    ],
+  });
+  assert.ok(saved);
+  assert.equal(saved?.id, testId);
+  assert.ok(listPersistedConversations().some((c) => c.id === testId));
+  assert.equal(deletePersistedConversation(testId), true);
+  assert.ok(!listPersistedConversations().some((c) => c.id === testId));
+});
+
+test("AERIS natural human conversation handles Hinglish banter, Japanese teaching, Trading Q&A, and casual calls without robotic fallbacks", async () => {
+  async function chatOnce(
+    prompt: string,
+    history: Array<{ role: "user" | "assistant"; content: string }> = []
+  ) {
+    const res = await executeAetherBrainTurn({
+      messages: [...history, { role: "user", content: prompt }],
+      webSearch: false,
+      forceOffline: true,
+      activeCompanion: "aeris",
+    });
+    assert.equal(res.ok, true, `Failed for "${prompt}": ${res.error}`);
+    assert.ok(
+      !/regarding \*\*bro\*\*/i.test(res.reply),
+      `Robotic topic template leaked for "${prompt}": ${res.reply}`
+    );
+    assert.ok(
+      !/try enabling web search/i.test(res.reply),
+      `Web search nag leaked for "${prompt}": ${res.reply}`
+    );
+    return res.reply;
+  }
+
+  // 1. Casual check-in
+  const casualCheckIn = await chatOnce("Bro, kya kar rahi ho?");
+  assert.match(casualCheckIn, /(bro|yaar|baat|batao)/i);
+  assert.ok(!/linguistics|quantitative|sharpe/i.test(casualCheckIn));
+
+  // 2. Practical Japanese teaching ("Mujhe Japanese sikhao" and "Japanese language likho")
+  const japaneseTeach = await chatOnce("Mujhe Japanese sikhao.");
+  assert.match(japaneseTeach, /Konnichiwa/i);
+  assert.match(japaneseTeach, /Arigatou/i);
+  assert.match(japaneseTeach, /Ohayou/i);
+
+  const japaneseLikho = await chatOnce("Japanese language likho");
+  assert.match(japaneseLikho, /Konnichiwa/i);
+  assert.match(japaneseLikho, /Arigatou/i);
+  assert.ok(!/Linguistics analyzes phonology/i.test(japaneseLikho));
+
+  // 3. Beginner Trading Q&A with typo ("Trading kay he")
+  const tradingReply = await chatOnce("Trading kay he");
+  assert.match(tradingReply, /(Trading|buy|sell|khareed|bech)/i);
+  assert.ok(!/Sharpe ratio/i.test(tradingReply), "Must avoid heavy quant jargon for beginner question");
+
+  // 4. Emotional awareness: boredom, help, good news, low mood
+  const boredReply = await chatOnce("Bro, bore ho raha hoon.");
+  assert.match(boredReply, /(bro|interesting|seekhein|baat)/i);
+
+  const helpReply = await chatOnce("Meri help karogi?");
+  assert.match(helpReply, /(bilkul|help|problem|madad|batao)/i);
+
+  const goodNewsReply = await chatOnce("Bro, aaj mera kaam complete ho gaya!");
+  assert.match(goodNewsReply, /(wah|great|badhai|feel)/i);
+
+  const sadReply = await chatOnce("Aaj mood achha nahi hai.");
+  assert.match(sadReply, /(kya hua|sun rahi|batao|bro)/i);
+
+  // 5. Bare casual call ("Bro")
+  const bareBroReply = await chatOnce("Bro", [
+    { role: "user", content: "Hi tum kay kam kar sakte ho" },
+    { role: "assistant", content: "Main tumhari coding aur learning mein help kar sakti hoon." },
+  ]);
+  assert.match(bareBroReply, /(bro|haan|bolo|batao)/i);
+});
+

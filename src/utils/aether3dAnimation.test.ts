@@ -103,3 +103,20 @@ test("Unified Voice & Interface Switch commands classify accurately", () => {
     command: "start_voice_chat",
   });
 });
+
+test("Natural voice switching commands support all 5 voice identities", () => {
+  const cases: Array<[string, string]> = [
+    ["Switch voice to AETHER", "aether"],
+    ["AERIS ki voice lagao", "aeris"],
+    ["Mikasa ki voice mein baat karo", "mikasa"],
+    ["Use Hinata voice", "hinata"],
+    ["Switch to Itachi voice", "itachi"],
+  ];
+  for (const [cmdText, expectedVoice] of cases) {
+    assert.deepEqual(classifyVoiceCommand(cmdText), {
+      kind: "app",
+      command: "switch_voice",
+      arg: expectedVoice,
+    });
+  }
+});

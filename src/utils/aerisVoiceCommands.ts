@@ -26,6 +26,7 @@ export type AppVoiceCommandType =
   | "switch_hologram"
   | "switch_core"
   | "switch_search"
+  | "switch_voice"
   | "start_voice_chat"
   | "reply_text_only"
   | "reply_speak"
@@ -36,6 +37,21 @@ export type AppVoiceCommandType =
 export type ParsedVoiceCommand =
   | { kind: "spatial"; command: AerisCommandType }
   | { kind: "app"; command: AppVoiceCommandType; arg?: string };
+
+export function parseVoiceSwitchTarget(rawText: string): "aether" | "aeris" | "mikasa" | "hinata" | "itachi" | null {
+  const lower = rawText.trim().toLowerCase();
+  if (!lower) return null;
+  const hasVoiceIntent =
+    /\b(voice|aawaz|awaz|avaj|bol|bolo|bola|speak|switch|change|use|set|select)\b/i.test(lower) ||
+    /(आवाज|वॉइस|बोलो|बोला)/.test(rawText);
+  if (!hasVoiceIntent) return null;
+  if (/\bitachi\b/.test(lower) || /इताची/.test(rawText)) return "itachi";
+  if (/\bhinata\b/.test(lower) || /हिनाता/.test(rawText)) return "hinata";
+  if (/\bmikasa\b/.test(lower) || /मिकासा/.test(rawText)) return "mikasa";
+  if (/\baether\b/.test(lower) || /ईथर/.test(rawText)) return "aether";
+  if (/\baeris\b/.test(lower) || /एरिस/.test(rawText)) return "aeris";
+  return null;
+}
 
 export interface AerisSpatialState {
   offsetX: number;
@@ -150,6 +166,12 @@ export function classifyVoiceCommand(rawText: string): ParsedVoiceCommand | null
     return { kind: "app", command: "hey_aeris" };
   }
 
+  // Direct voice-identity switch commands (English, Hindi, Hinglish, Marathi)
+  const targetVoice = parseVoiceSwitchTarget(clean);
+  if (targetVoice && clean.split(/\s+/).length <= 8) {
+    return { kind: "app", command: "switch_voice", arg: targetVoice };
+  }
+
   // Natural Unified Interface & Communication Mode Commands (English + Hindi + Hinglish)
   if (
     /\b(hologram\s+(se|par|pe|mein|mode)|switch to hologram|open hologram|talk (?:in|with|on) hologram|aeris hologram)\b/.test(
@@ -205,7 +227,7 @@ export function classifyVoiceCommand(rawText: string): ParsedVoiceCommand | null
   if (/\b(resume\s+conversation|continue\s+conversation|baat\s+shuru)\b/.test(lower)) {
     return { kind: "app", command: "resume_conversation" };
   }
-  if (/\b(stop\s+speaking|quiet|be\s+quiet|bas\s+karo|ruko\s+mat\s+bolo)\b/.test(lower)) {
+  if (/\b(stop\s+speaking|quiet|be\s+quiet|bas\s+karo|ruko\s+mat\s+bolo|bolna\s+band)\b/.test(lower)) {
     return { kind: "app", command: "interrupt_speech" };
   }
 

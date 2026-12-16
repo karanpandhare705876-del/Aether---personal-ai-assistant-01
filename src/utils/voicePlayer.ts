@@ -21,20 +21,83 @@ interface PlayOptions {
 }
 
 const CHARACTER_CLAUSE_PAUSE_MS: Record<VoiceIdentityId, number> = {
+  aether: 165,
+  aeris: 145,
   mikasa: 155,
-  hinata: 175,
-  itachi: 220,
+  hinata: 185,
+  itachi: 230,
+};
+
+interface AcousticSignature {
+  lowFreq: number;
+  lowGainDb: number;
+  presenceFreq: number;
+  presenceGainDb: number;
+  fundamentalHz: number;
+  formantShift: number;
+}
+
+const VOICE_ACOUSTIC_SIGNATURES: Record<VoiceIdentityId, AcousticSignature> = {
+  aether: {
+    lowFreq: 160,
+    lowGainDb: 3.0,
+    presenceFreq: 2300,
+    presenceGainDb: 2.0,
+    fundamentalHz: 126,
+    formantShift: 0.92,
+  },
+  aeris: {
+    lowFreq: 210,
+    lowGainDb: 0.8,
+    presenceFreq: 2800,
+    presenceGainDb: 2.6,
+    fundamentalHz: 214,
+    formantShift: 1.06,
+  },
+  mikasa: {
+    lowFreq: 230,
+    lowGainDb: 2.0,
+    presenceFreq: 2600,
+    presenceGainDb: 1.4,
+    fundamentalHz: 188,
+    formantShift: 0.98,
+  },
+  hinata: {
+    lowFreq: 260,
+    lowGainDb: -0.5,
+    presenceFreq: 3200,
+    presenceGainDb: 2.8,
+    fundamentalHz: 236,
+    formantShift: 1.12,
+  },
+  itachi: {
+    lowFreq: 135,
+    lowGainDb: 4.5,
+    presenceFreq: 2100,
+    presenceGainDb: -1.5,
+    fundamentalHz: 106,
+    formantShift: 0.84,
+  },
 };
 
 class VoiceAudioController {
   private audioEl: HTMLAudioElement | null = null;
   private audioCtx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
+  private warmthFilter: BiquadFilterNode | null = null;
+  private presenceFilter: BiquadFilterNode | null = null;
   private sourceNode: MediaElementAudioSourceNode | null = null;
   private rafId: number | null = null;
   private synthFallbackRaf: number | null = null;
   private synthProgressInterval: number | null = null;
   private clausePauseTimer: number | null = null;
+  private synthWatchdogTimer: number | null = null;
+  private formantGain: GainNode | null = null;
+  private formantOsc: OscillatorNode | null = null;
+  private formantSubOsc: OscillatorNode | null = null;
+  private formantTimer: number | null = null;
+  private formantPlaying = false;
+  private formantPaused = false;
   private synthSpeaking = false;
   private synthPaused = false;
   private currentVolume = 1;
@@ -64,11 +127,51 @@ class VoiceAudioController {
       window.clearTimeout(this.clausePauseTimer);
       this.clausePauseTimer = null;
     }
+    if (this.synthWatchdogTimer !== null) {
+      window.clearTimeout(this.synthWatchdogTimer);
+      this.synthWatchdogTimer = null;
+    }
     this.activeAmpCallback?.(0);
+  }
+
+  private cleanupFormantNodes() {
+    if (this.formantTimer !== null) {
+      window.clearInterval(this.formantTimer);
+      this.formantTimer = null;
+    }
+    if (this.formantOsc) {
+      try {
+        this.formantOsc.stop();
+        this.formantOsc.disconnect();
+      } catch {
+        // Ignore
+      }
+      this.formantOsc = null;
+    }
+    if (this.formantSubOsc) {
+      try {
+        this.formantSubOsc.stop();
+        this.formantSubOsc.disconnect();
+      } catch {
+        // Ignore
+      }
+      this.formantSubOsc = null;
+    }
+    if (this.formantGain) {
+      try {
+        this.formantGain.disconnect();
+      } catch {
+        // Ignore
+      }
+      this.formantGain = null;
+    }
+    this.formantPlaying = false;
+    this.formantPaused = false;
   }
 
   private cleanupAudioNodes() {
     this.stopMeters();
+    this.cleanupFormantNodes();
     if (this.sourceNode) {
       try {
         this.sourceNode.disconnect();
@@ -76,6 +179,22 @@ class VoiceAudioController {
         // Ignore disconnect error
       }
       this.sourceNode = null;
+    }
+    if (this.warmthFilter) {
+      try {
+        this.warmthFilter.disconnect();
+      } catch {
+        // Ignore
+      }
+      this.warmthFilter = null;
+    }
+    if (this.presenceFilter) {
+      try {
+        this.presenceFilter.disconnect();
+      } catch {
+        // Ignore
+      }
+      this.presenceFilter = null;
     }
     if (this.analyser) {
       try {
@@ -114,6 +233,7 @@ class VoiceAudioController {
   public isPlaying(): boolean {
     return (
       this.synthSpeaking ||
+      this.formantPlaying ||
       Boolean(this.audioEl && !this.audioEl.paused && !this.audioEl.ended)
     );
   }
@@ -128,6 +248,13 @@ class VoiceAudioController {
       this.synthPaused = true;
       this.stopMeters();
       this.activeStatusCallback?.("paused");
+    } else if (this.formantPlaying && !this.formantPaused) {
+      this.formantPaused = true;
+      if (this.formantGain && this.audioCtx) {
+        this.formantGain.gain.setTargetAtTime(0, this.audioCtx.currentTime, 0.02);
+      }
+      this.activeAmpCallback?.(0);
+      this.activeStatusCallback?.("paused");
     }
   }
 
@@ -141,6 +268,9 @@ class VoiceAudioController {
       this.synthPaused = false;
       this.startSpeechSynthCadenceLoop();
       this.activeStatusCallback?.("playing");
+    } else if (this.formantPlaying && this.formantPaused) {
+      this.formantPaused = false;
+      this.activeStatusCallback?.("playing");
     }
   }
 
@@ -149,6 +279,13 @@ class VoiceAudioController {
     this.currentMuted = muted;
     if (this.audioEl) {
       this.audioEl.volume = muted ? 0 : this.currentVolume;
+    }
+    if (this.formantGain && this.audioCtx) {
+      this.formantGain.gain.setTargetAtTime(
+        muted ? 0 : this.currentVolume * 0.14,
+        this.audioCtx.currentTime,
+        0.02
+      );
     }
   }
 
@@ -219,13 +356,15 @@ class VoiceAudioController {
   ): { voice?: SpeechSynthesisVoice; warning?: string } {
     if (!voices.length) {
       return {
-        warning: `No local OS speech voices available for ${profileName}. Configure Gemini/OpenAI/ElevenLabs for neural character voices.`,
+        warning: `No local OS speech voices found for ${profileName}; using Web Audio formant synthesis. Configure Gemini/OpenAI/ElevenLabs for full neural voices.`,
       };
     }
 
     const neuralBoostRegex = /(neural|natural|online|google|microsoft)/i;
-    const femaleHints = /(female|aeris|mikasa|hinata|kore|nova|swara|neerja|veena|heera|lekha|kalpana|google हिन्दी|samantha|victoria|karen|zira|aria|jenny|natasha|fiona|tessa|monica|amelie|kathy|susan|helen)/i;
-    const maleHints = /(male|aether|itachi|charon|onyx|madhur|prabhat|rishi|daniel|alex|david|guy|ryan|thomas|george|arthur|mark|fred|oliver|william|james|aaron)/i;
+    const femaleHints =
+      /(female|aeris|mikasa|hinata|kore|nova|swara|neerja|veena|heera|lekha|kalpana|google हिन्दी|samantha|victoria|karen|zira|aria|jenny|natasha|fiona|tessa|monica|amelie|kathy|susan|helen)/i;
+    const maleHints =
+      /(male|aether|itachi|charon|onyx|madhur|prabhat|rishi|daniel|alex|david|guy|ryan|thomas|george|arthur|mark|fred|oliver|william|james|aaron)/i;
     const genderRegex = voiceType === "Female" ? femaleHints : maleHints;
 
     const scoreVoice = (v: SpeechSynthesisVoice): number => {
@@ -263,6 +402,7 @@ class VoiceAudioController {
     volume?: number;
     muted?: boolean;
     speed?: number;
+    voiceIdentity?: VoiceIdentityId;
     onAmplitude?: (amp: number) => void;
     onDone?: () => void;
   }): Promise<void> {
@@ -279,7 +419,7 @@ class VoiceAudioController {
     audio.playbackRate = Math.max(0.65, Math.min(1.6, opts.speed ?? 1));
     this.audioEl = audio;
 
-    await this.attachAnalyser(audio);
+    await this.attachAnalyser(audio, opts.voiceIdentity ?? "aeris");
     audio.onended = () => {
       if (seq !== this.playSeq) return;
       this.cleanupAudioNodes();
@@ -298,7 +438,10 @@ class VoiceAudioController {
     this.startAnalyserLoop();
   }
 
-  private async attachAnalyser(audio: HTMLAudioElement): Promise<void> {
+  private async attachAnalyser(
+    audio: HTMLAudioElement,
+    voiceId: VoiceIdentityId = "aeris"
+  ): Promise<void> {
     try {
       const AudioContextCtor =
         window.AudioContext ||
@@ -310,16 +453,149 @@ class VoiceAudioController {
         if (this.audioCtx.state === "suspended") {
           await this.audioCtx.resume();
         }
+        const sig = VOICE_ACOUSTIC_SIGNATURES[voiceId] ?? VOICE_ACOUSTIC_SIGNATURES.aeris;
+        const warmth = this.audioCtx.createBiquadFilter();
+        warmth.type = "lowshelf";
+        warmth.frequency.value = sig.lowFreq;
+        warmth.gain.value = sig.lowGainDb;
+
+        const presence = this.audioCtx.createBiquadFilter();
+        presence.type = "peaking";
+        presence.frequency.value = sig.presenceFreq;
+        presence.Q.value = 1.2;
+        presence.gain.value = sig.presenceGainDb;
+
         const analyser = this.audioCtx.createAnalyser();
         analyser.fftSize = 128;
+
         const src = this.audioCtx.createMediaElementSource(audio);
-        src.connect(analyser);
+        src.connect(warmth);
+        warmth.connect(presence);
+        presence.connect(analyser);
         analyser.connect(this.audioCtx.destination);
+
+        this.warmthFilter = warmth;
+        this.presenceFilter = presence;
         this.analyser = analyser;
         this.sourceNode = src;
       }
     } catch {
       // If Web Audio analyser fails, raw Audio element still plays cleanly
+    }
+  }
+
+  /**
+   * Real Web Audio API formant-modulated acoustic fallback used when browser OS
+   * exposes zero SpeechSynthesis voices and neural TTS servers are not configured.
+   */
+  private async playFormantFallback(
+    seq: number,
+    text: string,
+    profile: VoiceProfileConfig,
+    opts: PlayOptions
+  ): Promise<boolean> {
+    try {
+      const AudioContextCtor =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioContextCtor) return false;
+      if (!this.audioCtx) {
+        this.audioCtx = new AudioContextCtor();
+      }
+      if (this.audioCtx.state === "suspended") {
+        await this.audioCtx.resume();
+      }
+      if (seq !== this.playSeq) return false;
+
+      const sig = VOICE_ACOUSTIC_SIGNATURES[profile.id] ?? VOICE_ACOUSTIC_SIGNATURES.aeris;
+      const baseF0 = sig.fundamentalHz * Math.max(0.75, Math.min(1.3, profile.pitch));
+
+      const osc = this.audioCtx.createOscillator();
+      const subOsc = this.audioCtx.createOscillator();
+      osc.type = "sawtooth";
+      subOsc.type = "triangle";
+      osc.frequency.value = baseF0;
+      subOsc.frequency.value = baseF0 * 0.5;
+
+      const f1 = this.audioCtx.createBiquadFilter();
+      f1.type = "bandpass";
+      f1.frequency.value = 540 * sig.formantShift;
+      f1.Q.value = 4.5;
+
+      const gain = this.audioCtx.createGain();
+      gain.gain.value = 0;
+
+      osc.connect(f1);
+      subOsc.connect(f1);
+      f1.connect(gain);
+      gain.connect(this.audioCtx.destination);
+
+      osc.start();
+      subOsc.start();
+
+      this.formantOsc = osc;
+      this.formantSubOsc = subOsc;
+      this.formantGain = gain;
+      this.formantPlaying = true;
+      this.formantPaused = false;
+
+      opts.onProviderUsed?.(`offline-formant-synthesizer (${profile.name} acoustic preset)`);
+      opts.onStatusChange?.("playing");
+
+      const words = text.split(/\s+/).filter(Boolean).slice(0, 60);
+      const stepMs = Math.max(85, Math.round(145 / Math.max(0.7, profile.speed)));
+      let wordIdx = 0;
+      let charsElapsed = 0;
+
+      this.formantTimer = window.setInterval(() => {
+        if (seq !== this.playSeq || !this.formantPlaying) {
+          this.cleanupFormantNodes();
+          return;
+        }
+        if (this.formantPaused || !this.audioCtx) {
+          return;
+        }
+        if (wordIdx >= words.length) {
+          this.activeProgressCallback?.({
+            ratio: 1,
+            spokenCharIndex: text.length,
+            textLength: text.length,
+          });
+          this.cleanupFormantNodes();
+          this.activeAmpCallback?.(0);
+          this.activeStatusCallback?.("idle");
+          const done = this.activeDoneCallback;
+          this.activeDoneCallback = null;
+          done?.();
+          return;
+        }
+
+        const word = words[wordIdx];
+        charsElapsed = Math.min(text.length, charsElapsed + word.length + 1);
+        const charSeed = word.charCodeAt(0) || 65;
+        const pitchMod = baseF0 * (0.94 + ((charSeed % 11) / 11) * 0.14);
+        const formantHz = (420 + (charSeed % 7) * 95) * sig.formantShift;
+        const t = this.audioCtx.currentTime;
+        osc.frequency.setTargetAtTime(pitchMod, t, 0.025);
+        subOsc.frequency.setTargetAtTime(pitchMod * 0.5, t, 0.025);
+        f1.frequency.setTargetAtTime(formantHz, t, 0.025);
+        const level = this.currentMuted ? 0 : this.currentVolume * 0.11;
+        gain.gain.setTargetAtTime(level, t, 0.015);
+        gain.gain.setTargetAtTime(level * 0.25, t + stepMs * 0.0006, 0.03);
+
+        this.activeAmpCallback?.(0.35 + ((charSeed % 5) / 5) * 0.45);
+        this.activeProgressCallback?.({
+          ratio: Math.min(1, charsElapsed / Math.max(1, text.length)),
+          spokenCharIndex: charsElapsed,
+          textLength: text.length,
+        });
+        wordIdx += 1;
+      }, stepMs);
+
+      return true;
+    } catch {
+      this.cleanupFormantNodes();
+      return false;
     }
   }
 
@@ -395,7 +671,7 @@ class VoiceAudioController {
               });
             };
 
-            await this.attachAnalyser(audio);
+            await this.attachAnalyser(audio, opts.profile.id);
 
             audio.onended = () => {
               if (seq !== this.playSeq) return;
@@ -468,100 +744,120 @@ class VoiceAudioController {
         opts.onWarning?.(picked.warning);
       }
 
-      const spokenSnippet = cleaned.slice(0, 1800);
-      const clauses = splitTextIntoNaturalClauses(spokenSnippet);
-      const pauseMs = CHARACTER_CLAUSE_PAUSE_MS[opts.profile.id] ?? 150;
+      if (voices.length > 0) {
+        const spokenSnippet = cleaned.slice(0, 1800);
+        const clauses = splitTextIntoNaturalClauses(spokenSnippet);
+        const pauseMs = CHARACTER_CLAUSE_PAUSE_MS[opts.profile.id] ?? 150;
 
-      this.synthSpeaking = true;
-      this.synthPaused = false;
-      opts.onProviderUsed?.("browser-speech (clause-paced fallback)");
-      opts.onStatusChange?.("playing");
-      this.startSpeechSynthCadenceLoop();
+        this.synthSpeaking = true;
+        this.synthPaused = false;
+        opts.onProviderUsed?.(`browser-speech (${opts.profile.name} clause-paced)`);
+        opts.onStatusChange?.("playing");
+        this.startSpeechSynthCadenceLoop();
 
-      let clauseIndex = 0;
-      let charsSoFar = 0;
+        let clauseIndex = 0;
+        let charsSoFar = 0;
 
-      const speakNextClause = () => {
-        if (seq !== this.playSeq || !this.synthSpeaking) return;
-        if (clauseIndex >= clauses.length) {
-          this.activeProgressCallback?.({
-            ratio: 1,
-            spokenCharIndex: spokenSnippet.length,
-            textLength: spokenSnippet.length,
-          });
-          this.synthSpeaking = false;
-          this.synthPaused = false;
-          this.stopMeters();
-          this.activeStatusCallback?.("idle");
-          const done = this.activeDoneCallback;
-          this.activeDoneCallback = null;
-          done?.();
-          return;
-        }
-
-        const clause = clauses[clauseIndex];
-        const utter = new SpeechSynthesisUtterance(clause);
-        utter.lang = lang;
-        const baseRate = Math.max(0.65, Math.min(1.6, opts.profile.speed));
-        const basePitch = Math.max(0.6, Math.min(1.5, opts.profile.pitch));
-        utter.rate = baseRate;
-        // Subtle natural inflection on questions vs statements
-        utter.pitch = clause.endsWith("?")
-          ? Math.min(1.45, basePitch + 0.04)
-          : clause.endsWith("...")
-          ? Math.max(0.65, basePitch - 0.02)
-          : basePitch;
-        utter.volume = this.currentMuted ? 0 : this.currentVolume;
-        if (picked.voice) utter.voice = picked.voice;
-
-        const clauseStartChars = charsSoFar;
-        utter.onboundary = (ev) => {
-          if (seq !== this.playSeq) return;
-          if (typeof ev.charIndex === "number" && spokenSnippet.length > 0) {
-            const totalChars = Math.min(spokenSnippet.length, clauseStartChars + ev.charIndex);
+        const speakNextClause = () => {
+          if (seq !== this.playSeq || !this.synthSpeaking) return;
+          if (clauseIndex >= clauses.length) {
             this.activeProgressCallback?.({
-              ratio: Math.min(1, Math.max(0, totalChars / spokenSnippet.length)),
-              spokenCharIndex: totalChars,
+              ratio: 1,
+              spokenCharIndex: spokenSnippet.length,
               textLength: spokenSnippet.length,
             });
+            this.synthSpeaking = false;
+            this.synthPaused = false;
+            this.stopMeters();
+            this.activeStatusCallback?.("idle");
+            const done = this.activeDoneCallback;
+            this.activeDoneCallback = null;
+            done?.();
+            return;
           }
+
+          const clause = clauses[clauseIndex];
+          const utter = new SpeechSynthesisUtterance(clause);
+          utter.lang = lang;
+          const baseRate = Math.max(0.65, Math.min(1.6, opts.profile.speed));
+          const basePitch = Math.max(0.6, Math.min(1.5, opts.profile.pitch));
+          utter.rate = baseRate;
+          utter.pitch = clause.endsWith("?")
+            ? Math.min(1.45, basePitch + 0.04)
+            : clause.endsWith("...")
+            ? Math.max(0.65, basePitch - 0.02)
+            : basePitch;
+          utter.volume = this.currentMuted ? 0 : this.currentVolume;
+          if (picked.voice) utter.voice = picked.voice;
+
+          const clauseStartChars = charsSoFar;
+          utter.onboundary = (ev) => {
+            if (seq !== this.playSeq) return;
+            if (typeof ev.charIndex === "number" && spokenSnippet.length > 0) {
+              const totalChars = Math.min(spokenSnippet.length, clauseStartChars + ev.charIndex);
+              this.activeProgressCallback?.({
+                ratio: Math.min(1, Math.max(0, totalChars / spokenSnippet.length)),
+                spokenCharIndex: totalChars,
+                textLength: spokenSnippet.length,
+              });
+            }
+          };
+
+          const advanceClause = () => {
+            if (seq !== this.playSeq) return;
+            if (this.synthWatchdogTimer !== null) {
+              window.clearTimeout(this.synthWatchdogTimer);
+              this.synthWatchdogTimer = null;
+            }
+            charsSoFar = Math.min(spokenSnippet.length, clauseStartChars + clause.length + 1);
+            clauseIndex += 1;
+            this.activeProgressCallback?.({
+              ratio: Math.min(1, charsSoFar / Math.max(1, spokenSnippet.length)),
+              spokenCharIndex: charsSoFar,
+              textLength: spokenSnippet.length,
+            });
+            if (clauseIndex < clauses.length) {
+              this.clausePauseTimer = window.setTimeout(speakNextClause, pauseMs);
+            } else {
+              speakNextClause();
+            }
+          };
+
+          utter.onend = advanceClause;
+          utter.onerror = () => {
+            if (seq !== this.playSeq) return;
+            this.synthSpeaking = false;
+            this.synthPaused = false;
+            this.stopMeters();
+            this.activeStatusCallback?.("idle");
+            const done = this.activeDoneCallback;
+            this.activeDoneCallback = null;
+            done?.();
+          };
+
+          // Watchdog in case OS speech engine swallows onend
+          const expectedMs = Math.max(2500, Math.round((clause.length / 10) * 1000 / baseRate) + 1800);
+          this.synthWatchdogTimer = window.setTimeout(() => {
+            if (seq === this.playSeq && this.synthSpeaking && !this.synthPaused) {
+              advanceClause();
+            }
+          }, expectedMs);
+
+          window.speechSynthesis.speak(utter);
         };
 
-        utter.onend = () => {
-          if (seq !== this.playSeq) return;
-          charsSoFar = Math.min(spokenSnippet.length, clauseStartChars + clause.length + 1);
-          clauseIndex += 1;
-          this.activeProgressCallback?.({
-            ratio: Math.min(1, charsSoFar / Math.max(1, spokenSnippet.length)),
-            spokenCharIndex: charsSoFar,
-            textLength: spokenSnippet.length,
-          });
-          if (clauseIndex < clauses.length) {
-            this.clausePauseTimer = window.setTimeout(speakNextClause, pauseMs);
-          } else {
-            speakNextClause();
-          }
-        };
+        speakNextClause();
+        return;
+      }
+    }
 
-        utter.onerror = () => {
-          if (seq !== this.playSeq) return;
-          this.synthSpeaking = false;
-          this.synthPaused = false;
-          this.stopMeters();
-          this.activeStatusCallback?.("idle");
-          const done = this.activeDoneCallback;
-          this.activeDoneCallback = null;
-          done?.();
-        };
-
-        window.speechSynthesis.speak(utter);
-      };
-
-      speakNextClause();
+    // Real Web Audio formant fallback when OS has 0 browser voices
+    const playedFormant = await this.playFormantFallback(seq, cleaned, opts.profile, opts);
+    if (playedFormant) {
       return;
     }
 
-    opts.onError?.("Speech synthesis is unavailable in this browser.");
+    opts.onError?.("Audio playback is unavailable in this environment.");
     opts.onStatusChange?.("idle");
     opts.onDone?.();
   }

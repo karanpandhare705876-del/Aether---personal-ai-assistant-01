@@ -19,6 +19,8 @@ export type AerisGestureKind = "wave" | "nod" | "salute";
 
 export type CoreVisualMode = "core" | "hologram";
 
+export type HologramCameraPreset = "front" | "three_quarter" | "closeup" | "fullbody";
+
 export type AetherActivityState =
   | "idle"
   | "listening"
@@ -80,7 +82,7 @@ export interface InteractionSettingsState {
 
 export type AssistantCompanionId = "aether" | "aeris";
 
-export type VoiceIdentityId = "mikasa" | "hinata" | "itachi";
+export type VoiceIdentityId = "aether" | "aeris" | "mikasa" | "hinata" | "itachi";
 
 export type VoiceProviderId =
   | "auto"
@@ -123,8 +125,8 @@ export type VoiceEmotion =
 
 export interface VoiceProfileConfig {
   id: VoiceIdentityId;
-  name: "MIKASA" | "HINATA" | "ITACHI";
-  belongsTo: "AETHER & AERIS";
+  name: "AETHER" | "AERIS" | "MIKASA" | "HINATA" | "ITACHI";
+  belongsTo: "AETHER" | "AERIS" | "AETHER & AERIS";
   voiceType: "Female" | "Male";
   speed: number;
   pitch: number;

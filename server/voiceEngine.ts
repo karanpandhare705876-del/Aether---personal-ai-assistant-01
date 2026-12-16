@@ -11,7 +11,7 @@ import {
   type SupportedSpeechLocale,
 } from "./languageEngine.ts";
 
-export type VoiceIdentityId = "mikasa" | "hinata" | "itachi";
+export type VoiceIdentityId = "aether" | "aeris" | "mikasa" | "hinata" | "itachi";
 export type VoiceProviderId =
   | "auto"
   | "gemini-tts"
@@ -29,9 +29,9 @@ export type VoiceEmotion =
 
 export interface PersistedVoiceProfile {
   id: VoiceIdentityId;
-  name: "MIKASA" | "HINATA" | "ITACHI";
-  belongsTo: "AETHER & AERIS";
-  voiceType: "Female" | "Male";
+  name: "AETHER" | "AERIS" | "MIKASA" | "HINATA" | "ITACHI";
+  belongsTo: "AETHER" | "AERIS" | "AETHER & AERIS";
+  voiceType: "Male" | "Female";
   speed: number;
   pitch: number;
   volume: number;
@@ -47,6 +47,8 @@ export interface PersistedVoiceSettings {
   muted: boolean;
   autoSpeakReplies: boolean;
   profiles: {
+    aether: PersistedVoiceProfile;
+    aeris: PersistedVoiceProfile;
     mikasa: PersistedVoiceProfile;
     hinata: PersistedVoiceProfile;
     itachi: PersistedVoiceProfile;
@@ -57,10 +59,13 @@ const DATA_DIR = path.resolve(process.cwd(), ".aether-data");
 const VOICE_SETTINGS_FILE = path.join(DATA_DIR, "voice-settings.json");
 
 export function normalizeServerVoiceId(raw?: string | null): VoiceIdentityId {
-  if (raw === "mikasa" || raw === "aeris") return "mikasa";
-  if (raw === "hinata") return "hinata";
-  if (raw === "itachi" || raw === "aether") return "itachi";
-  return "mikasa";
+  const clean = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (clean === "aether") return "aether";
+  if (clean === "aeris") return "aeris";
+  if (clean === "mikasa") return "mikasa";
+  if (clean === "hinata") return "hinata";
+  if (clean === "itachi") return "itachi";
+  return "aeris";
 }
 
 export function sanitizeElevenLabsVoiceId(raw?: string | null): string {
@@ -71,19 +76,43 @@ export function sanitizeElevenLabsVoiceId(raw?: string | null): string {
 }
 
 export const DEFAULT_PERSISTED_VOICE_SETTINGS: PersistedVoiceSettings = {
-  activeVoice: "mikasa",
-  syncWithVisualMode: false,
+  activeVoice: "aeris",
+  syncWithVisualMode: true,
   provider: "auto",
   muted: false,
   autoSpeakReplies: false,
   profiles: {
+    aether: {
+      id: "aether",
+      name: "AETHER",
+      belongsTo: "AETHER",
+      voiceType: "Male",
+      speed: 0.98,
+      pitch: 0.9,
+      volume: 1.0,
+      language: "auto",
+      emotion: "confident",
+      customElevenLabsVoiceId: "",
+    },
+    aeris: {
+      id: "aeris",
+      name: "AERIS",
+      belongsTo: "AERIS",
+      voiceType: "Female",
+      speed: 1.0,
+      pitch: 1.04,
+      volume: 1.0,
+      language: "auto",
+      emotion: "warm",
+      customElevenLabsVoiceId: "",
+    },
     mikasa: {
       id: "mikasa",
       name: "MIKASA",
       belongsTo: "AETHER & AERIS",
       voiceType: "Female",
-      speed: 0.99,
-      pitch: 0.97,
+      speed: 0.97,
+      pitch: 0.95,
       volume: 1.0,
       language: "auto",
       emotion: "calm",
@@ -94,8 +123,8 @@ export const DEFAULT_PERSISTED_VOICE_SETTINGS: PersistedVoiceSettings = {
       name: "HINATA",
       belongsTo: "AETHER & AERIS",
       voiceType: "Female",
-      speed: 0.96,
-      pitch: 1.1,
+      speed: 0.94,
+      pitch: 1.13,
       volume: 1.0,
       language: "auto",
       emotion: "warm",
@@ -106,8 +135,8 @@ export const DEFAULT_PERSISTED_VOICE_SETTINGS: PersistedVoiceSettings = {
       name: "ITACHI",
       belongsTo: "AETHER & AERIS",
       voiceType: "Male",
-      speed: 0.92,
-      pitch: 0.84,
+      speed: 0.9,
+      pitch: 0.81,
       volume: 1.0,
       language: "auto",
       emotion: "serious",
@@ -181,6 +210,8 @@ export function normalizePersistedVoiceSettings(
     muted: Boolean(raw?.muted),
     autoSpeakReplies: Boolean(raw?.autoSpeakReplies),
     profiles: {
+      aether: sanitizeProfile("aether", rawProfiles.aether),
+      aeris: sanitizeProfile("aeris", rawProfiles.aeris),
       mikasa: sanitizeProfile("mikasa", rawProfiles.mikasa),
       hinata: sanitizeProfile("hinata", rawProfiles.hinata),
       itachi: sanitizeProfile("itachi", rawProfiles.itachi),
@@ -215,14 +246,14 @@ export function savePersistedVoiceSettings(
 
 export interface VoiceIdentityDescriptor {
   id: VoiceIdentityId;
-  name: "MIKASA" | "HINATA" | "ITACHI";
-  belongsTo: "AETHER & AERIS";
-  voiceType: "Female" | "Male";
-  voiceAuthenticity: "similar-style";
+  name: "AETHER" | "AERIS" | "MIKASA" | "HINATA" | "ITACHI";
+  belongsTo: "AETHER" | "AERIS" | "AETHER & AERIS";
+  voiceType: "Male" | "Female";
+  voiceAuthenticity: "native-ai" | "similar-style";
   authenticityLabel: string;
-  geminiVoice: "Aoede" | "Leda" | "Orus";
-  openaiVoice: "sage" | "shimmer" | "ash";
-  openaiLegacyVoice: "alloy" | "shimmer" | "echo";
+  geminiVoice: "Charon" | "Kore" | "Leda" | "Aoede" | "Orus";
+  openaiVoice: "onyx" | "nova" | "sage" | "shimmer" | "ash";
+  openaiLegacyVoice: "onyx" | "nova" | "alloy" | "shimmer" | "echo";
   elevenLabsVoiceId: string;
   personalitySummary: string;
   baseStylePrompt: string;
@@ -231,21 +262,61 @@ export interface VoiceIdentityDescriptor {
 }
 
 export const VOICE_IDENTITIES: Record<VoiceIdentityId, VoiceIdentityDescriptor> = {
+  aether: {
+    id: "aether",
+    name: "AETHER",
+    belongsTo: "AETHER",
+    voiceType: "Male",
+    voiceAuthenticity: "native-ai",
+    authenticityLabel: "Native AI Core Voice (Default)",
+    geminiVoice: "Charon",
+    openaiVoice: "onyx",
+    openaiLegacyVoice: "onyx",
+    elevenLabsVoiceId: "onwK4e9ZLuTAKqWW03F9",
+    personalitySummary:
+      "Clear, calm, intelligent masculine core voice for AETHER — balanced warmth, steady authority, and crisp multilingual articulation.",
+    baseStylePrompt:
+      "Clear, calm, intelligent masculine core AI voice with steady natural cadence, crisp articulation, confident resonance without harshness, and fluent English, Hindi, Hinglish, and Marathi rhythm.",
+    sampleTextEn:
+      "AETHER Core is active. Tell me what you want to understand, solve, or build.",
+    sampleTextHi:
+      "AETHER Core सक्रिय है। बताइए आज हम किस विषय को समझें या तैयार करें।",
+  },
+  aeris: {
+    id: "aeris",
+    name: "AERIS",
+    belongsTo: "AERIS",
+    voiceType: "Female",
+    voiceAuthenticity: "native-ai",
+    authenticityLabel: "Native AI Companion Voice (Default)",
+    geminiVoice: "Kore",
+    openaiVoice: "nova",
+    openaiLegacyVoice: "nova",
+    elevenLabsVoiceId: "21m00Tcm4TlvDq8ikWAM",
+    personalitySummary:
+      "Natural, intelligent, expressive female AI companion voice for AERIS — warm conversational clarity across English, Hindi, Hinglish, and Marathi.",
+    baseStylePrompt:
+      "Natural, intelligent, expressive female AI companion voice with warm conversational clarity, effortless micro-pauses, approachable brightness without shrillness, and authentic multilingual flow.",
+    sampleTextEn:
+      "Hello! I am AERIS, AETHER's AI companion. What would you like to explore today?",
+    sampleTextHi:
+      "Hello! Main AERIS hoon, AETHER ki AI companion. Bataiye aaj kis cheez mein madad karoon?",
+  },
   mikasa: {
     id: "mikasa",
     name: "MIKASA",
     belongsTo: "AETHER & AERIS",
     voiceType: "Female",
     voiceAuthenticity: "similar-style",
-    authenticityLabel: "Similar Vocal Style (Synthesized)",
+    authenticityLabel: "Inspired / Synthesized Preset",
     geminiVoice: "Leda",
     openaiVoice: "sage",
     openaiLegacyVoice: "alloy",
     elevenLabsVoiceId: "XB0fDUnXU5powFXDhCwa",
     personalitySummary:
-      "Composed, steadfast, focused female vocal style inspired by Mikasa Ackerman — crisp articulation, understated emotion, and calm resolve.",
+      "Composed, steadfast, focused female vocal style inspired by Mikasa — crisp articulation, understated emotion, and calm protective resolve.",
     baseStylePrompt:
-      "Calm, steadfast, focused mature female voice with understated emotional restraint, crisp focused articulation, steady low-warm register without shrillness, subtle protective resolve, and natural English and Hindi phrasing with brief composed pauses.",
+      "Calm, steadfast, focused mature female voice with understated emotional restraint, crisp articulation, steady low-warm register without shrillness, subtle protective resolve, and natural English and Hindi phrasing.",
     sampleTextEn:
       "Stay calm and focused. Tell me the objective, and I will see it through cleanly.",
     sampleTextHi:
@@ -257,13 +328,13 @@ export const VOICE_IDENTITIES: Record<VoiceIdentityId, VoiceIdentityDescriptor> 
     belongsTo: "AETHER & AERIS",
     voiceType: "Female",
     voiceAuthenticity: "similar-style",
-    authenticityLabel: "Similar Vocal Style (Synthesized)",
+    authenticityLabel: "Inspired / Synthesized Preset",
     geminiVoice: "Aoede",
     openaiVoice: "shimmer",
     openaiLegacyVoice: "shimmer",
     elevenLabsVoiceId: "EXAVITQu4vr4xnSDxMaL",
     personalitySummary:
-      "Gentle, sincere, softly expressive female vocal style inspired by Hinata Hyuga — polite breathy warmth, reassuring cadence, and clear Hindi/English rhythm.",
+      "Gentle, sincere, softly expressive female vocal style inspired by Hinata — polite warmth, reassuring cadence, and soft clear rhythm.",
     baseStylePrompt:
       "Gentle, warm, sincere soft female voice with delicate breathiness, kind empathy, unhurried polite cadence, expressive subtle pauses, and smooth fluent English and Hindi delivery.",
     sampleTextEn:
@@ -277,13 +348,13 @@ export const VOICE_IDENTITIES: Record<VoiceIdentityId, VoiceIdentityDescriptor> 
     belongsTo: "AETHER & AERIS",
     voiceType: "Male",
     voiceAuthenticity: "similar-style",
-    authenticityLabel: "Similar Vocal Style (Synthesized)",
+    authenticityLabel: "Inspired / Synthesized Preset",
     geminiVoice: "Orus",
     openaiVoice: "ash",
     openaiLegacyVoice: "echo",
     elevenLabsVoiceId: "N2lVS1w4EtoT3dr4eOWO",
     personalitySummary:
-      "Deep, quiet, reflective male vocal style inspired by Itachi Uchiha — deliberate measured pauses, calm low baritone, and stoic philosophical clarity.",
+      "Deep, quiet, philosophical male vocal style inspired by Itachi — deliberate measured pauses, calm low baritone, and stoic clarity.",
     baseStylePrompt:
       "Deep, calm, reflective baritone male voice with quiet authority, unhurried deliberate pauses between thoughts, subtle stoic composure without theatrical shouting, and natural Indian English and Hindi pronunciation.",
     sampleTextEn:
@@ -406,6 +477,8 @@ export function getVoiceSystemStatus(): {
       },
     ],
     identities: [
+      VOICE_IDENTITIES.aeris,
+      VOICE_IDENTITIES.aether,
       VOICE_IDENTITIES.mikasa,
       VOICE_IDENTITIES.hinata,
       VOICE_IDENTITIES.itachi,
@@ -563,57 +636,104 @@ export async function synthesizeVoiceSpeech(params: {
         speed,
         pitch,
       });
-      const geminiModels = ["gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts"];
-      for (const modelId of geminiModels) {
-        try {
-          const ttsAi = getTtsAiClient();
-          const response = await ttsAi.models.generateContent({
-            model: modelId,
-            contents: [
+      const ttsAi = getTtsAiClient();
+      const interactionVoices: Record<VoiceIdentityId, "Charon" | "Kore" | "Zephyr" | "Aoede" | "Fenrir"> = {
+        aether: "Charon",
+        aeris: "Kore",
+        mikasa: "Zephyr",
+        hinata: "Aoede",
+        itachi: "Fenrir",
+      };
+      try {
+        const interaction = await ttsAi.interactions.create({
+          model: "gemini-3.8-flash-lite-tts",
+          input: [
+            {
+              type: "text",
+              text: shapedText,
+              annotations: [
+                {
+                  type: "speech_metadata",
+                  style,
+                },
+              ],
+            },
+          ],
+          response_format: { type: "audio" },
+          generation_config: {
+            speech_config: [
               {
-                role: "user",
-                parts: [
-                  {
-                    text: shapedText,
-                    speechMetadata: { style },
-                  },
-                ],
+                language: detectedLanguage,
+                voice: interactionVoices[identity] ?? "Kore",
               },
             ],
-            config: {
-              responseModalities: ["AUDIO"],
-              speechConfig: {
-                voiceConfig: {
-                  prebuiltVoiceConfig: {
-                    voiceName: descriptor.geminiVoice,
-                  },
+          },
+          store: false,
+        });
+        const base64Audio = interaction.output_audio?.data;
+        if (base64Audio) {
+          return {
+            audioBase64: base64Audio,
+            mimeType: "audio/wav",
+            providerUsed: "gemini-tts",
+            voiceIdentity: identity,
+            detectedLanguage,
+            voiceModelTier: descriptor.voiceAuthenticity,
+          };
+        }
+        errors.push("Gemini Interactions TTS responded without audio.");
+      } catch (err) {
+        errors.push(
+          err instanceof Error ? err.message : "Gemini Interactions TTS failed."
+        );
+      }
+
+      try {
+        const response = await ttsAi.models.generateContent({
+          model: "gemini-2.5-flash-preview-tts",
+          contents: [
+            {
+              role: "user",
+              parts: [
+                {
+                  text: shapedText,
+                },
+              ],
+            },
+          ],
+          config: {
+            responseModalities: ["AUDIO"],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: {
+                  voiceName: descriptor.geminiVoice,
                 },
               },
             },
-          });
+          },
+        });
 
-          const inlineAudio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
-          const base64Audio = inlineAudio?.data;
-          if (base64Audio) {
-            const wrapped = wrapPcmAsWavIfNeeded(
-              base64Audio,
-              inlineAudio?.mimeType || "audio/wav"
-            );
-            return {
-              audioBase64: wrapped.audioBase64,
-              mimeType: wrapped.mimeType,
-              providerUsed: "gemini-tts",
-              voiceIdentity: identity,
-              detectedLanguage,
-              voiceModelTier: descriptor.voiceAuthenticity,
-            };
-          }
-          errors.push(`Gemini TTS (${modelId}) responded without audio.`);
-        } catch (err) {
-          errors.push(
-            err instanceof Error ? err.message : `Gemini TTS (${modelId}) failed.`
+        const inlineAudio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+        const base64Audio = inlineAudio?.data;
+        if (base64Audio) {
+          const wrapped = wrapPcmAsWavIfNeeded(
+            base64Audio,
+            inlineAudio?.mimeType || "audio/wav"
           );
+          return {
+            audioBase64: wrapped.audioBase64,
+            mimeType: wrapped.mimeType,
+            providerUsed: "gemini-tts",
+            voiceIdentity: identity,
+            detectedLanguage,
+            voiceModelTier: descriptor.voiceAuthenticity,
+          };
         }
+        errors.push("Gemini 2.5 preview TTS responded without audio.");
+      } catch (err) {
+        errors.push(
+          err instanceof Error ? err.message : "Gemini 2.5 preview TTS failed."
+        );
       }
     }
 

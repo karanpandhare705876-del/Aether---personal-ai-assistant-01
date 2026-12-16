@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
   Play,
+  Pause,
   Square,
   Check,
   Volume2,
@@ -42,7 +43,7 @@ const PROVIDER_LABELS: Record<VoiceProviderId, string> = {
   "browser-speech": "Browser Native Speech",
 };
 
-const VOICE_ORDER: VoiceIdentityId[] = ["mikasa", "hinata", "itachi"];
+const VOICE_ORDER: VoiceIdentityId[] = ["aeris", "aether", "mikasa", "hinata", "itachi"];
 
 export const VoiceSettingsView: React.FC<VoiceSettingsViewProps> = ({
   settings,
@@ -95,13 +96,30 @@ export const VoiceSettingsView: React.FC<VoiceSettingsViewProps> = ({
     }
   };
 
+  const handleStopAudio = () => {
+    voiceAudioController.stop();
+    setSamplingId(null);
+    setPlaybackStatus("idle");
+    onActivityChange("idle");
+    onAmplitudeChange(0);
+  };
+
+  const handlePauseResume = (id: VoiceIdentityId) => {
+    if (samplingId !== id) return;
+    if (playbackStatus === "playing") {
+      voiceAudioController.pause();
+      setPlaybackStatus("paused");
+      onActivityChange("idle");
+    } else if (playbackStatus === "paused") {
+      voiceAudioController.resume();
+      setPlaybackStatus("playing");
+      onActivityChange("speaking");
+    }
+  };
+
   const handlePlaySample = async (id: VoiceIdentityId) => {
     if (samplingId === id && playbackStatus !== "idle") {
-      voiceAudioController.stop();
-      setSamplingId(null);
-      setPlaybackStatus("idle");
-      onActivityChange("idle");
-      onAmplitudeChange(0);
+      handleStopAudio();
       return;
     }
 
@@ -195,6 +213,7 @@ export const VoiceSettingsView: React.FC<VoiceSettingsViewProps> = ({
           volume: profile.volume,
           muted: settings.muted,
           speed: profile.speed,
+          voiceIdentity: id,
           onAmplitude: onAmplitudeChange,
           onDone: () => {
             onActivityChange("idle");
@@ -229,7 +248,7 @@ export const VoiceSettingsView: React.FC<VoiceSettingsViewProps> = ({
               Character &amp; Voice Profiles
             </h1>
             <p className="mt-1 text-xs sm:text-sm text-neutral-400">
-              Select a voice &amp; character profile shared across both <span className="text-sky-300 font-medium">AETHER Core</span> &amp; <span className="text-sky-300 font-medium">AERIS Hologram</span>: <span className="text-white font-medium">Mikasa</span>, <span className="text-white font-medium">Hinata</span>, or <span className="text-white font-medium">Itachi</span>. Presets deliver distinct synthesized vocal styles with natural Hindi &amp; English pacing, plus optional authorized ElevenLabs Voice IDs.
+              Choose distinct native AI voices (<span className="text-white font-medium">AERIS</span> &amp; <span className="text-white font-medium">AETHER</span>) or inspired character vocal presets (<span className="text-white font-medium">Mikasa</span>, <span className="text-white font-medium">Hinata</span>, <span className="text-white font-medium">Itachi</span>). Switch anytime by clicking Select or asking in chat/voice (e.g. &ldquo;AETHER ki voice mein bolo&rdquo;).
             </p>
           </div>
 
@@ -275,10 +294,21 @@ export const VoiceSettingsView: React.FC<VoiceSettingsViewProps> = ({
               {settings.muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5 text-sky-400" />}
               <span>{settings.muted ? "Muted" : "Audio On"}</span>
             </button>
+
+            {playbackStatus !== "idle" && (
+              <button
+                type="button"
+                onClick={handleStopAudio}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/50 bg-rose-500/15 px-3 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-500/25 cursor-pointer"
+              >
+                <Square className="h-3 w-3 fill-current" />
+                <span>Stop Audio</span>
+              </button>
+            )}
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 border-t border-neutral-800/80 pt-4">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 border-t border-neutral-800/80 pt-4">
           <div className="space-y-1.5">
             <label className="block text-xs font-medium text-neutral-300">
               Voice Synthesis Provider
@@ -307,7 +337,7 @@ export const VoiceSettingsView: React.FC<VoiceSettingsViewProps> = ({
                 Auto-Speak New Responses
               </div>
               <div className="text-[11px] text-neutral-400">
-                Automatically play replies using {VOICE_IDENTITY_METADATA[settings.activeVoice].name}
+                Play replies via {VOICE_IDENTITY_METADATA[settings.activeVoice].name}
               </div>
             </div>
             <input
@@ -317,6 +347,28 @@ export const VoiceSettingsView: React.FC<VoiceSettingsViewProps> = ({
                 onUpdateSettings({
                   ...settings,
                   autoSpeakReplies: e.target.checked,
+                })
+              }
+              className="accent-sky-500 h-4 w-4 shrink-0"
+            />
+          </label>
+
+          <label className="flex items-center justify-between gap-3 rounded-xl border border-neutral-800 bg-[#060913] px-3.5 py-2.5 cursor-pointer">
+            <div>
+              <div className="text-xs font-medium text-neutral-200">
+                Sync Voice with Companion View
+              </div>
+              <div className="text-[11px] text-neutral-400">
+                AETHER Core defaults Male · AERIS defaults Female
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.syncWithVisualMode}
+              onChange={(e) =>
+                onUpdateSettings({
+                  ...settings,
+                  syncWithVisualMode: e.target.checked,
                 })
               }
               className="accent-sky-500 h-4 w-4 shrink-0"
@@ -377,8 +429,8 @@ export const VoiceSettingsView: React.FC<VoiceSettingsViewProps> = ({
         )}
       </section>
 
-      {/* Selectable Voice Identity Cards: AETHER, AERIS, MIKASA, HINATA, ITACHI */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+      {/* Selectable Voice Identity Cards: AERIS, AETHER, MIKASA, HINATA, ITACHI */}
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
         {VOICE_ORDER.map((id) => {
           const meta = VOICE_IDENTITY_METADATA[id];
           const profile = settings.profiles[id];
@@ -386,6 +438,7 @@ export const VoiceSettingsView: React.FC<VoiceSettingsViewProps> = ({
           const isSamplingThis = samplingId === id;
           const isLoadingThis = isSamplingThis && playbackStatus === "loading";
           const isPlayingThis = isSamplingThis && playbackStatus === "playing";
+          const isPausedThis = isSamplingThis && playbackStatus === "paused";
           const isVerifyingThis = verifyingId === id;
           const hasCustomVoiceId = Boolean(
             profile.customElevenLabsVoiceId && profile.customElevenLabsVoiceId.trim().length >= 8
@@ -426,6 +479,8 @@ export const VoiceSettingsView: React.FC<VoiceSettingsViewProps> = ({
                           className={`rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${
                             hasCustomVoiceId
                               ? "border-emerald-500/40 bg-emerald-950/30 text-emerald-300"
+                              : meta.authenticityType === "native-ai"
+                              ? "border-sky-500/40 bg-sky-950/40 text-sky-300"
                               : "border-neutral-700 bg-neutral-900 text-neutral-300"
                           }`}
                         >
@@ -447,13 +502,28 @@ export const VoiceSettingsView: React.FC<VoiceSettingsViewProps> = ({
                   >
                     {isLoadingThis ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
-                    ) : isPlayingThis ? (
+                    ) : isPlayingThis || isPausedThis ? (
                       <Square className="h-3.5 w-3.5 text-rose-400 fill-current" />
                     ) : (
                       <Play className="h-3.5 w-3.5 text-sky-400 fill-current" />
                     )}
-                    <span>{isPlayingThis ? "Stop" : "Play Sample"}</span>
+                    <span>{isPlayingThis || isPausedThis ? "Stop" : "Play Sample"}</span>
                   </button>
+
+                  {(isPlayingThis || isPausedThis) && (
+                    <button
+                      type="button"
+                      onClick={() => handlePauseResume(id)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-700 bg-[#060913] px-3 py-1.5 text-xs font-medium text-neutral-200 hover:border-sky-500/60 hover:text-white cursor-pointer"
+                    >
+                      {isPausedThis ? (
+                        <Play className="h-3.5 w-3.5 text-emerald-400 fill-current" />
+                      ) : (
+                        <Pause className="h-3.5 w-3.5 text-amber-400" />
+                      )}
+                      <span>{isPausedThis ? "Resume" : "Pause"}</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"
