@@ -278,9 +278,12 @@ export type LocalModelLifecycleState =
   | "INSTALLED"
   | "INITIALIZING"
   | "READY"
+  | "INFERENCE_VERIFIED"
   | "INFERENCE_TEST_PASSED"
   | "ERROR"
-  | "UNAVAILABLE";
+  | "UNAVAILABLE"
+  | "CORRUPTED"
+  | "INCOMPATIBLE";
 
 export interface LocalModelDownloadProgress {
   modelId: string;
@@ -346,6 +349,23 @@ export interface ServerHardwareReport {
   summary: string;
 }
 
+export interface StorageDirectoryDiagnostics {
+  envVar: string;
+  configuredCustomPath: boolean;
+  path: string;
+  exists: boolean;
+  writable: boolean;
+  error: string | null;
+}
+
+export interface LocalLlmStorageReport {
+  modelsDir: StorageDirectoryDiagnostics;
+  weightsDir: StorageDirectoryDiagnostics;
+  runtimeDir: StorageDirectoryDiagnostics;
+  ephemeralEnvironment: boolean;
+  persistenceNote: string;
+}
+
 export interface LocalLlmDiagnosticsReport {
   checkedAt: number;
   schemaVersion: number;
@@ -365,8 +385,29 @@ export interface LocalLlmDiagnosticsReport {
   lastTokensPerSec: number | null;
   lastError: string | null;
   totalStorageBytes: number;
+  storage: LocalLlmStorageReport;
   hardware: ServerHardwareReport;
   models: LocalModelView[];
+}
+
+export interface DatabaseStatusSnapshot {
+  connected: boolean;
+  provider: string;
+  driver: string;
+  databasePath: string;
+  sizeBytes: number;
+  journalMode: string;
+  integrityStatus: string;
+  schemaVersion: number;
+  migrations: Array<{ version: number; name: string; appliedAt: number }>;
+  cloudSqlStatus: {
+    available: boolean;
+    reasonCode: string;
+    reason: string;
+  };
+  tableCounts: Record<string, number>;
+  lastError: string | null;
+  checkedAt: number;
 }
 
 export type PersonalityMode =

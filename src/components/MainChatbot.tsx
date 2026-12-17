@@ -62,7 +62,13 @@ import {
   Lock,
   Share2,
   Globe,
+  ArrowUp,
+  Maximize2,
+  Minimize2,
+  Cloud,
 } from "lucide-react";
+import type { User as FirebaseUser } from "firebase/auth";
+import type { HybridSyncStatus } from "../utils/hybridSync";
 import {
   AetherActivityState,
   AetherMemoryPreferences,
@@ -143,6 +149,13 @@ interface MainChatbotProps {
   searchTriggerTick?: number;
   chatMenuTriggerTick?: number;
   isFullScreen?: boolean;
+  firebaseUser?: FirebaseUser | null;
+  syncStatus?: HybridSyncStatus;
+  onSignInGoogle?: () => Promise<void> | void;
+  onSignOutGoogle?: () => Promise<void> | void;
+  onTriggerSync?: () => Promise<void> | void;
+  onToggleAutoSync?: (next: boolean) => void;
+  onClearCloudBackup?: () => Promise<void> | void;
   conversations: ChatConversation[];
   activeConversationId: string;
   memoryPrefs: AetherMemoryPreferences;
@@ -259,6 +272,13 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
   searchTriggerTick = 0,
   chatMenuTriggerTick = 0,
   isFullScreen = false,
+  firebaseUser = null,
+  syncStatus,
+  onSignInGoogle,
+  onSignOutGoogle,
+  onTriggerSync,
+  onToggleAutoSync,
+  onClearCloudBackup,
   conversations,
   activeConversationId,
   memoryPrefs,
@@ -425,6 +445,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     y: number;
   } | null>(null);
   const [selectTextModal, setSelectTextModal] = useState<string | null>(null);
+  const [composerExpanded, setComposerExpanded] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [findInChatOpen, setFindInChatOpen] = useState(false);
   const [findInChatQuery, setFindInChatQuery] = useState("");
@@ -648,13 +669,15 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     };
   }, []);
 
-  // Auto-resize composer height cleanly up to 140px
+  // Auto-resize composer height cleanly (or expanded range when toggled)
   useEffect(() => {
     const el = composerRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(140, Math.max(44, el.scrollHeight))}px`;
-  }, [input]);
+    const minH = composerExpanded ? 140 : 44;
+    const maxH = composerExpanded ? 340 : 220;
+    el.style.height = `${Math.min(maxH, Math.max(minH, el.scrollHeight))}px`;
+  }, [input, composerExpanded]);
 
   // Preserve exact visual scroll position synchronously when earlier history prepends
   useLayoutEffect(() => {
@@ -1893,7 +1916,26 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
             : "hidden"
         } flex-col border-r border-neutral-800 bg-[#09090b] shrink-0`}
       >
-        {/* Blue-Line Top Section: Images, Library, Project, More... (enlarged for crisp visibility) */}
+        {/* Top Search Trigger + Blue-Line Quick Nav Section */}
+        <div className="shrink-0 px-3 pt-3 pb-1">
+          <button
+            type="button"
+            data-testid="sidebar-search-btn"
+            onClick={() => {
+              setSearchOverlayQuery("");
+              setSearchFilterTab("all");
+              setSearchOverlayOpen(true);
+              window.setTimeout(() => {
+                searchOverlayInputRef.current?.focus();
+              }, 80);
+            }}
+            className="flex w-full min-h-[42px] items-center gap-2.5 rounded-xl border border-neutral-800 bg-black px-3.5 py-2 text-xs text-neutral-400 hover:border-neutral-600 hover:text-neutral-200 transition-colors cursor-pointer"
+          >
+            <Search className="h-4 w-4 text-neutral-400 shrink-0" />
+            <span>Search chats, files, projects...</span>
+          </button>
+        </div>
+
         <div
           data-testid="sidebar-quick-nav"
           className="shrink-0 border-b border-neutral-800 p-3 grid grid-cols-2 gap-2.5"
@@ -2153,7 +2195,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
           )}
         </div>
 
-        {/* Bottom-Left Blue Floating New Chat Pill (White Marker Position) */}
+        {/* Bottom Floating New Chat Pill + Cloud Backup Shortcut */}
         <div className="shrink-0 p-4 pt-2 flex items-center justify-between gap-2">
           <button
             type="button"
@@ -2163,10 +2205,22 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
               onNewConversation(activeChatProjectId ?? undefined);
               setSidebarOpen(false);
             }}
-            className="inline-flex min-h-[46px] items-center gap-2.5 rounded-full bg-[#2563eb] px-5 py-3 text-[14px] font-medium text-white shadow-[0_8px_24px_rgba(37,99,235,0.42)] hover:bg-[#1d4ed8] transition-colors cursor-pointer"
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-[#2563eb] px-4 py-2.5 text-[13px] font-medium text-white shadow-[0_8px_24px_rgba(37,99,235,0.42)] hover:bg-[#1d4ed8] transition-colors cursor-pointer"
           >
             <SquarePen className="h-4 w-4" />
             <span>New Chat</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setWorkspaceTab("datacenter");
+              setSidebarOpen(false);
+            }}
+            title={firebaseUser ? "Cloud Sync Active" : "Cloud Sync & Backups"}
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-neutral-800 bg-black px-3 py-2 text-xs text-neutral-300 hover:border-neutral-600 hover:text-white transition-colors cursor-pointer"
+          >
+            <Cloud className={`h-3.5 w-3.5 ${firebaseUser ? "text-emerald-400" : "text-neutral-400"}`} />
+            <span>{firebaseUser ? "Synced" : "Cloud"}</span>
           </button>
           <button
             type="button"
@@ -2337,6 +2391,13 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
               tasks={tasks}
               onClearTasks={onClearTasks}
               onRestoreBackup={onRestoreBackup}
+              firebaseUser={firebaseUser}
+              syncStatus={syncStatus}
+              onSignInGoogle={onSignInGoogle}
+              onSignOutGoogle={onSignOutGoogle}
+              onTriggerSync={onTriggerSync}
+              onToggleAutoSync={onToggleAutoSync}
+              onClearCloudBackup={onClearCloudBackup}
             />
           </Suspense>
         )}
@@ -2768,6 +2829,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                         onCloseDislikePicker={handleCloseDislikePicker}
                         onOpenIntegrations={handleOpenIntegrations}
                         onLongPressMessage={openMessageContextMenuAt}
+                        onSelectText={(m) => setSelectTextModal(m.content)}
                         isFindMatched={findInChatOpen && findMatches.includes(msg.id)}
                         isFindCurrent={findInChatOpen && activeFindMessageId === msg.id}
                       />
@@ -2959,8 +3021,12 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                   </div>
                 )}
 
-                <div className="flex w-full items-center">
-                  <div className="relative flex flex-1 min-w-0 items-center gap-2 rounded-[28px] border border-white/10 bg-[#212124] px-2.5 py-1.5 focus-within:border-white/25 transition-colors shadow-[0_8px_28px_rgba(0,0,0,0.65)]">
+                <div className="flex w-full items-end">
+                  <div
+                    className={`relative flex flex-1 min-w-0 gap-2 rounded-[26px] border border-white/10 bg-[#212124] px-2.5 py-1.5 focus-within:border-white/25 transition-all shadow-[0_8px_28px_rgba(0,0,0,0.65)] ${
+                      composerExpanded ? "flex-col items-stretch pt-2.5" : "items-end"
+                    }`}
+                  >
                   {/* Plus (+) Menu */}
                   <div ref={plusMenuRef} className="relative shrink-0">
                     <button
@@ -3102,10 +3168,10 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                     )}
                   </div>
 
-                  {/* Message Input — clean pill composer bar matching reference */}
+                  {/* Message Input — clean ChatGPT auto-expanding composer */}
                   <textarea
                     ref={composerRef}
-                    rows={1}
+                    rows={composerExpanded ? 5 : 1}
                     value={input}
                     onChange={(e) => setInput(e.target.value)}
                     onKeyDown={(e) => {
@@ -3116,8 +3182,29 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                     }}
                     placeholder="Ask Anything"
                     aria-label="Ask Anything"
-                    className="max-h-36 min-h-[40px] flex-1 resize-none bg-transparent px-1 py-2 text-[15px] leading-6 text-white placeholder:text-neutral-400 focus:outline-none"
+                    className={`flex-1 resize-none bg-transparent px-1 py-2 text-[15px] leading-6 text-white placeholder:text-neutral-400 focus:outline-none ${
+                      composerExpanded
+                        ? "min-h-[140px] max-h-[340px]"
+                        : "min-h-[40px] max-h-[220px]"
+                    }`}
                   />
+
+                  <div className={`flex items-center gap-1 shrink-0 ${composerExpanded ? "justify-end border-t border-white/10 pt-1.5" : ""}`}>
+                  {/* Expand / Collapse Composer Button */}
+                  <button
+                    type="button"
+                    onClick={() => setComposerExpanded((v) => !v)}
+                    data-testid="composer-expand-btn"
+                    aria-label={composerExpanded ? "Collapse input box" : "Expand input box"}
+                    title={composerExpanded ? "Collapse" : "Expand editor"}
+                    className="flex h-9 w-9 items-center justify-center rounded-full text-neutral-300 hover:bg-white/10 hover:text-white transition-colors shrink-0 cursor-pointer"
+                  >
+                    {composerExpanded ? (
+                      <Minimize2 className="h-4 w-4" />
+                    ) : (
+                      <Maximize2 className="h-4 w-4" />
+                    )}
+                  </button>
 
                   {/* Microphone Inside Input Box */}
                   <button
@@ -3157,9 +3244,9 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                         (a) => a.uploadStatus === "reading"
                       )}
                       aria-label="Send message"
-                      className="flex h-10 w-10 items-center justify-center rounded-full bg-[#2563eb] text-white hover:bg-[#1d4ed8] disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0 cursor-pointer"
+                      className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-black hover:bg-neutral-200 disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0 cursor-pointer"
                     >
-                      <Send className="h-[17px] w-[17px]" />
+                      <ArrowUp className="h-[18px] w-[18px] stroke-[2.4]" />
                     </button>
                   ) : (
                     <button
@@ -3184,6 +3271,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                       <AudioLines className="h-[18px] w-[18px]" />
                     </button>
                   )}
+                  </div>
                   </div>
                 </div>
               </div>

@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import {
   AiChatProviderId,
+  DatabaseStatusSnapshot,
   IntegrationItem,
   IntegrationProviderId,
   LocalLlmDiagnosticsReport,
@@ -59,6 +60,7 @@ function formatBytesHuman(bytes: number): string {
 
 function lifecycleBadgeClass(state: LocalModelLifecycleState): string {
   switch (state) {
+    case "INFERENCE_VERIFIED":
     case "INFERENCE_TEST_PASSED":
       return "border-emerald-500/45 bg-emerald-500/15 text-emerald-300";
     case "READY":
@@ -70,6 +72,8 @@ function lifecycleBadgeClass(state: LocalModelLifecycleState): string {
       return "border-amber-500/45 bg-amber-950/30 text-amber-300";
     case "ERROR":
     case "UNAVAILABLE":
+    case "CORRUPTED":
+    case "INCOMPATIBLE":
       return "border-rose-500/40 bg-rose-950/25 text-rose-300";
     default:
       return "border-neutral-800 bg-black text-neutral-400";
@@ -146,6 +150,7 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
 
   const [localDiag, setLocalDiag] = useState<LocalLlmDiagnosticsReport | null>(null);
   const [localBusyId, setLocalBusyId] = useState<string | null>(null);
+  const [runtimeInstalling, setRuntimeInstalling] = useState(false);
   const [confirmDownloadId, setConfirmDownloadId] = useState<string | null>(null);
   const [localTestPrompt, setLocalTestPrompt] = useState("Explain quantum computing in 2 sentences.");
   const [localTestRunning, setLocalTestRunning] = useState(false);
@@ -156,6 +161,11 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
     tokensPerSec?: number | null;
     error?: string;
   } | null>(null);
+  const [dbStatus, setDbStatus] = useState<DatabaseStatusSnapshot | null>(null);
+  const [dbBackups, setDbBackups] = useState<
+    Array<{ fileName: string; sizeBytes: number; createdAt: number }>
+  >([]);
+  const [dbBusy, setDbBusy] = useState(false);
 
   const loadLocalCatalog = useCallback(async () => {
     try {
@@ -177,10 +187,11 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [intResp, routerResp, localResp, hw] = await Promise.all([
+      const [intResp, routerResp, localResp, dbResp, hw] = await Promise.all([
         authFetch("/api/integrations"),
         authFetch("/api/models/router"),
         authFetch("/api/local-models/catalog"),
+        authFetch("/api/database/status"),
         inspectWebGpuHardware(true),
       ]);
       setHardwareReport(hw);
@@ -201,6 +212,17 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
         };
         if (ld.ok && ld.diagnostics) {
           setLocalDiag(ld.diagnostics);
+        }
+      }
+      if (dbResp.ok) {
+        const dbJson = (await dbResp.json()) as {
+          ok?: boolean;
+          database?: DatabaseStatusSnapshot;
+          backups?: Array<{ fileName: string; sizeBytes: number; createdAt: number }>;
+        };
+        if (dbJson.ok && dbJson.database) {
+          setDbStatus(dbJson.database);
+          setDbBackups(dbJson.backups ?? []);
         }
       }
     } finally {
@@ -619,6 +641,105 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
     }
   };
 
+  const handleInstallRuntime = async () => {
+    setRuntimeInstalling(true);
+    setFeedback(null);
+    try {
+      const resp = await authFetch("/api/local-models/install-runtime", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userApproved: true }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        version?: string | null;
+        error?: string;
+        diagnostics?: LocalLlmDiagnosticsReport;
+      };
+      if (data.diagnostics) setLocalDiag(data.diagnostics);
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || "Failed to install llama.cpp runtime.");
+      }
+      setFeedback({
+        type: "ok",
+        text: `llama.cpp runtime installed and verified (${data.version ?? "ready"}).`,
+      });
+      await loadData();
+      onStatusChanged?.();
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "Failed to install llama.cpp runtime.",
+      });
+    } finally {
+      setRuntimeInstalling(false);
+    }
+  };
+
+  const handleCreateDbBackup = async () => {
+    setDbBusy(true);
+    setFeedback(null);
+    try {
+      const resp = await authFetch("/api/database/backup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "ui" }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        backup?: { fileName: string; sizeBytes: number };
+        backups?: Array<{ fileName: string; sizeBytes: number; createdAt: number }>;
+        database?: DatabaseStatusSnapshot;
+        error?: string;
+      };
+      if (!resp.ok || !data.ok) throw new Error(data.error || "Database backup failed.");
+      if (data.database) setDbStatus(data.database);
+      if (data.backups) setDbBackups(data.backups);
+      setFeedback({
+        type: "ok",
+        text: `Created verified SQLite backup: ${data.backup?.fileName ?? "snapshot"}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "Database backup failed.",
+      });
+    } finally {
+      setDbBusy(false);
+    }
+  };
+
+  const handleRestoreDbBackup = async (fileName: string) => {
+    setDbBusy(true);
+    setFeedback(null);
+    try {
+      const resp = await authFetch("/api/database/restore", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fileName }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        database?: DatabaseStatusSnapshot;
+        backups?: Array<{ fileName: string; sizeBytes: number; createdAt: number }>;
+        error?: string;
+      };
+      if (!resp.ok || !data.ok) throw new Error(data.error || "Restore failed.");
+      if (data.database) setDbStatus(data.database);
+      if (data.backups) setDbBackups(data.backups);
+      setFeedback({ type: "ok", text: `Restored SQLite database from ${fileName}.` });
+      await loadData();
+      onStatusChanged?.();
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "Database restore failed.",
+      });
+    } finally {
+      setDbBusy(false);
+    }
+  };
+
   const handleApplyModelSelection = async (
     id: IntegrationProviderId,
     chosenModel: string
@@ -905,6 +1026,21 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
                   {localDiag.lifecycleState}
                 </span>
               )}
+              {localDiag && !localDiag.runtimeAvailable && (
+                <button
+                  type="button"
+                  disabled={runtimeInstalling}
+                  onClick={() => void handleInstallRuntime()}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-white px-3 py-1 text-xs font-semibold text-black hover:bg-neutral-200 disabled:opacity-40 cursor-pointer"
+                >
+                  {runtimeInstalling ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Download className="h-3 w-3" />
+                  )}
+                  <span>Install llama.cpp Runtime</span>
+                </button>
+              )}
               {localDiag?.runtimeProcessAlive && (
                 <button
                   type="button"
@@ -960,6 +1096,14 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
                   </span>
                 )}
               </div>
+              {localDiag.storage && (
+                <div className="border-t border-neutral-900 pt-2 text-[10.5px] text-neutral-500 space-y-0.5">
+                  <div className="font-mono truncate">
+                    Models: {localDiag.storage.modelsDir.path} ({localDiag.storage.modelsDir.writable ? "writable" : "read-only"}) · Runtime: {localDiag.storage.runtimeDir.path} ({localDiag.storage.runtimeDir.writable ? "writable" : "read-only"})
+                  </div>
+                  <div>{localDiag.storage.persistenceNote}</div>
+                </div>
+              )}
               {localDiag.lastError && (
                 <div className="rounded-lg border border-rose-500/35 bg-rose-950/20 px-2.5 py-1.5 text-[11px] text-rose-300">
                   {localDiag.lastError}
@@ -1085,7 +1229,8 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
                             </button>
                           ) : m.lifecycleState === "NOT_INSTALLED" ||
                             m.lifecycleState === "ERROR" ||
-                            m.lifecycleState === "UNAVAILABLE" ? (
+                            m.lifecycleState === "UNAVAILABLE" ||
+                            m.lifecycleState === "CORRUPTED" ? (
                             <button
                               type="button"
                               disabled={isBusy || m.compatibility === "incompatible"}
@@ -1100,12 +1245,12 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
                           ) : m.isOperational ? (
                             <span className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-300">
                               <CheckCircle2 className="h-3 w-3" />
-                              <span>Active in RAM</span>
+                              <span>Verified Active</span>
                             </span>
                           ) : (
                             <button
                               type="button"
-                              disabled={isBusy}
+                              disabled={isBusy || !localDiag.runtimeAvailable}
                               onClick={() => void handleLoadOrSelectLocalModel(m.id)}
                               className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg bg-white px-3 py-1 text-[11px] font-semibold text-black hover:bg-neutral-200 disabled:opacity-40 cursor-pointer"
                             >
@@ -1181,7 +1326,7 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
               >
                 <div className="flex items-center justify-between font-mono text-[10px]">
                   <span className={localTestResult.ok ? "text-emerald-300" : "text-rose-300"}>
-                    {localTestResult.ok ? "INFERENCE_TEST_PASSED" : "INFERENCE_TEST_FAILED"}
+                    {localTestResult.ok ? "INFERENCE_VERIFIED" : "INFERENCE_TEST_FAILED"}
                   </span>
                   {localTestResult.latencyMs !== undefined && (
                     <span className="text-neutral-400">
@@ -1195,6 +1340,68 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
             )}
           </form>
         </section>
+
+        {/* Persistent Relational Database & Backup Diagnostics */}
+        {dbStatus && (
+          <section className="rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-5 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-sm sm:text-base font-semibold text-white">
+                  Persistent Relational Database &amp; Backups
+                </h2>
+                <p className="text-[11px] text-neutral-400">
+                  {dbStatus.provider} · {dbStatus.driver} · Schema v{dbStatus.schemaVersion} ({dbStatus.integrityStatus})
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={dbBusy}
+                onClick={() => void handleCreateDbBackup()}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-neutral-700 bg-black px-3 py-1 text-xs font-medium text-neutral-200 hover:border-neutral-500 cursor-pointer"
+              >
+                {dbBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
+                <span>Create DB Backup</span>
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-neutral-800 bg-black p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className={dbStatus.connected ? "text-emerald-300 font-medium" : "text-rose-300 font-medium"}>
+                  {dbStatus.connected ? "Database Connected (WAL ACID)" : "Database Disconnected"}
+                </span>
+                <span className="font-mono text-neutral-400">
+                  {formatBytesHuman(dbStatus.sizeBytes)} · Models: {dbStatus.tableCounts.model_registry ?? 0} · Memories: {dbStatus.tableCounts.brain_memories ?? 0} · Chats: {dbStatus.tableCounts.conversations ?? 0}
+                </span>
+              </div>
+              <div className="font-mono text-[10.5px] text-neutral-500 truncate">
+                {dbStatus.databasePath}
+              </div>
+              {!dbStatus.cloudSqlStatus.available && (
+                <div className="text-[10.5px] text-neutral-400">
+                  Cloud SQL status: {dbStatus.cloudSqlStatus.reasonCode} — {dbStatus.cloudSqlStatus.reason}
+                </div>
+              )}
+              {dbBackups.length > 0 && (
+                <div className="border-t border-neutral-900 pt-2 space-y-1">
+                  <div className="text-[10.5px] font-medium text-neutral-300">Available Backups</div>
+                  <div className="flex flex-wrap gap-2">
+                    {dbBackups.slice(0, 4).map((bk) => (
+                      <button
+                        key={bk.fileName}
+                        type="button"
+                        disabled={dbBusy}
+                        onClick={() => void handleRestoreDbBackup(bk.fileName)}
+                        className="rounded-lg border border-neutral-800 bg-[#0d0d0f] px-2.5 py-1 font-mono text-[10px] text-neutral-300 hover:border-neutral-600 cursor-pointer"
+                      >
+                        Restore {bk.fileName} ({formatBytesHuman(bk.sizeBytes)})
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+        )}
 
         {/* Browser Local AI Engine: Hardware Inspection + WebLLM Model Manager */}
         <section className="rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-5 space-y-4">

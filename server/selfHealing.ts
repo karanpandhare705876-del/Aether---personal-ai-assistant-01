@@ -229,7 +229,11 @@ export function runModuleHealthDiagnostics(): {
   });
 
   const brokenLocalModels = localDiag.models.filter(
-    (m) => m.lifecycleState === "ERROR" || m.lifecycleState === "UNAVAILABLE"
+    (m) =>
+      m.lifecycleState === "ERROR" ||
+      m.lifecycleState === "UNAVAILABLE" ||
+      m.lifecycleState === "CORRUPTED" ||
+      m.lifecycleState === "INCOMPATIBLE"
   );
   checks.push({
     module: "Local GGUF Runtime (llama.cpp)",

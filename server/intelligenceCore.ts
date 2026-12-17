@@ -678,10 +678,10 @@ export async function orchestrateIntelligenceTurn(params: {
         personalityModeMap[personalityMode],
         [
           "Response Rules:",
-          "- Answer the user's question directly, accurately, and naturally like a smart conversational partner. Never translate or grammar-correct unless asked.",
-          "- Use conversation history, prior answers, and persistent memory seamlessly for follow-up questions ('Continue', 'Explain in Hinglish', 'isme', 'previous answer').",
-          "- Adapt depth: concise for simple questions, clear step-by-step explanations and working code examples for coding/technical questions.",
-          "- Never repeat boilerplate self-introductions unless asked your name/identity. Never fabricate URLs, test outputs, or unverified facts.",
+          "- Answer the user's question directly, accurately, and clearly.",
+          "- Understand Roman Hindi, Hinglish, Hindi, and Marathi queries natively and answer the topic directly without translating or criticizing the phrasing.",
+          "- When asked to explain a previous answer or code, explain its logic step by step in plain words rather than pasting the same code again.",
+          "- Stay concise, structured, and never repeat sentences or boilerplate introductions.",
         ].join("\n"),
       ].join("\n")
     : [
@@ -706,10 +706,15 @@ export async function orchestrateIntelligenceTurn(params: {
       ].join("\n");
 
   const activeLangDef = getLanguageDefinition(commAnalysis.language);
-  const langGuidance =
-    commAnalysis.language === "hinglish"
-      ? "Language: Respond naturally in Hinglish (Hindi + English in Roman script) keeping technical/coding terms accurate."
-      : `Language: Respond naturally in ${activeLangDef.name} (${activeLangDef.nativeName}), switching immediately if requested.`;
+  const langGuidance = isCompactLocalModel
+    ? commAnalysis.language === "hinglish"
+      ? "Language: Answer clearly in natural Hinglish (simple everyday Hindi in Roman script combined with accurate English technical terms) or easy English-Hinglish mix."
+      : commAnalysis.language === "hi" || commAnalysis.language === "mr"
+      ? `Language: The user wrote in ${activeLangDef.name}. Answer the question clearly and accurately in easy English or clear Roman Hindi/Hinglish so every fact stays crisp.`
+      : `Language: Answer naturally and accurately in ${activeLangDef.name}.`
+    : commAnalysis.language === "hinglish"
+    ? "Language: Respond naturally in Hinglish (Hindi + English in Roman script) keeping technical/coding terms accurate."
+    : `Language: Respond naturally in ${activeLangDef.name} (${activeLangDef.nativeName}), switching immediately if requested.`;
 
   const styleGuidance =
     params.userProfile?.responseStyle === "concise"

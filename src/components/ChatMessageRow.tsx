@@ -22,11 +22,20 @@ import {
   ThumbsUp,
   Volume2,
   VolumeX,
+  Type as TypeIcon,
 } from "lucide-react";
 import { AssistantCompanionId, ChatMessage } from "../types/aether";
 import { VoicePlaybackStatus, voiceAudioController } from "../utils/voicePlayer";
 
 const DISLIKE_REASONS = ["Too long", "Inaccurate", "Code error", "Off-topic"];
+
+function stripInlineToolTrace(raw: string): string {
+  return raw
+    .replace(/(?:^|\n)\s*\[Read tool\][^\n]*(?:\n|$)/gi, "\n")
+    .replace(/(?:^|\n)\s*\[Tool:\s*read[^\]]*\][^\n]*(?:\n|$)/gi, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
 
 export interface ChatMessageRowProps {
   msg: ChatMessage;
@@ -69,6 +78,7 @@ export interface ChatMessageRowProps {
   onCloseDislikePicker: () => void;
   onOpenIntegrations: () => void;
   onLongPressMessage: (msg: ChatMessage, clientX: number, clientY: number) => void;
+  onSelectText?: (msg: ChatMessage) => void;
   isFindMatched?: boolean;
   isFindCurrent?: boolean;
 }
@@ -102,6 +112,7 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
   onCloseDislikePicker,
   onOpenIntegrations,
   onLongPressMessage,
+  onSelectText,
   isFindMatched = false,
   isFindCurrent = false,
 }) => {
@@ -357,7 +368,7 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
                       },
                     }}
                   >
-                    {msg.content}
+                    {stripInlineToolTrace(msg.content)}
                   </ReactMarkdown>
                 ) : msg.isStreaming ? (
                   <span className="inline-flex items-center gap-2 text-sm text-neutral-400">
@@ -550,78 +561,6 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
         )}
       </div>
 
-      {/* Per-Message Inference Diagnostics (Model, Provider, Operating Mode, Fallback Status) */}
-      {!isUser &&
-        !msg.isStreaming &&
-        (msg.content.trim() || msg.error) &&
-        (msg.activeModel ||
-          msg.activeProviderName ||
-          msg.operatingMode ||
-          msg.usedFallback !== undefined) && (
-          <div
-            data-testid="msg-diagnostics"
-            title={msg.fallbackReason || undefined}
-            className="mt-2 flex flex-col gap-0.5 border-l-2 border-neutral-800 pl-2.5 text-[11px] font-mono text-neutral-500"
-          >
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-              <span>
-                Model:{" "}
-                <span className="text-neutral-300">
-                  {msg.activeModel || "unconfigured"}
-                </span>
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>
-                Provider:{" "}
-                <span className="text-neutral-300">
-                  {msg.activeProviderName || msg.activeProvider || "unknown"}
-                </span>
-              </span>
-              {msg.runtime && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>
-                    Runtime:{" "}
-                    <span className="text-neutral-300">{msg.runtime}</span>
-                  </span>
-                </>
-              )}
-              {msg.operatingMode && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>
-                    Mode:{" "}
-                    <span className="uppercase text-neutral-300">
-                      {msg.operatingMode}
-                    </span>
-                  </span>
-                </>
-              )}
-              <span aria-hidden="true">·</span>
-              <span
-                className={
-                  msg.inferenceStatus === "error"
-                    ? "text-rose-400"
-                    : msg.usedFallback
-                    ? "text-amber-400"
-                    : "text-emerald-400"
-                }
-              >
-                {msg.inferenceStatus === "error"
-                  ? "Inference Failed (No Fallback)"
-                  : msg.usedFallback
-                  ? "Fallback Used"
-                  : "Direct LLM"}
-              </span>
-            </div>
-            {(msg.usedFallback || msg.inferenceStatus === "error") &&
-              msg.fallbackReason && (
-                <div className="text-[10.5px] leading-snug text-neutral-400">
-                  {msg.fallbackReason}
-                </div>
-              )}
-          </div>
-        )}
 
       {/* Assistant Monochrome 6-Icon Action Row matching screenshot: Copy, Like, Dislike, Speak, Share, More (⋮) */}
       {!isUser && !msg.isStreaming && (msg.content.trim() || msg.error) && (
@@ -719,7 +658,35 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
               <MoreVertical className="h-[17px] w-[17px]" />
             </button>
             {moreOpen && (
-              <div className="absolute left-0 bottom-10 z-30 w-48 rounded-2xl border border-white/10 bg-[#212124] p-1.5 text-xs text-neutral-100 shadow-2xl">
+              <div className="absolute left-0 bottom-10 z-30 w-52 rounded-2xl border border-white/10 bg-[#212124] p-1.5 text-xs text-neutral-100 shadow-2xl">
+                {msg.content.trim() && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        onCopy(msg.id, stripInlineToolTrace(msg.content));
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-white/10 cursor-pointer"
+                    >
+                      <Copy className="h-3.5 w-3.5 text-neutral-300" />
+                      <span>Copy</span>
+                    </button>
+                    {onSelectText && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          onSelectText(msg);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-white/10 cursor-pointer"
+                      >
+                        <TypeIcon className="h-3.5 w-3.5 text-neutral-300" />
+                        <span>Select text</span>
+                      </button>
+                    )}
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -749,6 +716,32 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
                   <Globe className="h-3.5 w-3.5 text-neutral-300" />
                   <span>Fresh Web Search</span>
                 </button>
+                {msg.content.trim() && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        onToggleVoicePlayback(msg);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-white/10 cursor-pointer"
+                    >
+                      <Volume2 className="h-3.5 w-3.5 text-neutral-300" />
+                      <span>{isSpeakingThis ? "Stop playback" : "Read aloud"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        onShare(msg);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-white/10 cursor-pointer"
+                    >
+                      <Share2 className="h-3.5 w-3.5 text-neutral-300" />
+                      <span>Share</span>
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() => {

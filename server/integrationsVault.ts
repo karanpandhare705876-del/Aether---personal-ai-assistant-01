@@ -3,6 +3,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { getAiClient, getGeminiApiKey } from "./gemini.ts";
+import { upsertDbProviderConfig } from "./database.ts";
 
 export type IntegrationProviderId =
   | "gemini"
@@ -598,6 +599,29 @@ function saveVaultToDisk(): void {
     });
   } catch {
     // Non-fatal if filesystem is temporarily read-only
+  }
+  try {
+    for (const rec of vaultMap.values()) {
+      upsertDbProviderConfig({
+        providerId: rec.id,
+        name: rec.name,
+        category: rec.category,
+        connected: rec.id === "gemini" ? Boolean(getGeminiApiKey()) : rec.connected,
+        enabled: rec.enabled,
+        maskedKey: rec.id === "gemini" ? undefined : rec.maskedKey,
+        endpointUrl: rec.endpointUrl,
+        modelName: rec.modelName,
+        permissions: { ...rec.permissions },
+        lastTestedAt: rec.lastTestedAt,
+        lastTestStatus: rec.lastTestStatus,
+        lastTestMessage: rec.lastTestMessage,
+        lastLatencyMs: rec.lastLatencyMs,
+        usageCount: rec.usageCount,
+        updatedAt: rec.updatedAt,
+      });
+    }
+  } catch {
+    // Non-fatal SQLite sync error
   }
 }
 

@@ -1,8 +1,11 @@
 import React from "react";
 import {
   ArrowLeft,
+  MoreVertical,
   PanelLeft,
+  Search,
   Settings,
+  SquarePen,
 } from "lucide-react";
 import { ActivePage, ChatbotWorkspaceTab, CoreVisualMode } from "../types/aether";
 import { AetherLogo } from "./AetherLogo";
@@ -18,6 +21,8 @@ interface TopBarProps {
   onToggleSidebar?: () => void;
   sidebarOpen?: boolean;
   onToggleChatbotMenu?: () => void;
+  onTriggerSearch?: () => void;
+  onNewConversation?: () => void;
   isFullScreen?: boolean;
   onToggleFullScreen?: () => void;
   onOpenDashboardSettings?: () => void;
@@ -32,6 +37,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleIdentity,
   onToggleSidebar,
   sidebarOpen = false,
+  onToggleChatbotMenu,
+  onTriggerSearch,
+  onNewConversation,
   isFullScreen = false,
   onOpenDashboardSettings,
 }) => {
@@ -111,9 +119,50 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         )}
 
-        {/* Right on Chatbot Page: Circular Sidebar Toggle */}
+        {/* Right on Chatbot Page: ChatGPT-style quick cluster + Sidebar Toggle */}
         {isChatbot && (
           <div className="flex items-center gap-2 shrink-0 min-w-0">
+            {workspaceTab === "chat" && (onTriggerSearch || onNewConversation || onToggleChatbotMenu) && (
+              <div className="inline-flex items-center gap-0.5 rounded-full border border-white/10 bg-[#141418] p-1">
+                {onTriggerSearch && (
+                  <button
+                    type="button"
+                    onClick={onTriggerSearch}
+                    data-testid="topbar-search-btn"
+                    aria-label="Search chats"
+                    title="Search chats"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-full text-neutral-300 hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
+                  >
+                    <Search className="h-4 w-4" />
+                  </button>
+                )}
+                {onNewConversation && (
+                  <button
+                    type="button"
+                    onClick={onNewConversation}
+                    data-testid="topbar-new-chat-btn"
+                    aria-label="New chat"
+                    title="New chat"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-full text-neutral-300 hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
+                  >
+                    <SquarePen className="h-4 w-4" />
+                  </button>
+                )}
+                {onToggleChatbotMenu && (
+                  <button
+                    type="button"
+                    onClick={onToggleChatbotMenu}
+                    data-testid="topbar-chat-menu-btn"
+                    aria-label="Chat options"
+                    title="Chat options"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-full text-neutral-300 hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
+                  >
+                    <MoreVertical className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+            )}
+
             {onToggleSidebar && (
               <button
                 type="button"
@@ -136,4 +185,5 @@ export const TopBar: React.FC<TopBarProps> = ({
     </header>
   );
 };
+
 

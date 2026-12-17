@@ -34,6 +34,15 @@ import {
 } from "./universalLearning.ts";
 import { normalizeServerVoiceId, type VoiceIdentityId } from "./voiceEngine.ts";
 import { type WebSearchResult } from "./webSearch.ts";
+import {
+  clearDbBrainMemories,
+  deleteDbBrainMemory,
+  deleteDbConversation,
+  listDbBrainMemories,
+  listDbConversationsRaw,
+  syncDbConversations,
+  upsertDbBrainMemory,
+} from "./database.ts";
 
 export type BrainMemoryCategory =
   | "conversation"
@@ -212,6 +221,24 @@ function safeReadMemories(): BrainMemoryItem[] {
   } catch {
     // Ignore corrupt disk state
   }
+  try {
+    const dbItems = listDbBrainMemories();
+    if (dbItems.length > 0) {
+      return dbItems.map((m) => ({
+        id: m.id,
+        category: m.category as BrainMemoryCategory,
+        content: m.content,
+        tags: m.tags,
+        source: m.source as BrainMemoryItem["source"],
+        confidence: m.confidence,
+        verified: m.verified,
+        createdAt: m.createdAt,
+        updatedAt: m.updatedAt,
+      }));
+    }
+  } catch {
+    // Ignore DB fallback error
+  }
   return [];
 }
 
@@ -225,6 +252,13 @@ function safeWriteMemories(items: BrainMemoryItem[]): void {
   } catch {
     // Ignore read-only environments
   }
+  try {
+    for (const item of items) {
+      upsertDbBrainMemory(item);
+    }
+  } catch {
+    // Non-fatal SQLite sync
+  }
 }
 
 let pendingMemoryWriteTimer: ReturnType<typeof setTimeout> | null = null;
@@ -233,6 +267,13 @@ function scheduleWriteMemories(items: BrainMemoryItem[]): void {
   const snapshot = items;
   pendingMemoryWriteTimer = setTimeout(() => {
     pendingMemoryWriteTimer = null;
+    try {
+      for (const item of snapshot) {
+        upsertDbBrainMemory(item);
+      }
+    } catch {
+      // Non-fatal SQLite sync
+    }
     void fs.promises
       .mkdir(DATA_DIR, { recursive: true })
       .then(() =>
@@ -359,17 +400,31 @@ function sanitizeConversation(raw: unknown): PersistedConversation | null {
 
 function safeReadConversations(): PersistedConversation[] {
   try {
-    if (!fs.existsSync(CONVERSATIONS_FILE)) return [];
-    const parsed = JSON.parse(fs.readFileSync(CONVERSATIONS_FILE, "utf8")) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .map((c) => sanitizeConversation(c))
-      .filter((c): c is PersistedConversation => Boolean(c))
-      .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.updatedAt - a.updatedAt)
-      .slice(0, MAX_CONVERSATIONS);
+    if (fs.existsSync(CONVERSATIONS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(CONVERSATIONS_FILE, "utf8")) as unknown;
+      if (Array.isArray(parsed)) {
+        return parsed
+          .map((c) => sanitizeConversation(c))
+          .filter((c): c is PersistedConversation => Boolean(c))
+          .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.updatedAt - a.updatedAt)
+          .slice(0, MAX_CONVERSATIONS);
+      }
+    }
   } catch {
-    return [];
+    // Fall back to SQLite conversations table below
   }
+  try {
+    const dbRows = listDbConversationsRaw();
+    if (dbRows.length > 0) {
+      return dbRows
+        .map((c) => sanitizeConversation(c))
+        .filter((c): c is PersistedConversation => Boolean(c))
+        .slice(0, MAX_CONVERSATIONS);
+    }
+  } catch {
+    // Ignore DB fallback error
+  }
+  return [];
 }
 
 function safeReadProjects(): PersistedChatProject[] {
@@ -430,6 +485,7 @@ export function savePersistedConversations(
     .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.updatedAt - a.updatedAt)
     .slice(0, MAX_CONVERSATIONS);
   atomicWriteJson(CONVERSATIONS_FILE, finalList);
+  syncDbConversations(finalList);
   return finalList;
 }
 
@@ -441,6 +497,7 @@ export function upsertPersistedConversation(raw: unknown): PersistedConversation
     .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.updatedAt - a.updatedAt)
     .slice(0, MAX_CONVERSATIONS);
   atomicWriteJson(CONVERSATIONS_FILE, next);
+  syncDbConversations([clean]);
   return clean;
 }
 
@@ -448,6 +505,7 @@ export function deletePersistedConversation(id: string): boolean {
   const cleanId = id.trim();
   const current = safeReadConversations();
   const next = current.filter((c) => c.id !== cleanId);
+  deleteDbConversation(cleanId);
   if (next.length !== current.length) {
     atomicWriteJson(CONVERSATIONS_FILE, next);
     return true;
@@ -598,6 +656,7 @@ export function deleteBrainMemory(id: string): boolean {
   const before = brainMemories.length;
   brainMemories = brainMemories.filter((m) => m.id !== id);
   if (brainMemories.length !== before) {
+    deleteDbBrainMemory(id);
     safeWriteMemories(brainMemories);
     return true;
   }
@@ -607,6 +666,7 @@ export function deleteBrainMemory(id: string): boolean {
 export function clearBrainMemories(category?: BrainMemoryCategory): number {
   const before = brainMemories.length;
   brainMemories = category ? brainMemories.filter((m) => m.category !== category) : [];
+  clearDbBrainMemories(category);
   safeWriteMemories(brainMemories);
   return before - brainMemories.length;
 }
@@ -942,7 +1002,7 @@ export async function executeAetherBrainTurn(
     params.onState?.("searching");
   }
 
-  await waitForStartupModelReady(15_000);
+  await waitForStartupModelReady(45_000);
 
   const plan = await orchestrateIntelligenceTurn({
     prompt: lastUserMsg,

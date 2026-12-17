@@ -52,7 +52,7 @@ function isSafeExportRelativePath(relPath: string): boolean {
     if (seg === "." || seg === "..") return false;
     if (BLOCKED_SEGMENTS.has(seg)) return false;
     if (seg.startsWith(".env") && seg !== ".env.example") return false;
-    if (/\.(pem|key|p12|pfx)$/i.test(seg)) return false;
+    if (/\.(pem|key|p12|pfx|db|db-wal|db-shm|sqlite|sqlite3|gguf)$/i.test(seg)) return false;
   }
   return true;
 }

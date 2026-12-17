@@ -1,4 +1,19 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { User as FirebaseUser } from "firebase/auth";
+import {
+  signInWithGooglePopup,
+  signOutFirebase,
+  subscribeFirebaseAuth,
+} from "./firebase";
+import {
+  clearCloudBackupForUser,
+  HybridSyncStatus,
+  loadAutoSyncPref,
+  loadRetryQueue,
+  loadSavedSyncMeta,
+  runBidirectionalFirebaseSync,
+  saveAutoSyncPref,
+} from "./utils/hybridSync";
 import {
   ActivePage,
   AetherActivityState,
@@ -197,8 +212,29 @@ export default function App() {
     typeof window !== "undefined" ? window.innerWidth >= 768 : false
   );
   const [chatbotMenuTick, setChatbotMenuTick] = useState(0);
+  const [searchTriggerTick, setSearchTriggerTick] = useState(0);
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [dashboardSettingsOpen, setDashboardSettingsOpen] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [syncStatus, setSyncStatus] = useState<HybridSyncStatus>(() => {
+    const meta = loadSavedSyncMeta();
+    return {
+      autoSyncEnabled: loadAutoSyncPref(),
+      syncing: false,
+      lastSyncedAt: meta.lastSyncedAt,
+      pendingRetries: loadRetryQueue().length,
+      lastConflictCount: meta.lastConflictCount,
+      lastError: null,
+      cloudCounts: {
+        conversations: 0,
+        projects: 0,
+        tasks: 0,
+        libraryItems: 0,
+      },
+    };
+  });
+  const syncInFlightRef = useRef(false);
+  const lastSyncedHashRef = useRef<string>("");
 
   useEffect(() => {
     const syncNativeFs = () => {
@@ -752,6 +788,159 @@ export default function App() {
     }, 550);
     return () => window.clearTimeout(timer);
   }, [chatProjects]);
+
+  const executeCloudSync = useCallback(
+    async (userOverride?: FirebaseUser | null) => {
+      const targetUser = userOverride ?? firebaseUser;
+      if (!targetUser || syncInFlightRef.current || isAnyChatStreaming) return;
+      syncInFlightRef.current = true;
+      setSyncStatus((prev) => ({ ...prev, syncing: true, lastError: null }));
+      try {
+        const result = await runBidirectionalFirebaseSync({
+          uid: targetUser.uid,
+          email: targetUser.email,
+          displayName: targetUser.displayName,
+          autoSync: syncStatus.autoSyncEnabled,
+          local: {
+            conversations: conversationsRef.current,
+            chatProjects: chatProjectsRef.current,
+            tasks: aetherTaskStore.load(),
+            libraryItems: libraryItemsRef.current,
+            userProfile: userProfileRef.current,
+            memoryPrefs: memoryPrefsRef.current,
+            voiceSettings: voiceSettingsRef.current,
+          },
+        });
+
+        forceReplaceConversationsRef.current = true;
+        setConversations(result.merged.conversations);
+        setChatProjects(result.merged.chatProjects);
+        setTasks(result.merged.tasks);
+        aetherTaskStore.save(result.merged.tasks);
+        setLibraryItems(result.merged.libraryItems);
+        setUserProfile(result.merged.userProfile);
+        aetherProfileStore.save(result.merged.userProfile);
+        setMemoryPrefs(result.merged.memoryPrefs);
+        aetherMemoryStore.save(result.merged.memoryPrefs);
+
+        lastSyncedHashRef.current = JSON.stringify({
+          c: result.merged.conversations.length,
+          u: result.merged.conversations[0]?.updatedAt ?? 0,
+          p: result.merged.chatProjects.length,
+          t: result.merged.tasks.length,
+          m: result.merged.memoryPrefs.notes.length,
+        });
+
+        setSyncStatus((prev) => ({
+          ...prev,
+          syncing: false,
+          lastSyncedAt: result.syncedAt,
+          pendingRetries: 0,
+          lastConflictCount: result.conflictsResolved,
+          lastError: null,
+          cloudCounts: result.cloudCounts,
+        }));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Cloud sync queued for retry.";
+        setSyncStatus((prev) => ({
+          ...prev,
+          syncing: false,
+          pendingRetries: loadRetryQueue().length,
+          lastError: msg,
+        }));
+      } finally {
+        syncInFlightRef.current = false;
+      }
+    },
+    [firebaseUser, isAnyChatStreaming, syncStatus.autoSyncEnabled]
+  );
+
+  useEffect(() => {
+    const unsub = subscribeFirebaseAuth((user) => {
+      setFirebaseUser(user);
+      if (user) {
+        void executeCloudSync(user);
+      }
+    });
+    return () => unsub();
+  }, [executeCloudSync]);
+
+  useEffect(() => {
+    if (!firebaseUser || !syncStatus.autoSyncEnabled || isAnyChatStreaming) return;
+    const hash = JSON.stringify({
+      c: conversations.length,
+      u: conversations[0]?.updatedAt ?? 0,
+      p: chatProjects.length,
+      t: tasks.length,
+      m: memoryPrefs.notes.length,
+    });
+    if (hash === lastSyncedHashRef.current) return;
+    const timer = window.setTimeout(() => {
+      void executeCloudSync();
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [
+    firebaseUser,
+    syncStatus.autoSyncEnabled,
+    isAnyChatStreaming,
+    conversations,
+    chatProjects,
+    tasks,
+    memoryPrefs.notes.length,
+    executeCloudSync,
+  ]);
+
+  useEffect(() => {
+    const onOnline = () => {
+      if (firebaseUser && loadRetryQueue().length > 0) {
+        void executeCloudSync();
+      }
+    };
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [firebaseUser, executeCloudSync]);
+
+  const handleSignInGoogle = useCallback(async () => {
+    try {
+      const user = await signInWithGooglePopup();
+      setFirebaseUser(user);
+      void executeCloudSync(user);
+    } catch (err) {
+      setSyncStatus((prev) => ({
+        ...prev,
+        lastError: err instanceof Error ? err.message : "Google Sign-In failed.",
+      }));
+    }
+  }, [executeCloudSync]);
+
+  const handleSignOutGoogle = useCallback(async () => {
+    try {
+      await signOutFirebase();
+      setFirebaseUser(null);
+      setSyncStatus((prev) => ({ ...prev, syncing: false, lastError: null }));
+    } catch (err) {
+      setSyncStatus((prev) => ({
+        ...prev,
+        lastError: err instanceof Error ? err.message : "Sign-out failed.",
+      }));
+    }
+  }, []);
+
+  const handleToggleAutoSync = useCallback((next: boolean) => {
+    saveAutoSyncPref(next);
+    setSyncStatus((prev) => ({ ...prev, autoSyncEnabled: next }));
+  }, []);
+
+  const handleClearCloudBackup = useCallback(async () => {
+    if (!firebaseUser) return;
+    await clearCloudBackupForUser(firebaseUser.uid);
+    setSyncStatus((prev) => ({
+      ...prev,
+      lastSyncedAt: null,
+      lastConflictCount: 0,
+      cloudCounts: { conversations: 0, projects: 0, tasks: 0, libraryItems: 0 },
+    }));
+  }, [firebaseUser]);
 
   const handleUpdateVoiceSettings = useCallback((next: VoiceSettingsState) => {
     setVoiceSettings(next);
@@ -2705,6 +2894,14 @@ export default function App() {
             ? () => setChatbotMenuTick((t) => t + 1)
             : undefined
         }
+        onTriggerSearch={
+          activePage === "chatbot"
+            ? () => setSearchTriggerTick((t) => t + 1)
+            : undefined
+        }
+        onNewConversation={
+          activePage === "chatbot" ? () => handleNewConversation() : undefined
+        }
         isFullScreen={isFullScreen}
         onToggleFullScreen={
           activePage === "chatbot" ? () => void handleToggleFullScreen() : undefined
@@ -2778,8 +2975,16 @@ export default function App() {
           onBack={handleBackToMain}
           sidebarOpen={chatbotSidebarOpen}
           onSetSidebarOpen={setChatbotSidebarOpen}
+          searchTriggerTick={searchTriggerTick}
           chatMenuTriggerTick={chatbotMenuTick}
           isFullScreen={isFullScreen}
+          firebaseUser={firebaseUser}
+          syncStatus={syncStatus}
+          onSignInGoogle={handleSignInGoogle}
+          onSignOutGoogle={handleSignOutGoogle}
+          onTriggerSync={() => executeCloudSync()}
+          onToggleAutoSync={handleToggleAutoSync}
+          onClearCloudBackup={handleClearCloudBackup}
           conversations={conversations}
           activeConversationId={activeConversation.id}
           memoryPrefs={memoryPrefs}

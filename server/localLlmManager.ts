@@ -1,9 +1,18 @@
 import { createHash } from "node:crypto";
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import {
+  deleteDbModelRegistryRecord,
+  getAppSetting,
+  listDbModelRegistryRecords,
+  recordModelInstallationEvent,
+  recordSystemDiagnostic,
+  setAppSetting,
+  upsertDbModelRegistryRecord,
+} from "./database.ts";
 
 export type LocalModelLifecycleState =
   | "NOT_INSTALLED"
@@ -11,9 +20,12 @@ export type LocalModelLifecycleState =
   | "INSTALLED"
   | "INITIALIZING"
   | "READY"
+  | "INFERENCE_VERIFIED"
   | "INFERENCE_TEST_PASSED"
   | "ERROR"
-  | "UNAVAILABLE";
+  | "UNAVAILABLE"
+  | "CORRUPTED"
+  | "INCOMPATIBLE";
 
 export interface LocalModelCatalogEntry {
   id: string;
@@ -44,7 +56,10 @@ export interface LocalModelRegistryRecord {
   runtime: "llama.cpp";
   format: "GGUF";
   installPath: string;
-  status: Exclude<LocalModelLifecycleState, "INITIALIZING" | "READY" | "INFERENCE_TEST_PASSED">;
+  status: Exclude<
+    LocalModelLifecycleState,
+    "INITIALIZING" | "READY" | "INFERENCE_VERIFIED" | "INFERENCE_TEST_PASSED"
+  >;
   compatibility: "compatible" | "tight" | "incompatible";
   lastSuccessfulInferenceAt: number | null;
   lastInferenceLatencyMs: number | null;
@@ -133,6 +148,23 @@ export interface LocalModelView {
   downloadProgress: LocalModelDownloadProgress | null;
 }
 
+export interface StorageDirectoryDiagnostics {
+  envVar: string;
+  configuredCustomPath: boolean;
+  path: string;
+  exists: boolean;
+  writable: boolean;
+  error: string | null;
+}
+
+export interface LocalLlmStorageReport {
+  modelsDir: StorageDirectoryDiagnostics;
+  weightsDir: StorageDirectoryDiagnostics;
+  runtimeDir: StorageDirectoryDiagnostics;
+  ephemeralEnvironment: boolean;
+  persistenceNote: string;
+}
+
 export interface LocalLlmDiagnosticsReport {
   checkedAt: number;
   schemaVersion: number;
@@ -152,6 +184,7 @@ export interface LocalLlmDiagnosticsReport {
   lastTokensPerSec: number | null;
   lastError: string | null;
   totalStorageBytes: number;
+  storage: LocalLlmStorageReport;
   hardware: ServerHardwareReport;
   models: LocalModelView[];
 }
@@ -274,12 +307,22 @@ export const LOCAL_MODEL_CATALOG: LocalModelCatalogEntry[] = [
   },
 ];
 
-const CURRENT_SCHEMA_VERSION = 1;
+const CURRENT_SCHEMA_VERSION = 2;
+const LLAMA_CPP_RELEASE_VERSION = "b13382";
+const LLAMA_CPP_LINUX_X64_ARCHIVE_URL =
+  "https://github.com/ggml-org/llama.cpp/releases/download/b13382/llama-b13382-bin-ubuntu-x64.tar.gz";
+
 const ALLOWED_DOWNLOAD_HOSTS = new Set([
   "huggingface.co",
   "cdn-lfs.huggingface.co",
   "cdn-lfs-us-1.huggingface.co",
   "cdn-lfs-eu-1.huggingface.co",
+]);
+
+const ALLOWED_RUNTIME_DOWNLOAD_HOSTS = new Set([
+  "github.com",
+  "objects.githubusercontent.com",
+  "release-assets.githubusercontent.com",
 ]);
 
 function getModelsBaseDir(): string {
@@ -304,6 +347,53 @@ function getRuntimeDir(): string {
   return process.env.AETHER_RUNTIME_DIR?.trim()
     ? path.resolve(process.env.AETHER_RUNTIME_DIR.trim())
     : path.resolve(process.cwd(), ".aether-runtime", "llama-cpp");
+}
+
+function inspectStorageDirectory(dirPath: string, envVar: string, configuredCustomPath: boolean): StorageDirectoryDiagnostics {
+  let exists = fs.existsSync(dirPath);
+  let writable = false;
+  let error: string | null = null;
+  try {
+    if (!exists) {
+      fs.mkdirSync(dirPath, { recursive: true });
+      exists = fs.existsSync(dirPath);
+    }
+    const probePath = path.join(dirPath, `.aether-write-probe-${process.pid}`);
+    fs.writeFileSync(probePath, "ok", { encoding: "utf8", mode: 0o600 });
+    fs.rmSync(probePath, { force: true });
+    writable = true;
+  } catch (err) {
+    error = err instanceof Error ? err.message : "Directory is not writable.";
+  }
+  return {
+    envVar,
+    configuredCustomPath,
+    path: dirPath,
+    exists,
+    writable,
+    error,
+  };
+}
+
+export function inspectLocalStorageReport(): LocalLlmStorageReport {
+  const customModels = Boolean(process.env.AETHER_MODELS_DIR?.trim());
+  const customRuntime = Boolean(process.env.AETHER_RUNTIME_DIR?.trim());
+  const modelsDir = inspectStorageDirectory(getModelsBaseDir(), "AETHER_MODELS_DIR", customModels);
+  const weightsDir = inspectStorageDirectory(getWeightsBaseDir(), "AETHER_MODELS_DIR/weights", customModels);
+  const runtimeDir = inspectStorageDirectory(getRuntimeDir(), "AETHER_RUNTIME_DIR", customRuntime);
+
+  const ephemeralEnvironment = !customModels && !customRuntime;
+  const persistenceNote = ephemeralEnvironment
+    ? "Using workspace directories (.aether-models/ and .aether-runtime/). They survive rebuilds and server restarts in this container; mount AETHER_MODELS_DIR and AETHER_RUNTIME_DIR to an external persistent volume in ephemeral cloud deployments."
+    : "Using configured persistent storage directories (AETHER_MODELS_DIR / AETHER_RUNTIME_DIR).";
+
+  return {
+    modelsDir,
+    weightsDir,
+    runtimeDir,
+    ephemeralEnvironment,
+    persistenceNote,
+  };
 }
 
 function resolveModelInstallPath(entry: LocalModelCatalogEntry): string {
@@ -403,6 +493,42 @@ export function ensureLlamaCppRuntimeReady(targetDir?: string): {
   };
 }
 
+let cachedBinaryVersion: { path: string; mtimeMs: number; version: string } | null = null;
+
+function detectLlamaServerVersion(binaryPath: string | null): string | null {
+  if (!binaryPath) return null;
+  try {
+    const st = fs.statSync(binaryPath);
+    if (
+      cachedBinaryVersion &&
+      cachedBinaryVersion.path === binaryPath &&
+      cachedBinaryVersion.mtimeMs === st.mtimeMs
+    ) {
+      return cachedBinaryVersion.version;
+    }
+    const runtimeDir = path.dirname(binaryPath);
+    const out = execFileSync(binaryPath, ["--version"], {
+      timeout: 4000,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        LD_LIBRARY_PATH: [runtimeDir, process.env.LD_LIBRARY_PATH].filter(Boolean).join(":"),
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const combined = (out || "").trim();
+    const verLine = combined
+      .split(/\r?\n/)
+      .find((line) => line.toLowerCase().includes("version:"));
+    const parsed = verLine ? verLine.replace(/^version:\s*/i, "").trim() : combined.split(/\r?\n/)[0]?.trim();
+    const version = parsed || `llama.cpp (${LLAMA_CPP_RELEASE_VERSION})`;
+    cachedBinaryVersion = { path: binaryPath, mtimeMs: st.mtimeMs, version };
+    return version;
+  } catch {
+    return null;
+  }
+}
+
 function findLlamaServerBinary(): string | null {
   const runtimeDir = getRuntimeDir();
   const bundled = path.join(runtimeDir, "llama-server");
@@ -418,6 +544,142 @@ function findLlamaServerBinary(): string | null {
     }
   }
   return null;
+}
+
+export async function installLlamaCppRuntime(options?: {
+  userApproved?: boolean;
+}): Promise<{
+  ok: boolean;
+  runtimePath: string | null;
+  version: string | null;
+  alreadyInstalled?: boolean;
+  error?: string;
+}> {
+  if (options?.userApproved === false) {
+    return {
+      ok: false,
+      runtimePath: null,
+      version: null,
+      error: "User approval is required before installing the llama.cpp runtime binary.",
+    };
+  }
+  if (os.platform() !== "linux" || os.arch() !== "x64") {
+    return {
+      ok: false,
+      runtimePath: null,
+      version: null,
+      error: `Automatic prebuilt llama.cpp binary download currently supports Linux x64 (detected ${os.platform()} ${os.arch()}).`,
+    };
+  }
+
+  const existing = findLlamaServerBinary();
+  if (existing) {
+    const version = detectLlamaServerVersion(existing);
+    if (version) {
+      return {
+        ok: true,
+        runtimePath: existing,
+        version,
+        alreadyInstalled: true,
+      };
+    }
+  }
+
+  const parsedUrl = new URL(LLAMA_CPP_LINUX_X64_ARCHIVE_URL);
+  if (parsedUrl.protocol !== "https:" || !ALLOWED_RUNTIME_DOWNLOAD_HOSTS.has(parsedUrl.hostname.toLowerCase())) {
+    return {
+      ok: false,
+      runtimePath: null,
+      version: null,
+      error: "Untrusted runtime download host blocked.",
+    };
+  }
+
+  const runtimeDir = getRuntimeDir();
+  const extractTmpDir = path.join(runtimeDir, `.extract-${process.pid}`);
+  const archivePath = path.join(runtimeDir, `llama-${LLAMA_CPP_RELEASE_VERSION}.tar.gz`);
+
+  try {
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    fs.rmSync(extractTmpDir, { recursive: true, force: true });
+    fs.mkdirSync(extractTmpDir, { recursive: true });
+
+    const resp = await fetch(LLAMA_CPP_LINUX_X64_ARCHIVE_URL, { redirect: "follow" });
+    if (!resp.ok || !resp.body) {
+      throw new Error(`Failed to download llama.cpp runtime (${resp.status}).`);
+    }
+
+    const writeStream = fs.createWriteStream(archivePath, { mode: 0o600 });
+    const reader = resp.body.getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          await new Promise<void>((resolve, reject) => {
+            const ok = writeStream.write(value, (err) => (err ? reject(err) : resolve()));
+            if (!ok) writeStream.once("drain", resolve);
+          });
+        }
+      }
+    } finally {
+      await new Promise<void>((resolve) => writeStream.end(resolve));
+    }
+
+    execFileSync("tar", ["-xzf", archivePath, "-C", extractTmpDir], { timeout: 60_000 });
+    const extractedEntries = fs.readdirSync(extractTmpDir, { withFileTypes: true });
+    const nestedDir = extractedEntries.find(
+      (e) => e.isDirectory() && fs.existsSync(path.join(extractTmpDir, e.name, "llama-server"))
+    );
+    const sourceRoot = nestedDir ? path.join(extractTmpDir, nestedDir.name) : extractTmpDir;
+
+    for (const file of fs.readdirSync(sourceRoot, { withFileTypes: true })) {
+      const src = path.join(sourceRoot, file.name);
+      const dst = path.join(runtimeDir, file.name);
+      if (file.isSymbolicLink()) {
+        const target = fs.readlinkSync(src);
+        try {
+          fs.rmSync(dst, { force: true });
+          fs.symlinkSync(target, dst);
+        } catch {
+          // Ignore duplicate symlink
+        }
+      } else if (file.isFile()) {
+        fs.copyFileSync(src, dst);
+      }
+    }
+
+    ensureLlamaCppRuntimeReady(runtimeDir);
+    cachedBinaryVersion = null;
+    const binPath = findLlamaServerBinary();
+    const version = detectLlamaServerVersion(binPath);
+    if (!binPath || !version) {
+      throw new Error("llama.cpp runtime extracted but llama-server failed verification.");
+    }
+
+    recordSystemDiagnostic({
+      id: "runtime-llama-cpp",
+      component: "llama_cpp_runtime",
+      status: "ok",
+      summary: `Installed llama.cpp ${version} into ${runtimeDir}`,
+      details: { runtimeDir, binPath, version },
+    });
+
+    return { ok: true, runtimePath: binPath, version };
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : "Failed to install llama.cpp runtime.";
+    recordSystemDiagnostic({
+      id: "runtime-llama-cpp",
+      component: "llama_cpp_runtime",
+      status: "error",
+      summary: errMsg,
+      details: { runtimeDir },
+    });
+    return { ok: false, runtimePath: null, version: null, error: errMsg };
+  } finally {
+    fs.rmSync(archivePath, { force: true });
+    fs.rmSync(extractTmpDir, { recursive: true, force: true });
+  }
 }
 
 export function inspectServerHardware(): ServerHardwareReport {
@@ -441,6 +703,7 @@ export function inspectServerHardware(): ServerHardwareReport {
   }
 
   const binaryPath = findLlamaServerBinary();
+  const detectedVersion = detectLlamaServerVersion(binaryPath);
   const llamaCppBinaryAvailable = Boolean(binaryPath);
 
   const recommendedTier: ServerHardwareReport["recommendedTier"] =
@@ -458,7 +721,7 @@ export function inspectServerHardware(): ServerHardwareReport {
       : "smollm2-360m-instruct-q8_0";
 
   const summary = llamaCppBinaryAvailable
-    ? `llama.cpp runtime ready (${cpuCores} CPU core(s), ${freeRamMb}/${totalRamMb} MB RAM free${diskFreeMb !== null ? `, ${Math.round(diskFreeMb / 1024)} GB disk free` : ""}).`
+    ? `llama.cpp runtime ready (${detectedVersion ?? "verified"}, ${cpuCores} CPU core(s), ${freeRamMb}/${totalRamMb} MB RAM free${diskFreeMb !== null ? `, ${Math.round(diskFreeMb / 1024)} GB disk free` : ""}).`
     : `llama.cpp runtime binary not found on host (${cpuCores} CPU core(s), ${freeRamMb}/${totalRamMb} MB RAM free).`;
 
   return {
@@ -472,7 +735,7 @@ export function inspectServerHardware(): ServerHardwareReport {
     diskTotalMb,
     llamaCppBinaryAvailable,
     llamaCppBinaryPath: binaryPath,
-    llamaCppVersion: llamaCppBinaryAvailable ? "1.2.0-dev (b13373)" : null,
+    llamaCppVersion: detectedVersion,
     recommendedModelId,
     recommendedTier,
     summary,
@@ -484,12 +747,6 @@ export function evaluateCatalogCompatibility(
   hw: ServerHardwareReport,
   installedOnDisk: boolean
 ): { compatibility: "compatible" | "tight" | "incompatible"; reason: string } {
-  if (!hw.llamaCppBinaryAvailable) {
-    return {
-      compatibility: "incompatible",
-      reason: "llama.cpp server runtime binary is unavailable on this host.",
-    };
-  }
   const neededDiskMb = Math.ceil(entry.expectedBytes / (1024 * 1024)) + 128;
   if (!installedOnDisk && hw.diskFreeMb !== null && hw.diskFreeMb < neededDiskMb) {
     return {
@@ -501,6 +758,12 @@ export function evaluateCatalogCompatibility(
     return {
       compatibility: "incompatible",
       reason: `Requires at least ${entry.minRamMb} MB system RAM (detected ${hw.totalRamMb} MB total).`,
+    };
+  }
+  if (!hw.llamaCppBinaryAvailable) {
+    return {
+      compatibility: "tight",
+      reason: `Hardware compatible (${hw.totalRamMb} MB RAM). Install llama.cpp runtime binary to execute weights locally.`,
     };
   }
   if (hw.totalRamMb < entry.recommendedRamMb || hw.freeRamMb < entry.minRamMb) {
@@ -593,7 +856,9 @@ function migrateRegistryObject(raw: unknown): LocalModelRegistryDisk {
           rec.status === "INSTALLED" ||
           rec.status === "DOWNLOADING" ||
           rec.status === "ERROR" ||
-          rec.status === "UNAVAILABLE"
+          rec.status === "UNAVAILABLE" ||
+          rec.status === "CORRUPTED" ||
+          rec.status === "INCOMPATIBLE"
             ? rec.status
             : "NOT_INSTALLED",
         compatibility:
@@ -635,6 +900,102 @@ function migrateRegistryObject(raw: unknown): LocalModelRegistryDisk {
 let registryRecoveredFromBackup = false;
 let registryLoadNote = "Registry loaded cleanly.";
 
+function hydrateRegistryFromDatabase(): LocalModelRegistryDisk | null {
+  try {
+    const dbRows = listDbModelRegistryRecords();
+    const dbActive = getAppSetting<string | null>("active_local_model_id");
+    const dbAutoLoad = getAppSetting<boolean>("auto_load_on_startup");
+    if (dbRows.length === 0 && !dbActive) return null;
+
+    const cleanModels: Record<string, LocalModelRegistryRecord> = {};
+    for (const row of dbRows) {
+      const entry = LOCAL_MODEL_CATALOG.find((m) => m.id === row.modelId);
+      if (!entry) continue;
+      cleanModels[entry.id] = {
+        modelId: entry.id,
+        name: row.name || entry.name,
+        provider: "llama_cpp",
+        runtime: "llama.cpp",
+        format: "GGUF",
+        installPath: row.installPath || resolveModelInstallPath(entry),
+        status:
+          row.status === "INSTALLED" ||
+          row.status === "DOWNLOADING" ||
+          row.status === "ERROR" ||
+          row.status === "UNAVAILABLE" ||
+          row.status === "CORRUPTED" ||
+          row.status === "INCOMPATIBLE"
+            ? row.status
+            : "NOT_INSTALLED",
+        compatibility:
+          row.compatibility === "compatible" ||
+          row.compatibility === "tight" ||
+          row.compatibility === "incompatible"
+            ? row.compatibility
+            : "compatible",
+        lastSuccessfulInferenceAt: row.lastSuccessfulInferenceAt,
+        lastInferenceLatencyMs: row.lastInferenceLatencyMs,
+        lastTokensPerSec: row.lastTokensPerSec,
+        lastInferenceSample: row.lastInferenceSample ?? undefined,
+        modelVersion: row.modelVersion || `${entry.parameterCount}-${entry.quantization}`,
+        storageBytes: row.storageBytes,
+        expectedBytes: entry.expectedBytes,
+        sha256: row.sha256,
+        verifiedSha256: row.verifiedSha256,
+        errorMessage: row.errorMessage ?? undefined,
+        installedAt: row.installedAt,
+        updatedAt: row.updatedAt,
+      };
+    }
+
+    return {
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      activeModelId: typeof dbActive === "string" ? dbActive : null,
+      autoLoadOnStartup: dbAutoLoad !== false,
+      models: cleanModels,
+      updatedAt: Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function syncRegistryToDatabase(state: LocalModelRegistryDisk): void {
+  try {
+    setAppSetting("active_local_model_id", state.activeModelId);
+    setAppSetting("auto_load_on_startup", state.autoLoadOnStartup);
+    for (const rec of Object.values(state.models)) {
+      const liveState =
+        runtime.modelId === rec.modelId ? runtime.state : rec.status;
+      upsertDbModelRegistryRecord({
+        modelId: rec.modelId,
+        name: rec.name,
+        provider: rec.provider,
+        runtime: rec.runtime,
+        format: rec.format,
+        modelVersion: rec.modelVersion,
+        installPath: rec.installPath,
+        status: rec.status,
+        lifecycleState: liveState,
+        compatibility: rec.compatibility,
+        storageBytes: rec.storageBytes,
+        expectedBytes: rec.expectedBytes,
+        sha256: rec.sha256,
+        verifiedSha256: rec.verifiedSha256,
+        lastSuccessfulInferenceAt: rec.lastSuccessfulInferenceAt,
+        lastInferenceLatencyMs: rec.lastInferenceLatencyMs,
+        lastTokensPerSec: rec.lastTokensPerSec,
+        lastInferenceSample: rec.lastInferenceSample ?? null,
+        errorMessage: rec.errorMessage ?? null,
+        installedAt: rec.installedAt,
+        updatedAt: rec.updatedAt,
+      });
+    }
+  } catch {
+    // Non-fatal if DB temporarily unavailable
+  }
+}
+
 function loadRegistryFromDisk(): LocalModelRegistryDisk {
   registryRecoveredFromBackup = false;
   registryLoadNote = "Registry loaded cleanly.";
@@ -644,7 +1005,13 @@ function loadRegistryFromDisk(): LocalModelRegistryDisk {
   if (fs.existsSync(regPath)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(regPath, "utf8")) as unknown;
-      return migrateRegistryObject(parsed);
+      const migrated = migrateRegistryObject(parsed);
+      if (migrated.migratedFrom !== undefined) {
+        saveRegistryToDisk(migrated);
+      } else {
+        syncRegistryToDatabase(migrated);
+      }
+      return migrated;
     } catch (err) {
       registryLoadNote = `Primary registry JSON corrupted (${err instanceof Error ? err.message : "parse error"}).`;
       if (fs.existsSync(bakPath)) {
@@ -656,7 +1023,7 @@ function loadRegistryFromDisk(): LocalModelRegistryDisk {
           saveRegistryToDisk(recovered);
           return recovered;
         } catch {
-          registryLoadNote += " Backup also unreadable; rebuilt from verified weights on disk.";
+          registryLoadNote += " Backup also unreadable; checking SQLite database.";
         }
       }
     }
@@ -669,8 +1036,16 @@ function loadRegistryFromDisk(): LocalModelRegistryDisk {
       saveRegistryToDisk(recovered);
       return recovered;
     } catch {
-      registryLoadNote = "Backup registry unreadable; initialized fresh registry.";
+      registryLoadNote = "Backup registry unreadable; checking SQLite database.";
     }
+  }
+
+  const fromDb = hydrateRegistryFromDatabase();
+  if (fromDb) {
+    registryRecoveredFromBackup = true;
+    registryLoadNote = "Restored model registry from SQLite database.";
+    saveRegistryToDisk(fromDb);
+    return fromDb;
   }
 
   return defaultRegistry();
@@ -698,6 +1073,7 @@ function saveRegistryToDisk(state: LocalModelRegistryDisk): void {
   } catch {
     // Non-fatal in read-only env
   }
+  syncRegistryToDatabase(state);
 }
 
 interface ActiveRuntimeState {
@@ -780,13 +1156,41 @@ export function verifyInstalledModelFilesOnDisk(): void {
             verifiedSha256: false,
             installedAt: null,
           }),
-          status: "ERROR",
+          status: "CORRUPTED",
           compatibility: compat.compatibility,
           storageBytes: stat.size,
+          verifiedSha256: false,
           errorMessage: errDetail,
           updatedAt: Date.now(),
         };
         changed = true;
+      } else if (compat.compatibility === "incompatible") {
+        if (!existing || existing.status !== "INCOMPATIBLE" || existing.errorMessage !== compat.reason) {
+          diskRegistry.models[entry.id] = {
+            ...(existing ?? {
+              modelId: entry.id,
+              name: entry.name,
+              provider: "llama_cpp",
+              runtime: "llama.cpp",
+              format: "GGUF",
+              installPath,
+              lastSuccessfulInferenceAt: null,
+              lastInferenceLatencyMs: null,
+              lastTokensPerSec: null,
+              modelVersion: `${entry.parameterCount}-${entry.quantization}`,
+              expectedBytes: entry.expectedBytes,
+              sha256: entry.expectedSha256,
+              verifiedSha256: false,
+              installedAt: Date.now(),
+            }),
+            status: "INCOMPATIBLE",
+            compatibility: "incompatible",
+            storageBytes: stat.size,
+            errorMessage: compat.reason,
+            updatedAt: Date.now(),
+          };
+          changed = true;
+        }
       } else {
         const shouldUpdate =
           !existing ||
@@ -807,13 +1211,14 @@ export function verifyInstalledModelFilesOnDisk(): void {
               lastTokensPerSec: null,
               modelVersion: `${entry.parameterCount}-${entry.quantization}`,
               expectedBytes: entry.expectedBytes,
-              sha256: entry.expectedSha256,
+              sha256: "",
               verifiedSha256: false,
               installedAt: Date.now(),
             }),
             status: "INSTALLED",
             compatibility: compat.compatibility,
             storageBytes: stat.size,
+            verifiedSha256: existing?.verifiedSha256 ?? false,
             errorMessage: undefined,
             installedAt: existing?.installedAt ?? Date.now(),
             updatedAt: Date.now(),
@@ -1016,7 +1421,7 @@ export async function runLocalInferenceTest(
         ? Number((data.usage.completion_tokens / Math.max(0.05, latencyMs / 1000)).toFixed(1))
         : null;
 
-    runtime.state = "INFERENCE_TEST_PASSED";
+    runtime.state = "INFERENCE_VERIFIED";
     runtime.lastError = null;
     runtime.lastInferenceAt = Date.now();
     runtime.lastInferenceLatencyMs = latencyMs;
@@ -1034,6 +1439,26 @@ export async function runLocalInferenceTest(
       saveRegistryToDisk(diskRegistry);
     }
 
+    recordModelInstallationEvent({
+      modelId: runtime.modelId,
+      eventType: "inference_verified",
+      status: "INFERENCE_VERIFIED",
+      bytesDownloaded: rec?.storageBytes ?? 0,
+      sha256: rec?.sha256,
+    });
+    recordSystemDiagnostic({
+      id: `local-llm-${runtime.modelId}`,
+      component: "local_llm",
+      status: "ok",
+      summary: `Verified real local inference for ${entry?.name ?? runtime.modelId} (${latencyMs}ms, ${tps ?? "?"} tok/s)`,
+      details: {
+        modelId: runtime.modelId,
+        port: runtime.port,
+        latencyMs,
+        tokensPerSec: tps,
+      },
+    });
+
     return {
       ok: true,
       modelId: runtime.modelId,
@@ -1047,6 +1472,12 @@ export async function runLocalInferenceTest(
     const errMsg = err instanceof Error ? err.message : "Local inference test failed.";
     runtime.state = "ERROR";
     runtime.lastError = errMsg;
+    recordModelInstallationEvent({
+      modelId: runtime.modelId,
+      eventType: "inference_failed",
+      status: "ERROR",
+      errorMessage: errMsg,
+    });
     return {
       ok: false,
       modelId: runtime.modelId,
@@ -1102,28 +1533,56 @@ export async function initializeLocalModel(modelId: string): Promise<{
           ? `Corrupted GGUF file size (${stat.size} vs expected ${entry.expectedBytes} bytes).`
           : `Corrupted GGUF file header: ${header.error}`;
       if (diskRegistry.models[modelId]) {
-        diskRegistry.models[modelId].status = "ERROR";
+        diskRegistry.models[modelId].status = "CORRUPTED";
+        diskRegistry.models[modelId].verifiedSha256 = false;
         diskRegistry.models[modelId].errorMessage = msg;
         saveRegistryToDisk(diskRegistry);
       }
       runtime.modelId = null;
-      runtime.state = "ERROR";
+      runtime.state = "CORRUPTED";
       runtime.lastError = msg;
-      return { ok: false, lifecycleState: "ERROR", error: msg };
+      return { ok: false, lifecycleState: "CORRUPTED", error: msg };
     }
 
     const compat = evaluateCatalogCompatibility(entry, hw, true);
     if (compat.compatibility === "incompatible") {
-      runtime.state = "UNAVAILABLE";
+      runtime.state = "INCOMPATIBLE";
       runtime.lastError = compat.reason;
-      return { ok: false, lifecycleState: "UNAVAILABLE", error: compat.reason };
+      return { ok: false, lifecycleState: "INCOMPATIBLE", error: compat.reason };
+    }
+
+    if (diskRegistry.models[modelId] && !diskRegistry.models[modelId].verifiedSha256) {
+      const sha = await computeFileSha256(installPath);
+      if (sha !== entry.expectedSha256) {
+        const msg = `SHA-256 checksum mismatch (got ${sha.slice(0, 16)}..., expected ${entry.expectedSha256.slice(0, 16)}...).`;
+        diskRegistry.models[modelId].status = "CORRUPTED";
+        diskRegistry.models[modelId].sha256 = sha;
+        diskRegistry.models[modelId].verifiedSha256 = false;
+        diskRegistry.models[modelId].errorMessage = msg;
+        saveRegistryToDisk(diskRegistry);
+        runtime.modelId = null;
+        runtime.state = "CORRUPTED";
+        runtime.lastError = msg;
+        return { ok: false, lifecycleState: "CORRUPTED", error: msg };
+      }
+      diskRegistry.models[modelId].sha256 = sha;
+      diskRegistry.models[modelId].verifiedSha256 = true;
+      diskRegistry.models[modelId].errorMessage = undefined;
+      saveRegistryToDisk(diskRegistry);
+      recordModelInstallationEvent({
+        modelId,
+        eventType: "verified_sha256",
+        status: "INSTALLED",
+        bytesDownloaded: stat.size,
+        sha256: sha,
+      });
     }
 
     if (
       runtime.modelId === modelId &&
       runtime.process &&
       runtime.port &&
-      (runtime.state === "READY" || runtime.state === "INFERENCE_TEST_PASSED")
+      (runtime.state === "INFERENCE_VERIFIED" || runtime.state === "INFERENCE_TEST_PASSED")
     ) {
       const healthOk = await fetch(`http://127.0.0.1:${runtime.port}/health`)
         .then((r) => r.ok)
@@ -1246,6 +1705,13 @@ export async function initializeLocalModel(modelId: string): Promise<{
     runtime.state = "READY";
     diskRegistry.activeModelId = modelId;
     saveRegistryToDisk(diskRegistry);
+    recordModelInstallationEvent({
+      modelId,
+      eventType: "initialized",
+      status: "READY",
+      bytesDownloaded: stat.size,
+      sha256: diskRegistry.models[modelId]?.sha256,
+    });
 
     const testRes = await runLocalInferenceTest("Reply with only OK.");
     if (!testRes.ok) {
@@ -1258,7 +1724,7 @@ export async function initializeLocalModel(modelId: string): Promise<{
 
     return {
       ok: true,
-      lifecycleState: "INFERENCE_TEST_PASSED",
+      lifecycleState: "INFERENCE_VERIFIED",
       inferenceLatencyMs: testRes.latencyMs,
       tokensPerSec: testRes.tokensPerSec,
     };
@@ -1267,9 +1733,10 @@ export async function initializeLocalModel(modelId: string): Promise<{
 
 export async function unloadLocalModel(): Promise<void> {
   await enqueueRuntimeOp(async () => {
+    const prevId = runtime.modelId;
     await stopRuntimeProcessInternal();
     runtime.modelId = null;
-    runtime.state = "NOT_INSTALLED";
+    runtime.state = prevId && diskRegistry.models[prevId]?.status === "INSTALLED" ? "INSTALLED" : "NOT_INSTALLED";
     runtime.lastError = null;
   });
 }
@@ -1533,6 +2000,13 @@ export async function downloadLocalModel(
       diskRegistry.activeModelId = modelId;
     }
     saveRegistryToDisk(diskRegistry);
+    recordModelInstallationEvent({
+      modelId,
+      eventType: "download_completed",
+      status: "INSTALLED",
+      bytesDownloaded: finalStat.size,
+      sha256,
+    });
 
     if (options?.autoActivate !== false && diskRegistry.activeModelId === modelId) {
       await initializeLocalModel(modelId);
@@ -1545,6 +2019,7 @@ export async function downloadLocalModel(
       : err instanceof Error
       ? err.message
       : "Model download failed.";
+    const isCorruptedErr = /SHA-256|Invalid GGUF|size mismatch/i.test(errMsg);
     progress.active = false;
     progress.error = errMsg;
     diskRegistry.models[modelId] = {
@@ -1564,12 +2039,19 @@ export async function downloadLocalModel(
         verifiedSha256: false,
         installedAt: null,
       }),
-      status: "ERROR",
+      status: isCorruptedErr ? "CORRUPTED" : "ERROR",
       storageBytes: fs.existsSync(partPath) ? fs.statSync(partPath).size : 0,
       errorMessage: errMsg,
       updatedAt: Date.now(),
     };
     saveRegistryToDisk(diskRegistry);
+    recordModelInstallationEvent({
+      modelId,
+      eventType: "download_failed",
+      status: isCorruptedErr ? "CORRUPTED" : "ERROR",
+      bytesDownloaded: progress.downloadedBytes,
+      errorMessage: errMsg,
+    });
     return { ok: false, modelId, error: errMsg };
   } finally {
     activeDownloads.delete(modelId);
@@ -1622,6 +2104,13 @@ export async function deleteInstalledLocalModel(modelId: string): Promise<{
   }
 
   delete diskRegistry.models[modelId];
+  deleteDbModelRegistryRecord(modelId);
+  recordModelInstallationEvent({
+    modelId,
+    eventType: "deleted",
+    status: "NOT_INSTALLED",
+    bytesDownloaded: 0,
+  });
   if (diskRegistry.activeModelId === modelId) {
     const nextInstalled = Object.values(diskRegistry.models).find((m) => m.status === "INSTALLED");
     diskRegistry.activeModelId = nextInstalled?.modelId ?? null;
@@ -1635,6 +2124,7 @@ export async function bootstrapLocalLlmOnStartup(): Promise<void> {
   if (startupBootstrapPromise) return startupBootstrapPromise;
   startupBootstrapPromise = (async () => {
     try {
+      inspectLocalStorageReport();
       ensureLlamaCppRuntimeReady();
       reloadLocalRegistryFromDisk();
       verifyInstalledModelFilesOnDisk();
@@ -1653,7 +2143,10 @@ export async function bootstrapLocalLlmOnStartup(): Promise<void> {
             diskRegistry.activeModelId = targetId;
             saveRegistryToDisk(diskRegistry);
           } else {
-            runtime.state = rec?.status === "ERROR" ? "ERROR" : "UNAVAILABLE";
+            runtime.state =
+              rec?.status === "CORRUPTED" || rec?.status === "INCOMPATIBLE" || rec?.status === "ERROR"
+                ? rec.status
+                : "UNAVAILABLE";
             runtime.lastError =
               rec?.errorMessage || `Persisted active model '${targetId}' is missing or unavailable.`;
             return;
@@ -1680,9 +2173,14 @@ export async function bootstrapLocalLlmOnStartup(): Promise<void> {
   return startupBootstrapPromise;
 }
 
-export async function waitForStartupModelReady(timeoutMs = 15_000): Promise<void> {
+export async function waitForStartupModelReady(timeoutMs = 30_000): Promise<void> {
   if (!startupBootstrapPromise) return;
-  if (runtime.state === "INFERENCE_TEST_PASSED" || runtime.state === "READY") return;
+  if (
+    runtime.state === "INFERENCE_VERIFIED" ||
+    runtime.state === "INFERENCE_TEST_PASSED"
+  ) {
+    return;
+  }
   await Promise.race([
     startupBootstrapPromise,
     new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
@@ -1700,9 +2198,10 @@ export function getManagedLocalLlmEndpoint(): {
   modelName: string | null;
   lifecycleState: LocalModelLifecycleState;
 } {
+  // Strictly mark operational ONLY after real inference verification has passed
   const operational =
     Boolean(runtime.port && runtime.process && runtime.modelId) &&
-    (runtime.state === "READY" || runtime.state === "INFERENCE_TEST_PASSED");
+    (runtime.state === "INFERENCE_VERIFIED" || runtime.state === "INFERENCE_TEST_PASSED");
   const entry = runtime.modelId
     ? LOCAL_MODEL_CATALOG.find((m) => m.id === runtime.modelId)
     : undefined;
@@ -1746,7 +2245,7 @@ export function getLocalModelViews(): LocalModelView[] {
     const isOperational =
       runtime.modelId === entry.id &&
       Boolean(runtime.port && runtime.process) &&
-      (runtime.state === "READY" || runtime.state === "INFERENCE_TEST_PASSED");
+      (runtime.state === "INFERENCE_VERIFIED" || runtime.state === "INFERENCE_TEST_PASSED");
 
     return {
       id: entry.id,
@@ -1803,6 +2302,7 @@ export function getLocalModelViews(): LocalModelView[] {
 export function getLocalLlmDiagnostics(): LocalLlmDiagnosticsReport {
   verifyInstalledModelFilesOnDisk();
   const hw = inspectServerHardware();
+  const storage = inspectLocalStorageReport();
   const models = getLocalModelViews();
   const totalStorageBytes = models.reduce((sum, m) => sum + m.storageBytes, 0);
   const activeEntry = diskRegistry.activeModelId
@@ -1835,6 +2335,7 @@ export function getLocalLlmDiagnostics(): LocalLlmDiagnosticsReport {
     lastTokensPerSec: runtime.lastTokensPerSec,
     lastError: runtime.lastError ?? models.find((m) => m.id === diskRegistry.activeModelId)?.errorMessage ?? null,
     totalStorageBytes,
+    storage,
     hardware: hw,
     models,
   };

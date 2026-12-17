@@ -21,6 +21,7 @@ import {
   getLocalLlmDiagnostics,
   getManagedLocalLlmEndpoint,
 } from "./localLlmManager.ts";
+import { getAppSetting, setAppSetting } from "./database.ts";
 
 export type AiChatProviderId =
   | "gemini"
@@ -178,6 +179,10 @@ function loadServerOperatingMode(): "auto" | "online" | "offline" {
         return parsed.operatingMode;
       }
     }
+    const dbMode = getAppSetting<string>("router_operating_mode");
+    if (dbMode === "auto" || dbMode === "online" || dbMode === "offline") {
+      return dbMode;
+    }
   } catch {
     // Fallback cleanly to auto
   }
@@ -204,6 +209,7 @@ export function setServerOperatingMode(
   } catch {
     // Non-fatal in read-only env
   }
+  setAppSetting("router_operating_mode", mode);
   return serverOperatingMode;
 }
 
@@ -665,8 +671,12 @@ async function streamOpenAiCompatibleProvider(params: {
       stream: true,
     };
     if (isLocalCpuRuntime) {
-      reqBody.max_tokens = 768;
-      reqBody.temperature = 0.6;
+      reqBody.max_tokens = 512;
+      reqBody.temperature = 0.25;
+      reqBody.top_p = 0.9;
+      reqBody.repeat_penalty = 1.2;
+      reqBody.frequency_penalty = 0.35;
+      reqBody.presence_penalty = 0.25;
     }
     const resp = await fetch(completionsUrl, {
       method: "POST",

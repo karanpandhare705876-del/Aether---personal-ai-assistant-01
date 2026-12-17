@@ -134,11 +134,20 @@ import {
   downloadLocalModel,
   getLocalLlmDiagnostics,
   initializeLocalModel,
+  installLlamaCppRuntime,
   runLocalInferenceTest,
   selectActiveLocalModel,
   unloadLocalModel,
   verifyInstalledModelFilesOnDisk,
 } from "./server/localLlmManager.ts";
+import {
+  createDatabaseBackup,
+  getDatabaseStatusSnapshot,
+  initializeAetherDatabase,
+  listDatabaseBackups,
+  recordSystemDiagnostic,
+  restoreDatabaseFromBackup,
+} from "./server/database.ts";
 import {
   evaluatePracticeExercise,
   executeLearningWorkflowForSubject,
@@ -472,11 +481,27 @@ async function createApp(): Promise<express.Express> {
 
   // Health & Provider Status
   app.get("/api/health", (_req, res) => {
+    const localDiag = getLocalLlmDiagnostics();
+    const dbStatus = getDatabaseStatusSnapshot();
     res.json({
       ok: true,
       geminiConfigured: Boolean(getGeminiApiKey()),
       runtime: "node",
       provider: getProviderHealth(),
+      localLlm: {
+        operational: localDiag.operational,
+        lifecycleState: localDiag.lifecycleState,
+        activeModelId: localDiag.activeModelId,
+        activeModelName: localDiag.activeModelName,
+        runtimeAvailable: localDiag.runtimeAvailable,
+        runtimeVersion: localDiag.hardware.llamaCppVersion,
+      },
+      database: {
+        connected: dbStatus.connected,
+        provider: dbStatus.provider,
+        schemaVersion: dbStatus.schemaVersion,
+        integrityStatus: dbStatus.integrityStatus,
+      },
       subsystems: INTELLIGENCE_SUBSYSTEMS,
       emergencyStop: getEmergencyStopState(),
       authRequired: getAuthStatusSnapshot().lockEnabled,
@@ -583,6 +608,7 @@ async function createApp(): Promise<express.Express> {
     [
       "/api/integrations",
       "/api/local-models",
+      "/api/database",
       "/api/ide",
       "/api/worker",
       "/api/goals",
@@ -1719,12 +1745,86 @@ async function createApp(): Promise<express.Express> {
     });
   });
 
+  app.post("/api/local-models/install-runtime", async (req, res) => {
+    try {
+      const { userApproved } = (req.body || {}) as { userApproved?: boolean };
+      if (userApproved !== true) {
+        res.status(400).json({
+          error: "Explicit user approval (userApproved: true) is required before downloading llama.cpp runtime binaries.",
+        });
+        return;
+      }
+      const result = await installLlamaCppRuntime({ userApproved: true });
+      res.status(result.ok ? 200 : 400).json({
+        ...result,
+        diagnostics: getLocalLlmDiagnostics(),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to install llama.cpp runtime.",
+      });
+    }
+  });
+
   app.post("/api/local-models/verify", (_req, res) => {
     verifyInstalledModelFilesOnDisk();
     res.json({
       ok: true,
       diagnostics: getLocalLlmDiagnostics(),
     });
+  });
+
+  // Persistent Database Diagnostics & Backup/Restore Endpoints
+  app.get("/api/database/status", (_req, res) => {
+    res.json({
+      ok: true,
+      database: getDatabaseStatusSnapshot(),
+      backups: listDatabaseBackups(),
+    });
+  });
+
+  app.get("/api/database/backups", (_req, res) => {
+    res.json({
+      ok: true,
+      backups: listDatabaseBackups(),
+    });
+  });
+
+  app.post("/api/database/backup", async (req, res) => {
+    try {
+      const { label } = (req.body || {}) as { label?: string };
+      const backup = await createDatabaseBackup(label);
+      res.json({
+        ok: true,
+        backup,
+        backups: listDatabaseBackups(),
+        database: getDatabaseStatusSnapshot(),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Database backup failed.",
+      });
+    }
+  });
+
+  app.post("/api/database/restore", (req, res) => {
+    try {
+      const { fileName } = (req.body || {}) as { fileName?: string };
+      if (!fileName || !fileName.trim()) {
+        res.status(400).json({ error: "fileName is required to restore a backup." });
+        return;
+      }
+      const result = restoreDatabaseFromBackup(fileName.trim());
+      res.json({
+        ...result,
+        database: getDatabaseStatusSnapshot(),
+        backups: listDatabaseBackups(),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Database restore failed.",
+      });
+    }
   });
 
   app.post("/api/local-models/download", async (req, res) => {
@@ -3446,6 +3546,18 @@ async function createApp(): Promise<express.Express> {
     }
   });
 
+  const dbBoot = initializeAetherDatabase();
+  if (dbBoot.ok) {
+    recordSystemDiagnostic({
+      id: "startup-database",
+      component: "database",
+      status: "ok",
+      summary: `SQLite WAL initialized (schema v${dbBoot.schemaVersion}) at ${dbBoot.databasePath}`,
+      details: { schemaVersion: dbBoot.schemaVersion, databasePath: dbBoot.databasePath },
+    });
+  } else {
+    console.warn(`Database startup warning: ${dbBoot.error}`);
+  }
   ensureDefaultIdeProject();
   startAutonomousScheduler();
   startProactiveScheduler();

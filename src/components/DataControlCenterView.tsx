@@ -17,7 +17,13 @@ import {
   GitBranch,
   FileArchive,
   RefreshCw,
+  Cloud,
+  CloudOff,
+  LogIn,
+  LogOut,
 } from "lucide-react";
+import type { User as FirebaseUser } from "firebase/auth";
+import type { HybridSyncStatus } from "../utils/hybridSync";
 import { authFetch } from "../utils/apiClient";
 import {
   AetherMemoryPreferences,
@@ -54,6 +60,13 @@ interface DataControlCenterViewProps {
   tasks: TaskManagerItem[];
   onClearTasks: () => void;
   onRestoreBackup: (payload: AetherSafeBackupPayload) => void;
+  firebaseUser?: FirebaseUser | null;
+  syncStatus?: HybridSyncStatus;
+  onSignInGoogle?: () => Promise<void> | void;
+  onSignOutGoogle?: () => Promise<void> | void;
+  onTriggerSync?: () => Promise<void> | void;
+  onToggleAutoSync?: (next: boolean) => void;
+  onClearCloudBackup?: () => Promise<void> | void;
 }
 
 export const DataControlCenterView: React.FC<DataControlCenterViewProps> = ({
@@ -74,6 +87,13 @@ export const DataControlCenterView: React.FC<DataControlCenterViewProps> = ({
   tasks,
   onClearTasks,
   onRestoreBackup,
+  firebaseUser = null,
+  syncStatus,
+  onSignInGoogle,
+  onSignOutGoogle,
+  onTriggerSync,
+  onToggleAutoSync,
+  onClearCloudBackup,
 }) => {
   const [tab, setTab] = useState<"profile" | "data" | "feedback">("profile");
   const [searchQuery, setSearchQuery] = useState("");
@@ -888,6 +908,126 @@ export const DataControlCenterView: React.FC<DataControlCenterViewProps> = ({
 
         {tab === "data" && (
           <div className="space-y-5">
+            {/* Firebase Cloud Sync & Cross-Device Backup */}
+            <section
+              data-testid="firebase-hybrid-sync-panel"
+              className="rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-5 space-y-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-base font-semibold text-white flex items-center gap-2">
+                    {firebaseUser ? (
+                      <Cloud className="h-4 w-4 text-sky-400" />
+                    ) : (
+                      <CloudOff className="h-4 w-4 text-neutral-500" />
+                    )}
+                    <span>Firebase Cloud Sync &amp; Cross-Device Backup</span>
+                  </h2>
+                  <p className="mt-1 text-xs text-neutral-400">
+                    Local SQLite WAL stays authoritative offline; Cloud Firestore synchronizes conversations, projects, tasks, library metadata, and memory across devices with conflict resolution.
+                  </p>
+                </div>
+
+                {firebaseUser ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={syncStatus?.syncing}
+                      onClick={() => void onTriggerSync?.()}
+                      data-testid="firebase-sync-now-btn"
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-white px-3.5 py-1.5 text-xs font-semibold text-black hover:bg-neutral-200 disabled:opacity-50 cursor-pointer"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${syncStatus?.syncing ? "animate-spin" : ""}`} />
+                      <span>{syncStatus?.syncing ? "Syncing..." : "Sync Now"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void onSignOutGoogle?.()}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-neutral-700 bg-black px-3 py-1.5 text-xs text-neutral-200 hover:border-neutral-500 cursor-pointer"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                      <span>Sign Out</span>
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void onSignInGoogle?.()}
+                    data-testid="firebase-google-signin-btn"
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#2563eb] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#1d4ed8] cursor-pointer"
+                  >
+                    <LogIn className="h-3.5 w-3.5" />
+                    <span>Sign In with Google</span>
+                  </button>
+                )}
+              </div>
+
+              {firebaseUser ? (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                  <div className="rounded-xl border border-neutral-800 bg-black p-3 space-y-1">
+                    <div className="text-[11px] text-neutral-400">Connected Account</div>
+                    <div className="font-medium text-white truncate">
+                      {firebaseUser.displayName || firebaseUser.email || firebaseUser.uid}
+                    </div>
+                    {firebaseUser.email && (
+                      <div className="text-[11px] text-neutral-500 truncate">
+                        {firebaseUser.email}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="rounded-xl border border-neutral-800 bg-black p-3 space-y-1">
+                    <div className="text-[11px] text-neutral-400">Cloud Records &amp; Retries</div>
+                    <div className="font-mono text-white tabular-nums">
+                      {syncStatus?.cloudCounts.conversations ?? conversations.length} chats ·{" "}
+                      {syncStatus?.cloudCounts.projects ?? chatProjects.length} projects ·{" "}
+                      {syncStatus?.cloudCounts.tasks ?? tasks.length} tasks
+                    </div>
+                    <div className="text-[11px] text-neutral-500">
+                      {syncStatus?.lastSyncedAt
+                        ? `Last synced: ${new Date(syncStatus.lastSyncedAt).toLocaleString()}`
+                        : "Waiting for first cloud sync"}
+                      {syncStatus && syncStatus.pendingRetries > 0
+                        ? ` · ${syncStatus.pendingRetries} retry queued`
+                        : ""}
+                      {syncStatus && syncStatus.lastConflictCount > 0
+                        ? ` · ${syncStatus.lastConflictCount} conflicts merged`
+                        : ""}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-neutral-800 bg-black p-3 flex flex-col justify-between gap-2">
+                    <label className="flex items-center justify-between gap-2 cursor-pointer">
+                      <span className="font-medium text-white">Auto-Sync Changes</span>
+                      <input
+                        type="checkbox"
+                        checked={syncStatus?.autoSyncEnabled ?? true}
+                        onChange={(e) => onToggleAutoSync?.(e.target.checked)}
+                        className="h-4 w-4 accent-sky-500"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => void onClearCloudBackup?.()}
+                      className="self-start text-[11px] text-rose-400 hover:text-rose-300 cursor-pointer"
+                    >
+                      Delete Cloud Copy Only
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-xl border border-neutral-800 bg-black px-3.5 py-2.5 text-xs text-neutral-400">
+                  Local SQLite &amp; browser storage remain active even when signed out. Sign in with Google to enable encrypted multi-device Cloud Firestore backup and cross-device restore.
+                </div>
+              )}
+
+              {syncStatus?.lastError && (
+                <div className="rounded-xl border border-amber-500/35 bg-amber-950/25 px-3 py-2 text-xs text-amber-200">
+                  Sync paused/queued: {syncStatus.lastError}
+                </div>
+              )}
+            </section>
+
             {/* Long-Term Memory Manager */}
             <section className="rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
