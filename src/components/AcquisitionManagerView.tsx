@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
   AlertTriangle,
   ArchiveRestore,
+  BookOpen,
   CheckCircle2,
   Cpu,
   Database,
@@ -9,7 +11,9 @@ import {
   ExternalLink,
   FileCode2,
   FileUp,
+  FlaskConical,
   FolderArchive,
+  Gauge,
   HardDrive,
   Layers,
   Loader2,
@@ -22,11 +26,12 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import { authFetch } from "../utils/apiClient";
 
-type AcquisitionSubTab = "discover" | "datasets" | "models" | "storage";
+type AcquisitionSubTab = "discover" | "datasets" | "models" | "training" | "storage";
 
 interface DiscoveredFileEntry {
   url: string;
@@ -163,14 +168,98 @@ interface StorageBreakdown {
     datasetsRawBytes: number;
     datasetsFinetuneBytes: number;
     datasetsTrashBytes: number;
+    finetuneRunsBytes?: number;
     knowledgeFilesBytes: number;
     modelWeightsBytes: number;
+    runtimeBytes?: number;
     conversationsAndDbBytes: number;
   };
   totalManagedBytes: number;
   configuredQuotaMb: number;
+  remainingQuotaBytes?: number;
   diskFreeMb: number;
   diskTotalMb: number;
+}
+
+interface FineTuneHardwareReport {
+  pythonAvailable: boolean;
+  pythonVersion: string | null;
+  gpuAvailable: boolean;
+  gpuName: string | null;
+  cpuCores: number;
+  totalRamMb: number;
+  freeRamMb: number;
+  readyForLocalTraining: boolean;
+  blockingReasons: string[];
+  recommendedExternalEnvironment: string;
+}
+
+interface FineTuneRunRow {
+  id: string;
+  name: string;
+  baseModelId: string;
+  baseModelRepo: string;
+  method: string;
+  trainCount: number;
+  valCount: number;
+  trainPath: string;
+  valPath: string;
+  status: string;
+  resultingVersionId: string | null;
+  errorMessage: string | null;
+  createdAt: number;
+}
+
+interface ModelVersionRow {
+  id: string;
+  baseModelId: string;
+  versionTag: string;
+  format: string;
+  storagePath: string;
+  active: boolean;
+  evalScore: number | null;
+  notes: string;
+  createdAt: number;
+}
+
+interface SubjectCoverageRow {
+  id: string;
+  name: string;
+  gapLevel?: string;
+  recordCount: number;
+  datasetCount: number;
+  coveragePercent: number;
+}
+
+interface KnowledgeGapRow {
+  id: string;
+  subjectName: string;
+  queryText: string;
+  status: string;
+  hitCount: number;
+}
+
+interface AutonomousStatusSnapshot {
+  config: {
+    enabled: boolean;
+    intervalMinutes: number;
+    maxSingleDownloadMb: number;
+  };
+  running: boolean;
+  lastRunAt: number | null;
+  lastSummary: string | null;
+}
+
+interface EvaluationRunRow {
+  id: string;
+  mode: string;
+  totalQuestions: number;
+  retrievalAccuracy: number;
+  factualCorrectness: number;
+  calculationAccuracy: number;
+  offlineSuccessRate: number;
+  sourceQuality: number;
+  createdAt: number;
 }
 
 interface OverviewPayload {
@@ -296,8 +385,61 @@ export const AcquisitionManagerView: React.FC<AcquisitionManagerViewProps> = ({
   const [modelFormatFilter, setModelFormatFilter] = useState<"all" | "GGUF" | "MLC-WebGPU" | "Safetensors">("all");
   const [pendingApprovalModel, setPendingApprovalModel] = useState<CatalogedModel | null>(null);
 
-  // Quota state
-  const [quotaInputMb, setQuotaInputMb] = useState("4096");
+  // Quota & Training/Autonomy state
+  const [quotaInputMb, setQuotaInputMb] = useState("2048");
+  const [ftHardware, setFtHardware] = useState<FineTuneHardwareReport | null>(null);
+  const [ftRuns, setFtRuns] = useState<FineTuneRunRow[]>([]);
+  const [modelVersions, setModelVersions] = useState<ModelVersionRow[]>([]);
+  const [subjects, setSubjects] = useState<SubjectCoverageRow[]>([]);
+  const [gaps, setGaps] = useState<KnowledgeGapRow[]>([]);
+  const [autoStatus, setAutoStatus] = useState<AutonomousStatusSnapshot | null>(null);
+  const [evalRuns, setEvalRuns] = useState<EvaluationRunRow[]>([]);
+  const [ftRunName, setFtRunName] = useState("AETHER 2GB Multi-Domain SFT");
+  const [ftBaseModelId, setFtBaseModelId] = useState("qwen2.5-0.5b-instruct-q4_k_m");
+  const [ftMethod, setFtMethod] = useState<"LoRA" | "QLoRA">("QLoRA");
+  const [importVersionTag, setImportVersionTag] = useState("v1.1-colab-sft");
+  const [importFormat, setImportFormat] = useState<"GGUF" | "LoRA-Adapter">("GGUF");
+  const importModelInputRef = useRef<HTMLInputElement | null>(null);
+
+  const loadTrainingState = useCallback(async () => {
+    try {
+      const [ftRes, subRes, gapRes, autoRes, evalRes] = await Promise.all([
+        authFetch("/api/acquisition/finetune/runs"),
+        authFetch("/api/acquisition/subjects"),
+        authFetch("/api/acquisition/gaps"),
+        authFetch("/api/acquisition/autonomous/status"),
+        authFetch("/api/acquisition/evaluations"),
+      ]);
+      if (ftRes.ok) {
+        const d = (await ftRes.json()) as {
+          hardware?: FineTuneHardwareReport;
+          runs?: FineTuneRunRow[];
+          versions?: ModelVersionRow[];
+        };
+        if (d.hardware) setFtHardware(d.hardware);
+        if (Array.isArray(d.runs)) setFtRuns(d.runs);
+        if (Array.isArray(d.versions)) setModelVersions(d.versions);
+      }
+      if (subRes.ok) {
+        const d = (await subRes.json()) as { subjects?: SubjectCoverageRow[] };
+        if (Array.isArray(d.subjects)) setSubjects(d.subjects);
+      }
+      if (gapRes.ok) {
+        const d = (await gapRes.json()) as { gaps?: KnowledgeGapRow[] };
+        if (Array.isArray(d.gaps)) setGaps(d.gaps);
+      }
+      if (autoRes.ok) {
+        const d = (await autoRes.json()) as AutonomousStatusSnapshot;
+        if (d.config) setAutoStatus(d);
+      }
+      if (evalRes.ok) {
+        const d = (await evalRes.json()) as { runs?: EvaluationRunRow[] };
+        if (Array.isArray(d.runs)) setEvalRuns(d.runs);
+      }
+    } catch {
+      // Non-blocking supplementary intelligence panel refresh
+    }
+  }, []);
 
   const loadOverview = useCallback(async () => {
     try {
@@ -307,7 +449,7 @@ export const AcquisitionManagerView: React.FC<AcquisitionManagerViewProps> = ({
         throw new Error(data.error || "Failed to load acquisition system state.");
       }
       setOverview(data);
-      setQuotaInputMb(String(data.quotaMb || 4096));
+      setQuotaInputMb(String(data.quotaMb || 2048));
     } catch (err) {
       setNotice({
         kind: "error",
@@ -320,7 +462,8 @@ export const AcquisitionManagerView: React.FC<AcquisitionManagerViewProps> = ({
 
   useEffect(() => {
     void loadOverview();
-  }, [loadOverview]);
+    void loadTrainingState();
+  }, [loadOverview, loadTrainingState]);
 
   useEffect(() => {
     const hasActive = (overview?.library.activeDownloads.length ?? 0) > 0;
@@ -679,8 +822,191 @@ export const AcquisitionManagerView: React.FC<AcquisitionManagerViewProps> = ({
     }
   };
 
+  const handlePrepareFineTune = async () => {
+    setBusyAction("ft-prepare");
+    setNotice(null);
+    try {
+      const repoMap: Record<string, string> = {
+        "qwen2.5-0.5b-instruct-q4_k_m": "Qwen/Qwen2.5-0.5B-Instruct",
+        "qwen2.5-1.5b-instruct-q4_k_m": "Qwen/Qwen2.5-1.5B-Instruct",
+        "qwen2.5-coder-1.5b-instruct-q4_k_m": "Qwen/Qwen2.5-Coder-1.5B-Instruct",
+        "llama-3.2-1b-instruct-q4_k_m": "meta-llama/Llama-3.2-1B-Instruct",
+        "smollm2-360m-instruct-q8_0": "HuggingFaceTB/SmolLM2-360M-Instruct",
+      };
+      const resp = await authFetch("/api/acquisition/finetune/prepare", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: ftRunName,
+          baseModelId: ftBaseModelId,
+          baseModelRepo: repoMap[ftBaseModelId] || "Qwen/Qwen2.5-0.5B-Instruct",
+          method: ftMethod,
+          maxExamples: 8000,
+        }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        prepReport?: { trainCount: number; valCount: number; duplicatesRemoved: number };
+        error?: string;
+      };
+      if (!resp.ok || !data.ok) throw new Error(data.error || "SFT dataset preparation failed.");
+      setNotice({
+        kind: "ok",
+        text: `Prepared deduplicated SFT split (${data.prepReport?.trainCount ?? 0} train, ${data.prepReport?.valCount ?? 0} val, ${data.prepReport?.duplicatesRemoved ?? 0} dupes removed). Ready for GPU/Colab export.`,
+      });
+      await Promise.all([loadOverview(), loadTrainingState()]);
+    } catch (err) {
+      setNotice({ kind: "error", text: err instanceof Error ? err.message : "SFT prep failed." });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleStartFineTune = async (runId: string) => {
+    setBusyAction(`ft-start:${runId}`);
+    setNotice(null);
+    try {
+      const resp = await authFetch(`/api/acquisition/finetune/runs/${runId}/start`, { method: "POST" });
+      const data = (await resp.json()) as { ok?: boolean; blocked?: boolean; message?: string; error?: string };
+      setNotice({
+        kind: data.ok ? "ok" : "error",
+        text: data.message || data.error || "Checked local fine-tuning execution.",
+      });
+      await loadTrainingState();
+    } catch (err) {
+      setNotice({ kind: "error", text: err instanceof Error ? err.message : "Start failed." });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleImportModelArtifact = async (file: File) => {
+    setBusyAction("import-model");
+    setNotice(null);
+    try {
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      }
+      const base64Data = btoa(bin);
+      const resp = await authFetch("/api/acquisition/versions/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: importVersionTag,
+          baseModelId: ftBaseModelId,
+          format: importFormat,
+          fileName: file.name,
+          base64Data,
+          activate: false,
+        }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; message?: string; error?: string };
+      if (!resp.ok || !data.ok) throw new Error(data.error || "Model import failed.");
+      setNotice({ kind: "ok", text: data.message || "Imported fine-tuned model version safely." });
+      await Promise.all([loadOverview(), loadTrainingState()]);
+    } catch (err) {
+      setNotice({ kind: "error", text: err instanceof Error ? err.message : "Import failed." });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleVersionAction = async (action: "activate" | "rollback", versionId?: string, baseModelId?: string) => {
+    setBusyAction(`ver:${action}`);
+    setNotice(null);
+    try {
+      const resp = await authFetch(`/api/acquisition/versions/${action}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ versionId, baseModelId }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; message?: string; error?: string };
+      if (!resp.ok || !data.ok) throw new Error(data.error || "Version action failed.");
+      setNotice({ kind: "ok", text: data.message || "Updated model version." });
+      await loadTrainingState();
+    } catch (err) {
+      setNotice({ kind: "error", text: err instanceof Error ? err.message : "Version update failed." });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleToggleAutonomous = async (enabled: boolean) => {
+    setBusyAction("auto-cfg");
+    try {
+      const resp = await authFetch("/api/acquisition/autonomous/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; status?: AutonomousStatusSnapshot };
+      if (data.status) setAutoStatus(data.status);
+      setNotice({ kind: "ok", text: `Autonomous knowledge expansion ${enabled ? "enabled" : "paused"}.` });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRunAutonomousCycle = async () => {
+    setBusyAction("auto-run");
+    setNotice(null);
+    try {
+      const resp = await authFetch("/api/acquisition/autonomous/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ autoSelectSubjectGap: true }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; message?: string; summary?: string; error?: string };
+      setNotice({
+        kind: data.ok ? "ok" : "error",
+        text: data.summary || data.message || data.error || "Autonomous acquisition cycle finished.",
+      });
+      await Promise.all([loadOverview(), loadTrainingState()]);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRunEvaluation = async () => {
+    setBusyAction("eval");
+    setNotice(null);
+    try {
+      const resp = await authFetch("/api/acquisition/evaluate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "offline", testLocalLlmSample: true, maxLocalLlmProbes: 3 }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        offlineSuccessRate?: number;
+        retrievalAccuracy?: number;
+        calculationAccuracy?: number;
+        totalQuestions?: number;
+        error?: string;
+      };
+      if (!resp.ok || !data.ok) throw new Error(data.error || "Evaluation failed.");
+      setNotice({
+        kind: "ok",
+        text: `Evaluation complete (${data.totalQuestions ?? 0} checks): ${data.offlineSuccessRate ?? 0}% offline success, ${data.retrievalAccuracy ?? 0}% retrieval, ${data.calculationAccuracy ?? 0}% math accuracy.`,
+      });
+      await loadTrainingState();
+    } catch (err) {
+      setNotice({ kind: "error", text: err instanceof Error ? err.message : "Evaluation failed." });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const storage = overview?.library.storage;
   const hw = overview?.hostHardware;
+  const quotaMbVal = overview?.quotaMb ?? 2048;
+  const totalBytesVal = storage?.totalManagedBytes ?? 0;
+  const remainingBytesVal =
+    storage?.remainingQuotaBytes ?? Math.max(0, quotaMbVal * 1024 * 1024 - totalBytesVal);
+  const quotaUsedPct = Math.min(100, Math.round((totalBytesVal / (quotaMbVal * 1024 * 1024)) * 100));
 
   return (
     <div className="flex flex-1 flex-col overflow-y-auto bg-black text-neutral-100 p-4 sm:p-6">
@@ -704,21 +1030,31 @@ export const AcquisitionManagerView: React.FC<AcquisitionManagerViewProps> = ({
             </div>
           </div>
           <div className="rounded-xl border border-neutral-800 bg-[#0d0d0f] p-3.5">
-            <div className="text-[11px] uppercase tracking-wider text-neutral-500">Pretrained Models</div>
-            <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-white">
-              {fmtNum(overview?.models.length ?? 0)}
+            <div className="text-[11px] uppercase tracking-wider text-neutral-500">Offline AI Runtime</div>
+            <div className="mt-1 font-mono text-sm font-semibold text-white truncate">
+              {hw?.activeLocalModelName || "No Local Weights Active"}
             </div>
-            <div className="mt-0.5 font-mono text-[11px] tabular-nums text-sky-400">
-              {hw ? `${hw.freeRamMb} MB free RAM` : "Inspecting host..."}
+            <div className="mt-1 font-mono text-[11px] tabular-nums text-sky-400">
+              {hw
+                ? `${hw.runtimeAvailable ? "llama.cpp ready" : "runtime missing"} · ${hw.freeRamMb} MB free RAM`
+                : "Inspecting host..."}
             </div>
           </div>
           <div className="rounded-xl border border-neutral-800 bg-[#0d0d0f] p-3.5">
-            <div className="text-[11px] uppercase tracking-wider text-neutral-500">Managed Storage</div>
+            <div className="text-[11px] uppercase tracking-wider text-neutral-500">Managed Storage (2GB Cap)</div>
             <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-white">
-              {fmtBytes(storage?.totalManagedBytes ?? 0)}
+              {fmtBytes(totalBytesVal)} <span className="text-xs text-neutral-500">/ {quotaMbVal} MB</span>
             </div>
-            <div className="mt-0.5 font-mono text-[11px] tabular-nums text-neutral-400">
-              Quota {overview?.quotaMb ?? 4096} MB · Disk {hw ? `${Math.round(hw.freeDiskMb / 1024)} GB` : "--"} free
+            <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-neutral-800">
+              <div
+                className={`h-full transition-all ${
+                  quotaUsedPct > 90 ? "bg-amber-400" : "bg-emerald-400"
+                }`}
+                style={{ width: `${quotaUsedPct}%` }}
+              />
+            </div>
+            <div className="mt-1 font-mono text-[11px] tabular-nums text-neutral-400">
+              {fmtBytes(remainingBytesVal)} remaining ({quotaUsedPct}%)
             </div>
           </div>
         </div>
@@ -731,6 +1067,7 @@ export const AcquisitionManagerView: React.FC<AcquisitionManagerViewProps> = ({
                 { id: "discover", label: "Discover Repositories", icon: Search },
                 { id: "datasets", label: "Open Training Datasets", icon: Database },
                 { id: "models", label: "Pretrained Model Library", icon: Cpu },
+                { id: "training", label: "Training, Eval & Autonomy", icon: FlaskConical },
                 { id: "storage", label: "Queue, Storage & Backups", icon: HardDrive },
               ] as const
             ).map((tab) => {
@@ -755,7 +1092,10 @@ export const AcquisitionManagerView: React.FC<AcquisitionManagerViewProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => void loadOverview()}
+            onClick={() => {
+              void loadOverview();
+              void loadTrainingState();
+            }}
             className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-800 bg-[#0d0d0f] px-2.5 py-1.5 text-xs text-neutral-300 hover:border-neutral-600 hover:text-white cursor-pointer"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -1454,7 +1794,329 @@ export const AcquisitionManagerView: React.FC<AcquisitionManagerViewProps> = ({
           </div>
         )}
 
-        {/* TAB 4: QUEUE, STORAGE & BACKUPS */}
+        {/* TAB 4: TRAINING, EVALUATION & AUTONOMOUS EXPANSION */}
+        {subTab === "training" && (
+          <div className="space-y-4">
+            {/* Honesty Banner & Hardware Compatibility */}
+            <div className="rounded-xl border border-neutral-800 bg-[#0d0d0f] p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <FlaskConical className="h-4 w-4 text-sky-400" />
+                  <h3 className="text-xs font-semibold text-white">
+                    SFT Dataset Preparation, Colab/GPU Export & Real Fine-Tuning Compatibility
+                  </h3>
+                </div>
+                <span
+                  className={`rounded-full border px-2.5 py-0.5 font-mono text-[10px] ${
+                    ftHardware?.readyForLocalTraining
+                      ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                      : "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                  }`}
+                >
+                  {ftHardware?.readyForLocalTraining ? "Local GPU Training Ready" : "CPU-Only Host · External GPU Recommended"}
+                </span>
+              </div>
+              <p className="text-[11px] text-neutral-400">
+                AETHER separates <strong className="text-neutral-200">RAG indexing</strong>,{" "}
+                <strong className="text-neutral-200">SFT JSONL preparation</strong> (train.jsonl / val.jsonl), and{" "}
+                <strong className="text-neutral-200">neural model-weight training</strong>. SFT files prepare and deduplicate real QA examples locally without claiming weights changed unless a real LoRA/QLoRA run completes.
+              </p>
+              {ftHardware && !ftHardware.readyForLocalTraining && (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-950/20 px-3 py-2 text-[11px] text-amber-200 space-y-1">
+                  <div className="font-semibold">Local Training Hardware/Package Check:</div>
+                  <ul className="list-disc pl-4 space-y-0.5">
+                    {ftHardware.blockingReasons.map((r) => (
+                      <li key={r}>{r}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-2 pt-1">
+                <input
+                  type="text"
+                  value={ftRunName}
+                  onChange={(e) => setFtRunName(e.target.value)}
+                  placeholder="SFT run name..."
+                  className="rounded-lg border border-neutral-800 bg-black px-3 py-1.5 text-xs text-white"
+                />
+                <select
+                  value={ftBaseModelId}
+                  onChange={(e) => setFtBaseModelId(e.target.value)}
+                  className="rounded-lg border border-neutral-800 bg-black px-3 py-1.5 text-xs text-neutral-200"
+                >
+                  <option value="qwen2.5-0.5b-instruct-q4_k_m">Qwen 2.5 0.5B Instruct</option>
+                  <option value="qwen2.5-1.5b-instruct-q4_k_m">Qwen 2.5 1.5B Instruct</option>
+                  <option value="qwen2.5-coder-1.5b-instruct-q4_k_m">Qwen 2.5 Coder 1.5B</option>
+                  <option value="llama-3.2-1b-instruct-q4_k_m">Llama 3.2 1B Instruct</option>
+                  <option value="smollm2-360m-instruct-q8_0">SmolLM2 360M Instruct</option>
+                </select>
+                <select
+                  value={ftMethod}
+                  onChange={(e) => setFtMethod(e.target.value === "LoRA" ? "LoRA" : "QLoRA")}
+                  className="rounded-lg border border-neutral-800 bg-black px-3 py-1.5 text-xs text-neutral-200"
+                >
+                  <option value="QLoRA">QLoRA (4-bit NF4 LoRA)</option>
+                  <option value="LoRA">LoRA (FP16/BF16)</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={busyAction === "ft-prepare"}
+                  onClick={() => void handlePrepareFineTune()}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-500/50 bg-sky-500/15 px-3 py-1.5 text-xs font-medium text-sky-200 hover:bg-sky-500/25 cursor-pointer"
+                >
+                  {busyAction === "ft-prepare" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                  <span>Prepare SFT Split (train/val.jsonl)</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Prepared SFT Runs + Colab Export & Model Import/Versions */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="rounded-xl border border-neutral-800 bg-[#0d0d0f] p-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-semibold text-white">Prepared SFT Training Runs</h4>
+                  <span className="font-mono text-[11px] text-neutral-500">{ftRuns.length} run(s)</span>
+                </div>
+                <div className="space-y-2 max-h-64 overflow-y-auto">
+                  {ftRuns.length === 0 ? (
+                    <div className="rounded-lg border border-neutral-800 bg-black p-3 text-xs text-neutral-500">
+                      No SFT training runs prepared yet. Click Prepare SFT Split above after downloading datasets.
+                    </div>
+                  ) : (
+                    ftRuns.map((run) => (
+                      <div key={run.id} className="rounded-lg border border-neutral-800 bg-black p-3 space-y-1.5 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-white truncate">{run.name}</span>
+                          <span className="rounded border border-neutral-700 px-1.5 py-0.5 font-mono text-[10px] text-sky-300">
+                            {run.status}
+                          </span>
+                        </div>
+                        <div className="font-mono text-[10px] text-neutral-400">
+                          {run.method} · {run.baseModelId} · train={fmtNum(run.trainCount)} · val={fmtNum(run.valCount)}
+                        </div>
+                        {run.errorMessage && (
+                          <div className="text-[11px] text-amber-300">{run.errorMessage}</div>
+                        )}
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          <a
+                            href={`/api/acquisition/finetune/runs/${run.id}/export.zip`}
+                            className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] text-emerald-200 hover:bg-emerald-500/25"
+                          >
+                            <FolderArchive className="h-3 w-3" />
+                            <span>Export Colab / GPU Bundle (.zip)</span>
+                          </a>
+                          <button
+                            type="button"
+                            disabled={Boolean(busyAction)}
+                            onClick={() => void handleStartFineTune(run.id)}
+                            className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] text-sky-200 hover:bg-sky-500/25 cursor-pointer"
+                          >
+                            <Play className="h-3 w-3" />
+                            <span>Run Local Check</span>
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-neutral-800 bg-[#0d0d0f] p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-semibold text-white">Model Versions, Import & Safe Rollback</h4>
+                  <button
+                    type="button"
+                    disabled={Boolean(busyAction)}
+                    onClick={() => void handleVersionAction("rollback", undefined, ftBaseModelId)}
+                    className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 px-2 py-1 text-[10px] text-amber-200 cursor-pointer"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    <span>Rollback Baseline</span>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-neutral-800 bg-black p-2.5">
+                  <input
+                    type="text"
+                    value={importVersionTag}
+                    onChange={(e) => setImportVersionTag(e.target.value)}
+                    placeholder="Version tag (e.g. v1.1-colab)"
+                    className="w-36 rounded border border-neutral-800 bg-[#0d0d0f] px-2 py-1 text-[11px] text-white"
+                  />
+                  <select
+                    value={importFormat}
+                    onChange={(e) => setImportFormat(e.target.value === "LoRA-Adapter" ? "LoRA-Adapter" : "GGUF")}
+                    className="rounded border border-neutral-800 bg-[#0d0d0f] px-2 py-1 text-[11px] text-neutral-200"
+                  >
+                    <option value="GGUF">GGUF Weights</option>
+                    <option value="LoRA-Adapter">LoRA Adapter (.zip/.safetensors)</option>
+                  </select>
+                  <input
+                    ref={importModelInputRef}
+                    type="file"
+                    accept=".gguf,.zip,.safetensors,.bin,.json"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void handleImportModelArtifact(f);
+                      e.target.value = "";
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={busyAction === "import-model"}
+                    onClick={() => importModelInputRef.current?.click()}
+                    className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] text-sky-200 cursor-pointer"
+                  >
+                    <Upload className="h-3 w-3" />
+                    <span>Import Trained Model</span>
+                  </button>
+                </div>
+
+                <div className="space-y-1.5 max-h-44 overflow-y-auto">
+                  {modelVersions.length === 0 ? (
+                    <div className="text-[11px] text-neutral-500">No model version checkpoints registered yet.</div>
+                  ) : (
+                    modelVersions.map((v) => (
+                      <div key={v.id} className="flex items-center justify-between gap-2 rounded-lg border border-neutral-800 bg-black px-3 py-2 text-[11px]">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono font-semibold text-white">{v.versionTag}</span>
+                            <span className="text-neutral-500">{v.format}</span>
+                            {v.active && (
+                              <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                                ACTIVE
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-neutral-500 truncate">{v.notes}</div>
+                        </div>
+                        {!v.active && (
+                          <button
+                            type="button"
+                            onClick={() => void handleVersionAction("activate", v.id, v.baseModelId)}
+                            className="rounded border border-sky-500/40 bg-sky-500/15 px-2 py-1 text-[10px] text-sky-200 shrink-0 cursor-pointer"
+                          >
+                            Activate
+                          </button>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Autonomous Expansion + Evaluation Benchmark + Domain Coverage */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="rounded-xl border border-neutral-800 bg-[#0d0d0f] p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Activity className="h-4 w-4 text-sky-400" />
+                    <h4 className="text-xs font-semibold text-white">Autonomous Knowledge Expansion</h4>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={Boolean(busyAction)}
+                      onClick={() => void handleToggleAutonomous(!autoStatus?.config.enabled)}
+                      className={`rounded border px-2.5 py-1 text-[11px] cursor-pointer ${
+                        autoStatus?.config.enabled
+                          ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-200"
+                          : "border-neutral-700 bg-black text-neutral-300"
+                      }`}
+                    >
+                      {autoStatus?.config.enabled ? "Auto: ON" : "Auto: OFF"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(busyAction)}
+                      onClick={() => void handleRunAutonomousCycle()}
+                      className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] text-sky-200 cursor-pointer"
+                    >
+                      <Play className="h-3 w-3" />
+                      <span>Acquire Next Gap</span>
+                    </button>
+                  </div>
+                </div>
+                <div className="text-[11px] text-neutral-400">
+                  {autoStatus?.lastSummary || "Safely respects 2048 MB quota, license checks, and duplicate hashes."}
+                </div>
+                <div className="space-y-1 max-h-40 overflow-y-auto">
+                  <div className="text-[10px] uppercase tracking-wider text-neutral-500">
+                    Open Knowledge Gaps ({gaps.length})
+                  </div>
+                  {gaps.slice(0, 6).map((g) => (
+                    <div key={g.id} className="flex items-center justify-between rounded border border-neutral-800 bg-black px-2.5 py-1.5 text-[11px]">
+                      <span className="text-neutral-200 truncate">{g.queryText}</span>
+                      <span className="font-mono text-[10px] text-neutral-500 shrink-0 ml-2">{g.status}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-neutral-800 bg-[#0d0d0f] p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Gauge className="h-4 w-4 text-emerald-400" />
+                    <h4 className="text-xs font-semibold text-white">Offline Intelligence Benchmark</h4>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busyAction === "eval"}
+                    onClick={() => void handleRunEvaluation()}
+                    className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] text-emerald-200 cursor-pointer"
+                  >
+                    {busyAction === "eval" ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}
+                    <span>Run Benchmark</span>
+                  </button>
+                </div>
+                <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                  {evalRuns.length === 0 ? (
+                    <div className="text-[11px] text-neutral-500">No evaluations executed yet. Click Run Benchmark.</div>
+                  ) : (
+                    evalRuns.slice(0, 5).map((er) => (
+                      <div key={er.id} className="flex items-center justify-between rounded border border-neutral-800 bg-black px-3 py-2 font-mono text-[11px]">
+                        <span className="text-neutral-300">
+                          {er.mode} · {er.totalQuestions} Qs · retrieval {er.retrievalAccuracy}%
+                        </span>
+                        <span className="text-emerald-300">
+                          {er.offlineSuccessRate}% offline · {er.calculationAccuracy}% math
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Subject & Domain Coverage */}
+            <div className="rounded-xl border border-neutral-800 bg-[#0d0d0f] p-4 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <BookOpen className="h-4 w-4 text-sky-400" />
+                  <h4 className="text-xs font-semibold text-white">Domain & Subject Knowledge Coverage ({subjects.length} domains)</h4>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+                {subjects.map((sub) => (
+                  <div key={sub.id} className="rounded-lg border border-neutral-800 bg-black p-2.5 space-y-1">
+                    <div className="text-[11px] font-medium text-white truncate">{sub.name}</div>
+                    <div className="flex items-center justify-between font-mono text-[10px] text-neutral-400">
+                      <span>{fmtNum(sub.recordCount)} rec</span>
+                      <span className={sub.coveragePercent > 0 ? "text-emerald-400" : "text-neutral-500"}>
+                        {sub.coveragePercent}%
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 5: QUEUE, STORAGE & BACKUPS */}
         {subTab === "storage" && (
           <div className="space-y-4">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1462,16 +2124,18 @@ export const AcquisitionManagerView: React.FC<AcquisitionManagerViewProps> = ({
                 <div className="flex items-center justify-between">
                   <h3 className="text-xs font-semibold text-white">Separated Managed Storage Breakdown</h3>
                   <span className="font-mono text-[11px] text-neutral-400">
-                    Total {fmtBytes(storage?.totalManagedBytes ?? 0)}
+                    {fmtBytes(totalBytesVal)} / {quotaMbVal} MB ({fmtBytes(remainingBytesVal)} free)
                   </span>
                 </div>
                 <div className="space-y-2 font-mono text-xs tabular-nums">
                   {[
-                    { label: "Raw Datasets (.aether-data/datasets/raw)", bytes: storage?.categories?.datasetsRawBytes ?? 0 },
+                    { label: "Raw & Extracted Datasets (.aether-data/datasets/raw)", bytes: storage?.categories?.datasetsRawBytes ?? 0 },
                     { label: "Prepared SFT JSONL (No weight changes)", bytes: storage?.categories?.datasetsFinetuneBytes ?? 0 },
+                    { label: "SFT Training Runs & Bundles", bytes: storage?.categories?.finetuneRunsBytes ?? 0 },
                     { label: "Knowledge Files", bytes: storage?.categories?.knowledgeFilesBytes ?? 0 },
-                    { label: "SQLite Brain & Conversations DB", bytes: storage?.categories?.conversationsAndDbBytes ?? 0 },
-                    { label: "Local Model Weights (GGUF)", bytes: storage?.categories?.modelWeightsBytes ?? 0 },
+                    { label: "SQLite Brain DB + WAL Index", bytes: storage?.categories?.conversationsAndDbBytes ?? 0 },
+                    { label: "Local Model Weights (GGUF / Versions)", bytes: storage?.categories?.modelWeightsBytes ?? 0 },
+                    { label: "Local Runtime Binaries (.aether-runtime)", bytes: storage?.categories?.runtimeBytes ?? 0 },
                     { label: "Soft-Deleted Trash", bytes: storage?.categories?.datasetsTrashBytes ?? 0 },
                   ].map((item) => (
                     <div key={item.label} className="flex items-center justify-between rounded border border-neutral-800 bg-black px-3 py-2">

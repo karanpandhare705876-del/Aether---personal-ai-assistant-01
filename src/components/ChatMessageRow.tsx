@@ -530,13 +530,13 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
         {/* Verified Web Sources */}
         {msg.sources && msg.sources.length > 0 && (
           <div className="mt-3 border-t border-neutral-800 pt-2.5 flex flex-wrap gap-2">
-            {msg.sources.map((src) => {
+            {msg.sources.map((src, idx) => {
               const meta = [src.source, src.publishedAt]
                 .filter(Boolean)
                 .join(" · ");
               return (
                 <a
-                  key={src.uri}
+                  key={`${src.uri}-${idx}`}
                   href={src.uri}
                   target="_blank"
                   rel="noopener noreferrer"

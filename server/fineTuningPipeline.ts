@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import JSZip from "jszip";
 import {
   getAetherDatabase,
   getOpenDatasetById,
@@ -14,6 +15,8 @@ import {
   type DbFineTuneRunRow,
   type DbModelVersionRow,
 } from "./database.ts";
+import { getManagedStorageBreakdown } from "./datasetManager.ts";
+import { verifyGgufFileHeader } from "./localLlmManager.ts";
 
 export interface TrainingHardwareReport {
   checkedAt: number;
@@ -737,5 +740,233 @@ export function activateOrRollbackModelVersion(params: {
       params.action === "rollback"
         ? `Rolled back active version pointer to ${target.versionTag}.`
         : `Activated model version ${target.versionTag}.`,
+  };
+}
+
+export async function exportFineTuneBundleZip(runId: string): Promise<{
+  buffer: Buffer;
+  fileName: string;
+  run: DbFineTuneRunRow;
+}> {
+  const run = listFineTuneRuns(100).find((r) => r.id === runId);
+  if (!run) {
+    throw new Error(`Fine-tuning run '${runId}' not found.`);
+  }
+  if (!fs.existsSync(run.trainPath) || !fs.existsSync(run.valPath)) {
+    throw new Error("Prepared train.jsonl or val.jsonl missing on disk.");
+  }
+
+  let parsedCfg: Record<string, unknown> = {};
+  try {
+    parsedCfg = JSON.parse(run.configJson || "{}") as Record<string, unknown>;
+  } catch {
+    parsedCfg = {};
+  }
+
+  const colabNotebook = {
+    nbformat: 4,
+    nbformat_minor: 0,
+    metadata: {
+      colab: { provenance: [], gpuType: "T4" },
+      kernelspec: { name: "python3", display_name: "Python 3" },
+      accelerator: "GPU",
+    },
+    cells: [
+      {
+        cell_type: "markdown",
+        metadata: {},
+        source: [
+          `# AETHER ${run.method} Fine-Tuning Notebook (${run.baseModelId})\n`,
+          `- Run ID: \`${run.id}\`\n`,
+          `- Base Model Repo: \`${run.baseModelRepo}\`\n`,
+          `- Train examples: ${run.trainCount} | Validation examples: ${run.valCount}\n`,
+          `\nUpload \`train.jsonl\`, \`val.jsonl\`, and \`train_lora.py\` from this bundle (or mount Drive) and execute the cells below on a Colab T4/L4 GPU.`,
+        ],
+      },
+      {
+        cell_type: "code",
+        metadata: {},
+        execution_count: null,
+        outputs: [],
+        source: [
+          "!nvidia-smi\n",
+          "!pip install -q torch transformers peft bitsandbytes accelerate datasets\n",
+        ],
+      },
+      {
+        cell_type: "code",
+        metadata: {},
+        execution_count: null,
+        outputs: [],
+        source: [
+          "import os\n",
+          "assert os.path.exists('train.jsonl') and os.path.exists('val.jsonl'), 'Upload train.jsonl & val.jsonl from bundle first'\n",
+          "!python3 train_lora.py\n",
+        ],
+      },
+      {
+        cell_type: "code",
+        metadata: {},
+        execution_count: null,
+        outputs: [],
+        source: [
+          "import shutil\n",
+          `shutil.make_archive('aether_lora_adapter_${run.id}', 'zip', '${path.basename(run.outputDir) || "output"}')\n`,
+          `print('Export ready: aether_lora_adapter_${run.id}.zip — upload back into AETHER Model Import panel.')\n`,
+        ],
+      },
+    ],
+  };
+
+  const portablePy = fs.existsSync(run.scriptPath)
+    ? fs
+        .readFileSync(run.scriptPath, "utf8")
+        .replace(JSON.stringify(run.trainPath), JSON.stringify("train.jsonl"))
+        .replace(JSON.stringify(run.valPath), JSON.stringify("val.jsonl"))
+        .replace(JSON.stringify(run.outputDir), JSON.stringify("./output"))
+    : "";
+
+  const readme = [
+    `# AETHER External GPU / Google Colab Training Bundle`,
+    `Run ID: ${run.id}`,
+    `Name: ${run.name}`,
+    `Base Model: ${run.baseModelRepo} (${run.baseModelId})`,
+    `Method: ${run.method}`,
+    `Train rows: ${run.trainCount} | Validation rows: ${run.valCount}`,
+    ``,
+    `## Steps`,
+    `1. Open Google Colab (https://colab.research.google.com) -> Runtime -> Change runtime type -> T4 GPU.`,
+    `2. Upload AETHER_Colab_FineTune.ipynb, train.jsonl, val.jsonl, and train_lora.py.`,
+    `3. Run all cells. Resulting LoRA adapter + metrics.json will be saved under ./output/adapter.`,
+    `4. Import the fine-tuned adapter ZIP or converted GGUF file back into AETHER via Training & Versions -> Import Fine-Tuned Model.`,
+  ].join("\n");
+
+  const zip = new JSZip();
+  zip.file("train.jsonl", fs.readFileSync(run.trainPath));
+  zip.file("val.jsonl", fs.readFileSync(run.valPath));
+  if (portablePy) zip.file("train_lora.py", portablePy);
+  zip.file("training_config.json", JSON.stringify(parsedCfg, null, 2));
+  zip.file("AETHER_Colab_FineTune.ipynb", JSON.stringify(colabNotebook, null, 2));
+  zip.file("README.md", readme);
+
+  const buffer = await zip.generateAsync({
+    type: "nodebuffer",
+    compression: "DEFLATE",
+    compressionOptions: { level: 6 },
+  });
+
+  return {
+    buffer,
+    fileName: `aether-colab-bundle-${run.id}.zip`,
+    run,
+  };
+}
+
+export async function importFineTunedModelVersion(params: {
+  name: string;
+  baseModelId: string;
+  baseModelRepo?: string;
+  format: "GGUF" | "LoRA-Adapter";
+  fileName: string;
+  base64Data?: string;
+  evalScore?: number | null;
+  runId?: string | null;
+  notes?: string;
+  activate?: boolean;
+}): Promise<{
+  ok: boolean;
+  version: DbModelVersionRow;
+  sha256: string;
+  bytes: number;
+  message: string;
+}> {
+  const cleanFileName = path.basename(params.fileName.trim() || "model-artifact.bin").replace(/[^a-zA-Z0-9._-]/g, "_");
+  if (!params.base64Data) {
+    throw new Error("Encoded artifact payload (base64Data) is required for fine-tuned model import.");
+  }
+  const buf = Buffer.from(params.base64Data, "base64");
+  if (buf.byteLength < 16) {
+    throw new Error("Uploaded fine-tuned model artifact is empty or corrupted.");
+  }
+
+  const storage = getManagedStorageBreakdown();
+  if (storage.totalManagedBytes + buf.byteLength > storage.configuredQuotaMb * 1024 * 1024) {
+    throw new Error(
+      `Import rejected: 2048 MB managed storage quota exceeded (${(storage.remainingQuotaBytes / (1024 * 1024)).toFixed(1)} MB remaining).`
+    );
+  }
+
+  const modelsBase = process.env.AETHER_MODELS_DIR?.trim()
+    ? path.resolve(process.env.AETHER_MODELS_DIR.trim())
+    : path.resolve(process.cwd(), ".aether-models");
+  const versionId = `mver-${params.baseModelId.slice(0, 24)}-${crypto.randomBytes(3).toString("hex")}`;
+  const targetDir = path.resolve(modelsBase, "weights", "versions", versionId);
+  fs.mkdirSync(targetDir, { recursive: true });
+  const targetPath = path.resolve(targetDir, cleanFileName);
+  if (!targetPath.startsWith(targetDir + path.sep)) {
+    throw new Error("Unsafe target path rejected.");
+  }
+
+  fs.writeFileSync(targetPath, buf, { mode: 0o600 });
+
+  if (params.format === "GGUF") {
+    const hdr = verifyGgufFileHeader(targetPath);
+    if (!hdr.ok) {
+      fs.rmSync(targetDir, { recursive: true, force: true });
+      throw new Error(`Invalid GGUF model artifact: ${hdr.error}`);
+    }
+  } else if (cleanFileName.toLowerCase().endsWith(".zip")) {
+    const zip = await JSZip.loadAsync(buf);
+    const names = Object.keys(zip.files).filter((k) => !zip.files[k].dir);
+    for (const entryName of names) {
+      const norm = entryName.replace(/\\/g, "/");
+      if (norm.includes("..") || path.isAbsolute(norm) || norm.includes("\0")) {
+        fs.rmSync(targetDir, { recursive: true, force: true });
+        throw new Error("Unsafe path inside adapter ZIP rejected.");
+      }
+      const entryBuf = await zip.files[entryName].async("nodebuffer");
+      const outFile = path.resolve(targetDir, path.basename(norm));
+      fs.writeFileSync(outFile, entryBuf, { mode: 0o600 });
+    }
+    const hasAdapter = names.some((n) =>
+      /(adapter_config\.json|adapter_model\.(safetensors|bin)|metrics\.json)$/i.test(n)
+    );
+    if (!hasAdapter) {
+      fs.rmSync(targetDir, { recursive: true, force: true });
+      throw new Error("ZIP does not contain adapter_config.json or adapter_model weights.");
+    }
+  } else if (!/\.(safetensors|bin|pt|json)$/i.test(cleanFileName)) {
+    fs.rmSync(targetDir, { recursive: true, force: true });
+    throw new Error("LoRA adapter artifact must be .zip, .safetensors, .bin, or adapter_config.json.");
+  }
+
+  const sha256 = crypto.createHash("sha256").update(buf).digest("hex");
+  ensureBaselineModelVersion(
+    params.baseModelId,
+    params.baseModelRepo || params.baseModelId
+  );
+
+  const versionRow: DbModelVersionRow = {
+    id: versionId,
+    baseModelId: params.baseModelId,
+    versionTag: params.name.trim() || `imported-${sha256.slice(0, 6)}`,
+    format: params.format,
+    storagePath: targetPath,
+    runId: params.runId ?? null,
+    active: Boolean(params.activate),
+    evalScore: typeof params.evalScore === "number" ? params.evalScore : null,
+    notes:
+      params.notes?.trim() ||
+      `Imported verified ${params.format} artifact (${cleanFileName}, sha256=${sha256.slice(0, 12)}). Baseline preserved for rollback.`,
+    createdAt: Date.now(),
+  };
+  upsertModelVersion(versionRow);
+
+  return {
+    ok: true,
+    version: versionRow,
+    sha256,
+    bytes: buf.byteLength,
+    message: `Imported ${params.format} version "${versionRow.versionTag}" safely (${(buf.byteLength / (1024 * 1024)).toFixed(2)} MB, SHA-256 verified).`,
   };
 }

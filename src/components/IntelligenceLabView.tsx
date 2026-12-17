@@ -3330,9 +3330,9 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
                   )}
 
                   <div className="space-y-2 max-h-96 overflow-y-auto">
-                    {researchReport.sources.map((src) => (
+                    {researchReport.sources.map((src, idx) => (
                       <a
-                        key={src.url}
+                        key={`${src.url}-${idx}`}
                         href={src.url}
                         target="_blank"
                         rel="noopener noreferrer"

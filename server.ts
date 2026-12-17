@@ -135,6 +135,7 @@ import {
   getLocalLlmDiagnostics,
   initializeLocalModel,
   installLlamaCppRuntime,
+  preflightLocalModelDownload,
   runLocalInferenceTest,
   selectActiveLocalModel,
   unloadLocalModel,
@@ -218,6 +219,8 @@ import {
 import { refreshSubjectCatalogSnapshot } from "./server/subjectCatalog.ts";
 import {
   activateOrRollbackModelVersion,
+  exportFineTuneBundleZip,
+  importFineTunedModelVersion,
   inspectTrainingEnvironment,
   prepareFineTuneRun,
   startFineTuningRun,
@@ -1919,6 +1922,15 @@ async function createApp(): Promise<express.Express> {
         return;
       }
       const cleanId = modelId.trim();
+      const preflight = preflightLocalModelDownload(cleanId);
+      if (!preflight.ok) {
+        res.status(400).json({
+          ok: false,
+          error: preflight.error || "Model download rejected.",
+          diagnostics: getLocalLlmDiagnostics(),
+        });
+        return;
+      }
       if (waitForCompletion) {
         const result = await downloadLocalModel(cleanId, {
           userApproved: true,
@@ -3978,7 +3990,7 @@ async function createApp(): Promise<express.Express> {
 
   app.post("/api/acquisition/quota", (req, res) => {
     const { quotaMb } = req.body as { quotaMb?: number };
-    const updated = setStorageQuotaMb(Number(quotaMb ?? 4096));
+    const updated = setStorageQuotaMb(Number(quotaMb ?? 2048));
     res.json({ ok: true, quotaMb: updated });
   });
 
@@ -4222,8 +4234,8 @@ async function createApp(): Promise<express.Express> {
       };
       const out = prepareFineTuneRun({
         name: body.name || "AETHER Open-Knowledge LoRA SFT",
-        baseModelId: body.baseModelId || "smollm2-135m-instruct-q4_k_m",
-        baseModelRepo: body.baseModelRepo || "HuggingFaceTB/SmolLM2-135M-Instruct",
+        baseModelId: body.baseModelId || "qwen2.5-0.5b-instruct-q4_k_m",
+        baseModelRepo: body.baseModelRepo || "Qwen/Qwen2.5-0.5B-Instruct",
         method: body.method === "QLoRA" ? "QLoRA" : "LoRA",
         datasetIds: body.datasetIds,
         category: body.category,
@@ -4251,9 +4263,52 @@ async function createApp(): Promise<express.Express> {
     }
   });
 
+  app.get("/api/acquisition/finetune/runs/:id/export.zip", async (req, res) => {
+    try {
+      const bundle = await exportFineTuneBundleZip(req.params.id);
+      res.setHeader("Content-Type", "application/zip");
+      res.setHeader("Content-Disposition", `attachment; filename="${bundle.fileName}"`);
+      res.send(bundle.buffer);
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : "Bundle export failed." });
+    }
+  });
+
   app.get("/api/acquisition/versions", (req, res) => {
     const baseModelId = typeof req.query.baseModelId === "string" ? req.query.baseModelId : undefined;
     res.json({ ok: true, versions: listModelVersions(baseModelId) });
+  });
+
+  app.post("/api/acquisition/versions/import", async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as {
+        name?: string;
+        baseModelId?: string;
+        baseModelRepo?: string;
+        format?: "GGUF" | "LoRA-Adapter";
+        fileName?: string;
+        base64Data?: string;
+        evalScore?: number | null;
+        runId?: string | null;
+        notes?: string;
+        activate?: boolean;
+      };
+      const out = await importFineTunedModelVersion({
+        name: body.name || "Imported Fine-Tuned Model",
+        baseModelId: body.baseModelId || "qwen2.5-0.5b-instruct-q4_k_m",
+        baseModelRepo: body.baseModelRepo,
+        format: body.format === "LoRA-Adapter" ? "LoRA-Adapter" : "GGUF",
+        fileName: body.fileName || "model.gguf",
+        base64Data: body.base64Data,
+        evalScore: body.evalScore,
+        runId: body.runId,
+        notes: body.notes,
+        activate: body.activate,
+      });
+      res.json(out);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Model import failed." });
+    }
   });
 
   app.post("/api/acquisition/versions/activate", (req, res) => {

@@ -13,6 +13,7 @@ import {
   setAppSetting,
   upsertDbModelRegistryRecord,
 } from "./database.ts";
+import { getManagedStorageBreakdown } from "./datasetManager.ts";
 
 export type LocalModelLifecycleState =
   | "NOT_INSTALLED"
@@ -1859,6 +1860,58 @@ export async function selectActiveLocalModel(modelId: string | null): Promise<{
   };
 }
 
+export function verifyModelWeightsFitQuota(additionalBytes: number): {
+  ok: boolean;
+  remainingQuotaBytes: number;
+  error?: string;
+} {
+  const storage = getManagedStorageBreakdown();
+  if (additionalBytes <= 0) {
+    return { ok: true, remainingQuotaBytes: storage.remainingQuotaBytes };
+  }
+  const quotaBytes = storage.configuredQuotaMb * 1024 * 1024;
+  if (storage.totalManagedBytes + additionalBytes > quotaBytes) {
+    const usedMb = (storage.totalManagedBytes / (1024 * 1024)).toFixed(1);
+    const addMb = (additionalBytes / (1024 * 1024)).toFixed(1);
+    const remMb = (storage.remainingQuotaBytes / (1024 * 1024)).toFixed(1);
+    return {
+      ok: false,
+      remainingQuotaBytes: storage.remainingQuotaBytes,
+      error: `Managed storage quota exceeded (${usedMb} MB used + ${addMb} MB model weights > ${storage.configuredQuotaMb} MB quota; ${remMb} MB remaining).`,
+    };
+  }
+  return { ok: true, remainingQuotaBytes: storage.remainingQuotaBytes };
+}
+
+export function preflightLocalModelDownload(modelId: string): {
+  ok: boolean;
+  error?: string;
+} {
+  const entry = LOCAL_MODEL_CATALOG.find((m) => m.id === modelId);
+  if (!entry) {
+    return { ok: false, error: `Unknown model '${modelId}'.` };
+  }
+  if (activeDownloads.has(modelId)) {
+    return { ok: false, error: `Download already in progress for ${entry.name}.` };
+  }
+  const hw = inspectServerHardware();
+  const installPath = resolveModelInstallPath(entry);
+  const compat = evaluateCatalogCompatibility(entry, hw, fs.existsSync(installPath));
+  if (compat.compatibility === "incompatible") {
+    return { ok: false, error: compat.reason };
+  }
+  if (!fs.existsSync(installPath)) {
+    const partPath = `${installPath}.part`;
+    const partSize = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
+    const additionalBytes = Math.max(0, entry.expectedBytes - partSize);
+    const fit = verifyModelWeightsFitQuota(additionalBytes);
+    if (!fit.ok) {
+      return { ok: false, error: fit.error };
+    }
+  }
+  return { ok: true };
+}
+
 export async function downloadLocalModel(
   modelId: string,
   options?: { autoActivate?: boolean; userApproved?: boolean }
@@ -1891,6 +1944,16 @@ export async function downloadLocalModel(
   const compat = evaluateCatalogCompatibility(entry, hw, fs.existsSync(installPath));
   if (compat.compatibility === "incompatible") {
     return { ok: false, modelId, error: compat.reason };
+  }
+
+  // Enforce 2048 MB managed storage quota if weights are not already completely on disk
+  if (!fs.existsSync(installPath)) {
+    const partSize = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
+    const additionalBytes = Math.max(0, entry.expectedBytes - partSize);
+    const fit = verifyModelWeightsFitQuota(additionalBytes);
+    if (!fit.ok) {
+      return { ok: false, modelId, error: fit.error };
+    }
   }
 
   fs.mkdirSync(path.dirname(installPath), { recursive: true });

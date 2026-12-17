@@ -45,12 +45,15 @@ export interface StorageBreakdownReport {
     datasetsRawBytes: number;
     datasetsFinetuneBytes: number;
     datasetsTrashBytes: number;
+    finetuneRunsBytes: number;
     knowledgeFilesBytes: number;
     modelWeightsBytes: number;
+    runtimeBytes: number;
     conversationsAndDbBytes: number;
   };
   totalManagedBytes: number;
   configuredQuotaMb: number;
+  remainingQuotaBytes: number;
   diskFreeMb: number | null;
   diskTotalMb: number | null;
   directories: {
@@ -59,8 +62,10 @@ export interface StorageBreakdownReport {
     datasetsFinetune: string;
     datasetsTrash: string;
     datasetsQuarantine: string;
+    finetuneRuns: string;
     knowledgeFiles: string;
     modelWeights: string;
+    runtimeDir: string;
     databasePath: string;
   };
 }
@@ -146,8 +151,12 @@ export function setStorageQuotaMb(quotaMb: number): number {
 export function getManagedStorageBreakdown(): StorageBreakdownReport {
   const dataDir = getDataDir();
   const dirs = getAcquisitionDirs();
+  const finetuneRunsDir = path.join(dataDir, "finetune-runs");
   const knowledgeFiles = path.join(dataDir, "knowledge-files");
   const modelWeights = getModelsWeightsDir();
+  const runtimeRootDir = process.env.AETHER_RUNTIME_DIR?.trim()
+    ? path.resolve(process.env.AETHER_RUNTIME_DIR.trim())
+    : path.resolve(process.cwd(), ".aether-runtime");
   const dbPath = process.env.AETHER_DB_PATH?.trim()
     ? path.resolve(process.env.AETHER_DB_PATH.trim())
     : path.join(dataDir, "aether.db");
@@ -155,12 +164,32 @@ export function getManagedStorageBreakdown(): StorageBreakdownReport {
   const datasetsRawBytes = computeDirBytes(dirs.raw) + computeDirBytes(dirs.extracted);
   const datasetsFinetuneBytes = computeDirBytes(dirs.finetune);
   const datasetsTrashBytes = computeDirBytes(dirs.trash);
+  const finetuneRunsBytes = computeDirBytes(finetuneRunsDir);
   const knowledgeFilesBytes = computeDirBytes(knowledgeFiles);
   const modelWeightsBytes = computeDirBytes(modelWeights);
+  const runtimeBytes = computeDirBytes(runtimeRootDir);
   const conversationsJsonPath = path.join(dataDir, "conversations.json");
+  const dbWalPath = `${dbPath}-wal`;
+  const dbShmPath = `${dbPath}-shm`;
   const conversationsAndDbBytes =
     (fs.existsSync(dbPath) ? fs.statSync(dbPath).size : 0) +
+    (fs.existsSync(dbWalPath) ? fs.statSync(dbWalPath).size : 0) +
+    (fs.existsSync(dbShmPath) ? fs.statSync(dbShmPath).size : 0) +
     (fs.existsSync(conversationsJsonPath) ? fs.statSync(conversationsJsonPath).size : 0);
+
+  const totalManagedBytes =
+    datasetsRawBytes +
+    datasetsFinetuneBytes +
+    datasetsTrashBytes +
+    finetuneRunsBytes +
+    knowledgeFilesBytes +
+    modelWeightsBytes +
+    runtimeBytes +
+    conversationsAndDbBytes;
+
+  const configuredQuotaMb = getStorageQuotaMb();
+  const quotaBytes = configuredQuotaMb * 1024 * 1024;
+  const remainingQuotaBytes = Math.max(0, quotaBytes - totalManagedBytes);
 
   let diskFreeMb: number | null = null;
   let diskTotalMb: number | null = null;
@@ -179,18 +208,15 @@ export function getManagedStorageBreakdown(): StorageBreakdownReport {
       datasetsRawBytes,
       datasetsFinetuneBytes,
       datasetsTrashBytes,
+      finetuneRunsBytes,
       knowledgeFilesBytes,
       modelWeightsBytes,
+      runtimeBytes,
       conversationsAndDbBytes,
     },
-    totalManagedBytes:
-      datasetsRawBytes +
-      datasetsFinetuneBytes +
-      datasetsTrashBytes +
-      knowledgeFilesBytes +
-      modelWeightsBytes +
-      conversationsAndDbBytes,
-    configuredQuotaMb: getStorageQuotaMb(),
+    totalManagedBytes,
+    configuredQuotaMb,
+    remainingQuotaBytes,
     diskFreeMb,
     diskTotalMb,
     directories: {
@@ -199,8 +225,10 @@ export function getManagedStorageBreakdown(): StorageBreakdownReport {
       datasetsFinetune: dirs.finetune,
       datasetsTrash: dirs.trash,
       datasetsQuarantine: dirs.quarantine,
+      finetuneRuns: finetuneRunsDir,
       knowledgeFiles,
       modelWeights,
+      runtimeDir: runtimeRootDir,
       databasePath: dbPath,
     },
   };
@@ -211,27 +239,31 @@ export function estimateDatasetStorageFit(estimatedBytes: number): {
   enoughDiskSpace: boolean;
   estimatedBytes: number;
   usedDatasetMb: number;
+  usedManagedMb: number;
+  remainingQuotaMb: number;
   quotaMb: number;
   diskFreeMb: number | null;
   reason?: string;
 } {
   const report = getManagedStorageBreakdown();
-  const usedBytes =
+  const usedDatasetBytes =
     report.categories.datasetsRawBytes +
     report.categories.datasetsFinetuneBytes +
     report.categories.datasetsTrashBytes;
-  const usedDatasetMb = Number((usedBytes / (1024 * 1024)).toFixed(2));
+  const usedDatasetMb = Number((usedDatasetBytes / (1024 * 1024)).toFixed(2));
+  const usedManagedMb = Number((report.totalManagedBytes / (1024 * 1024)).toFixed(2));
+  const remainingQuotaMb = Number((report.remainingQuotaBytes / (1024 * 1024)).toFixed(2));
   const quotaBytes = report.configuredQuotaMb * 1024 * 1024;
-  const projectedBytes = usedBytes + Math.max(0, estimatedBytes);
+  const projectedBytes = report.totalManagedBytes + Math.max(0, estimatedBytes);
   const withinQuota = projectedBytes <= quotaBytes && estimatedBytes <= MAX_SINGLE_FILE_BYTES;
-  const neededMb = Math.ceil(estimatedBytes / (1024 * 1024)) + 32;
+  const neededMb = Math.ceil(estimatedBytes / (1024 * 1024)) + 16;
   const enoughDiskSpace = report.diskFreeMb === null || report.diskFreeMb >= neededMb;
 
   let reason: string | undefined;
   if (estimatedBytes > MAX_SINGLE_FILE_BYTES) {
     reason = `File (${Math.round(estimatedBytes / (1024 * 1024))} MB) exceeds single-file safety cap (${MAX_SINGLE_FILE_BYTES / (1024 * 1024)} MB).`;
   } else if (projectedBytes > quotaBytes) {
-    reason = `Managed dataset quota exceeded (${usedDatasetMb} MB used + ${Math.ceil(estimatedBytes / (1024 * 1024))} MB > ${report.configuredQuotaMb} MB quota).`;
+    reason = `Managed storage quota exceeded (${usedManagedMb} MB used + ${Math.ceil(estimatedBytes / (1024 * 1024))} MB > ${report.configuredQuotaMb} MB quota; ${remainingQuotaMb} MB remaining).`;
   } else if (!enoughDiskSpace) {
     reason = `Insufficient host disk space (${report.diskFreeMb} MB free, need >= ${neededMb} MB).`;
   }
@@ -241,6 +273,8 @@ export function estimateDatasetStorageFit(estimatedBytes: number): {
     enoughDiskSpace,
     estimatedBytes,
     usedDatasetMb,
+    usedManagedMb,
+    remainingQuotaMb,
     quotaMb: report.configuredQuotaMb,
     diskFreeMb: report.diskFreeMb,
     reason,
@@ -371,12 +405,81 @@ function normalizeStructuredObject(
   };
 
   let title = str(["title", "act", "subject", "topic", "task_id", "id", "name"]) || `${fallbackTitle} #${index + 1}`;
-  let instruction = str(["instruction", "prompt", "question", "query", "act", "text", "problem"]);
-  let inputText = str(["input", "context", "passage", "setup", "premise"]);
-  let outputText = str(["output", "answer", "response", "completion", "solution", "code", "extract"]);
+  let instruction = str(["instruction", "prompt", "question", "query", "act", "problem"]);
+  let inputText = str(["input", "context", "passage", "flores_passage", "support", "setup", "premise"]);
+  let outputText = str(["output", "answer", "correct_answer", "response", "completion", "solution", "code", "extract"]);
 
-  // Handle nested SQuAD answers object { text: [...] }
-  if (!outputText && obj.answers && typeof obj.answers === "object") {
+  // Wikipedia Parquet schema ({ id, url, title, text })
+  if (!instruction && !outputText && typeof obj.title === "string" && typeof obj.text === "string" && obj.text.trim().length >= 20) {
+    title = obj.title.trim();
+    instruction = `Explain ${title}`;
+    inputText = typeof obj.url === "string" ? obj.url.trim() : "";
+    outputText = obj.text.trim();
+  }
+
+  // Fallback raw text field when no question/instruction exists
+  if (!instruction && typeof obj.text === "string" && obj.text.trim()) {
+    instruction = obj.text.trim();
+  }
+
+  // AllenAI SciQ schema (question, correct_answer, support)
+  if (typeof obj.correct_answer === "string" && obj.correct_answer.trim()) {
+    outputText = obj.correct_answer.trim();
+    if (typeof obj.support === "string" && obj.support.trim()) {
+      inputText = obj.support.trim();
+      outputText = `${obj.correct_answer.trim()} — Supporting fact: ${obj.support.trim()}`;
+    }
+    if (!obj.title && typeof obj.question === "string") {
+      title = `SciQ: ${obj.question.trim().slice(0, 110)}`;
+    }
+  }
+
+  // Meta/Facebook Belebele schema (flores_passage, question, mc_answer1..4, correct_answer_num)
+  if (typeof obj.flores_passage === "string" && typeof obj.correct_answer_num !== "undefined") {
+    const num = Number(obj.correct_answer_num);
+    const chosen = obj[`mc_answer${num}`];
+    const dialect = typeof obj.dialect === "string" ? obj.dialect : "";
+    if (typeof chosen === "string" && chosen.trim()) {
+      outputText = chosen.trim();
+    }
+    inputText = obj.flores_passage.trim();
+    title = `Belebele${dialect ? ` (${dialect})` : ""}: ${String(obj.question || title).slice(0, 100)}`;
+  }
+
+  // CAIS MMLU schema (question, subject, choices: string[], answer: 0..3)
+  if (Array.isArray(obj.choices) && typeof obj.answer === "number" && obj.choices.length > 0) {
+    const choiceList = obj.choices.map((c) => String(c || "").trim());
+    const idx = Math.max(0, Math.min(choiceList.length - 1, Math.trunc(obj.answer)));
+    const correctChoice = choiceList[idx] || "";
+    const subjectStr = typeof obj.subject === "string" ? obj.subject.replace(/_/g, " ") : "MMLU";
+    title = `${subjectStr}: ${String(obj.question || "").slice(0, 100)}`;
+    inputText = `Options: ${choiceList.map((c, i) => `(${String.fromCharCode(65 + i)}) ${c}`).join(" | ")}`;
+    outputText = `${String.fromCharCode(65 + idx)}: ${correctChoice}`;
+  }
+
+  // AllenAI ARC schema (question, choices: { text: string[], label: string[] }, answerKey)
+  if (
+    !Array.isArray(obj.choices) &&
+    obj.choices &&
+    typeof obj.choices === "object" &&
+    typeof obj.answerKey === "string"
+  ) {
+    const cObj = obj.choices as { text?: unknown[]; label?: unknown[] };
+    if (Array.isArray(cObj.text) && Array.isArray(cObj.label)) {
+      const texts = cObj.text;
+      const idx = cObj.label.findIndex((l) => String(l) === String(obj.answerKey));
+      const matched = idx >= 0 ? String(texts[idx] || "").trim() : "";
+      if (matched) {
+        outputText = `${obj.answerKey}: ${matched}`;
+      }
+      inputText = `Choices: ${cObj.label
+        .map((l, i) => `(${String(l)}) ${String(texts[i] || "")}`)
+        .join(" | ")}`;
+    }
+  }
+
+  // Handle nested SQuAD / XQuAD answers object { text: [...] }
+  if ((!outputText || outputText === "[object Object]") && obj.answers && typeof obj.answers === "object") {
     const ansObj = obj.answers as { text?: unknown };
     if (Array.isArray(ansObj.text) && ansObj.text.length > 0) {
       outputText = String(ansObj.text[0] || "").trim();
@@ -1167,6 +1270,17 @@ export async function executeDatasetDownloadAndIngest(
       );
     }
 
+    const additionalNeeded = Math.max(0, resolvedTotal - progress.downloadedBytes);
+    if (additionalNeeded > 0) {
+      const liveFit = estimateDatasetStorageFit(additionalNeeded);
+      if (!liveFit.withinQuota || !liveFit.enoughDiskSpace) {
+        controller.abort();
+        throw new Error(liveFit.reason || "2048 MB managed storage quota exceeded.");
+      }
+    }
+    const quotaRemainingAtStart = getManagedStorageBreakdown().remainingQuotaBytes;
+    let bytesWrittenThisDownload = 0;
+
     const writeStream = fs.createWriteStream(partPath, {
       flags: isResumed ? "a" : "w",
       mode: 0o600,
@@ -1184,6 +1298,10 @@ export async function executeDatasetDownloadAndIngest(
         if (progress.downloadedBytes + value.byteLength > MAX_SINGLE_FILE_BYTES) {
           throw new Error("Stream exceeded single-file download safety limit.");
         }
+        if (bytesWrittenThisDownload + value.byteLength > quotaRemainingAtStart) {
+          throw new Error("Stream aborted: managed 2048 MB storage quota would be exceeded.");
+        }
+        bytesWrittenThisDownload += value.byteLength;
 
         await new Promise<void>((resolve, reject) => {
           const ok = writeStream.write(value, (err) => (err ? reject(err) : resolve()));
@@ -1384,6 +1502,11 @@ export async function ingestUploadedDatasetFile(params: {
   const lic = evaluateLicensePolicy(params.license || "CC0-1.0 / Public Domain");
   if (!lic.allowed) {
     throw new Error(lic.blockReason || "License restricted.");
+  }
+
+  const fit = estimateDatasetStorageFit(buf.byteLength);
+  if (!fit.withinQuota || !fit.enoughDiskSpace) {
+    throw new Error(fit.reason || "2048 MB managed storage quota exceeded.");
   }
 
   const dirs = getAcquisitionDirs();

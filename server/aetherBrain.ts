@@ -29,6 +29,7 @@ import {
 import { recordUserContextSnapshot } from "./proactiveEngine.ts";
 import { answerWithSelfAnsweringEngine } from "./selfAnsweringEngine.ts";
 import {
+  buildKnowledgeCitationsForPrompt,
   executeLearningWorkflowForSubject,
   findLatestUserKnowledgeEntry,
   getUniversalLearningOverview,
@@ -1509,6 +1510,12 @@ export async function executeAetherBrainTurn(
 
   // Stage 4: Emit Grounding / Search Status
   const liveResults: WebSearchResult[] = plan.webResults;
+  const localCitations =
+    liveResults.length === 0 && commAnalysis.intent !== "greeting"
+      ? buildKnowledgeCitationsForPrompt(
+          [commAnalysis.resolvedTopic, commAnalysis.normalizedPrompt].filter(Boolean).join(" ")
+        )
+      : [];
   if (liveResults.length > 0) {
     params.onGrounding?.({
       sources: liveResults.map((r) => ({
@@ -1520,6 +1527,11 @@ export async function executeAetherBrainTurn(
         reliabilityTier: r.reliabilityTier,
       })),
       conflictNotes: plan.conflictNotes,
+    });
+  } else if (localCitations.length > 0) {
+    params.onGrounding?.({
+      sources: localCitations,
+      conflictNotes: [],
     });
   } else if (plan.searchError) {
     params.onSearchError?.({
@@ -1560,6 +1572,50 @@ export async function executeAetherBrainTurn(
   let hasStreamedAnyChunk = false;
   let partialStreamedText = "";
   const enginesWithBrain = [...new Set([...plan.enginesActivated, "AETHER Central Brain"])];
+
+  // Deterministic Math & Unit Calculation Short-Circuit (prevents 0.5B LLM arithmetic hallucinations)
+  const deterministicToolHit =
+    !preCap.isCoding && !preCap.isPlanning && liveResults.length === 0
+      ? tryDeterministicLocalUtility(lastUserMsg, [])
+      : null;
+  if (
+    deterministicToolHit &&
+    deterministicToolHit.kind === "utility" &&
+    deterministicToolHit.origin === "deterministic_tool" &&
+    /^`[^`]+`\s*=\s*\*\*[^*]+\*\*/.test(deterministicToolHit.content.trim())
+  ) {
+    params.onMeta?.({
+      providerMode: "offline-builtin",
+      activeProvider: "builtin",
+      activeProviderName: "AETHER Deterministic Engine (Exact Math & Units)",
+      activeModel: "aether-deterministic-engine",
+      runtime: "Deterministic Engine",
+      operatingMode: plan.operatingMode,
+      usedFallback: false,
+      inferenceStatus: "deterministic",
+      detectedLanguage: plan.detectedLanguage,
+      enginesUsed: [...new Set([...enginesWithBrain, "Deterministic Engine"])],
+      reasoningMeta: plan.reasoningMeta,
+      interfaceCommand: outboundCmd,
+      brainMemoriesUsed: brainMemoriesCount,
+    });
+    params.onChunk?.(deterministicToolHit.content);
+    return {
+      ok: true,
+      reply: deterministicToolHit.content,
+      providerMode: "offline-builtin",
+      activeProvider: "builtin",
+      activeProviderName: "AETHER Deterministic Engine (Exact Math & Units)",
+      activeModel: "aether-deterministic-engine",
+      runtime: "Deterministic Engine",
+      operatingMode: plan.operatingMode,
+      usedFallback: false,
+      inferenceStatus: "deterministic",
+      detectedLanguage: plan.detectedLanguage,
+      enginesUsed: [...new Set([...enginesWithBrain, "Deterministic Engine"])],
+      webResults: liveResults,
+    };
+  }
 
   // Stage 5: Connected Online / Local Foundation Model Providers
   if (plan.candidates.length > 0) {
@@ -1913,6 +1969,18 @@ export async function executeAetherBrainTurn(
         selfAns.methodUsed.startsWith("deterministic_db")
         ? selfAns.answer
         : `${selfAns.answer}\n\n_(Answered via local open-source dataset retrieval without an active Generative LLM — configure GEMINI_API_KEY, WebLLM, or Ollama for full synthesis.)_`;
+      if (selfAns.citations.length > 0) {
+        params.onGrounding?.({
+          sources: selfAns.citations.map((c) => ({
+            title: `${c.title} — ${c.sourceTitle}`,
+            uri: c.sourceUrl || `local://record/${c.recordId}`,
+            source: `${c.license} · ${selfAns.subjectName}`,
+            reliabilityScore: c.relevanceScore,
+            reliabilityTier: "open_dataset",
+          })),
+          conflictNotes: selfAns.contradictionNotes,
+        });
+      }
       params.onMeta?.({
         providerMode: "offline-builtin",
         activeProvider: "builtin",

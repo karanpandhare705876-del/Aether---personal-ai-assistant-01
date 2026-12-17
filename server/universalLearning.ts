@@ -2519,6 +2519,47 @@ export function buildKnowledgeContextForPrompt(prompt: string): string {
   return sections.join("\n");
 }
 
+export function buildKnowledgeCitationsForPrompt(prompt: string): Array<{
+  title: string;
+  uri: string;
+  source?: string;
+  reliabilityScore?: number;
+  reliabilityTier?: string;
+}> {
+  const savedHits = searchUniversalKnowledge(prompt, 3).filter((h) => h.score >= 0.14);
+  const datasetHits = searchAcquiredDatasetsRag(prompt, 4).filter((h) => h.score >= 0.2);
+
+  const out: Array<{
+    title: string;
+    uri: string;
+    source?: string;
+    reliabilityScore?: number;
+    reliabilityTier?: string;
+  }> = [];
+
+  for (const h of savedHits) {
+    out.push({
+      title: `${h.entry.title} (Saved Knowledge)`,
+      uri: h.entry.sourceUrl || `local://knowledge/${h.entry.id}`,
+      source: h.entry.citation || "AETHER Knowledge Base",
+      reliabilityScore: Number(Math.min(0.98, 0.72 + h.score * 0.25).toFixed(2)),
+      reliabilityTier: h.entry.verified ? "verified" : "local",
+    });
+  }
+
+  for (const d of datasetHits) {
+    out.push({
+      title: `${d.record.title} — ${d.datasetTitle}`,
+      uri: d.datasetUrl || `local://dataset/${d.record.datasetId}`,
+      source: `${d.datasetLicense} · ${d.record.category}`,
+      reliabilityScore: Number(Math.min(0.96, 0.65 + d.score * 0.3).toFixed(2)),
+      reliabilityTier: "open_dataset",
+    });
+  }
+
+  return out.slice(0, 6);
+}
+
 // Dynamic Skill & Subject Expansion without rebuilding the system
 export function registerDynamicDomainOrSkill(params: {
   category?: string;

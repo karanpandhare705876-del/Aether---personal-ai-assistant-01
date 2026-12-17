@@ -592,7 +592,7 @@ export async function answerWithSelfAnsweringEngine(params: {
       let llmReply = "";
       await executeRoutedChat({
         provider: "llama_cpp",
-        model: localEndpoint.modelId || localDiag.activeModelId || "smollm2-135m-instruct-q4_k_m",
+        model: localEndpoint.modelId || localDiag.activeModelId || "qwen2.5-0.5b-instruct-q4_k_m",
         systemInstruction:
           "You are AETHER's offline grounded answering engine. Answer concisely using ONLY the provided verified open-source context. If the context does not contain the answer, say 'Insufficient verified context' without guessing.",
         messages: [
