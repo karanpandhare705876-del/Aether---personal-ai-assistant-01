@@ -1,0 +1,159 @@
+{
+  "entities": {
+    "UserWorkspaceProfile": {
+      "title": "UserWorkspaceProfile",
+      "description": "User workspace preferences, profile metadata, voice settings, and memory configuration scoped by UID.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "userProfile": { "type": "object" },
+        "memoryPrefs": { "type": "object" },
+        "voiceSettings": { "type": "object" },
+        "updatedAt": { "type": "number" },
+        "schemaVersion": { "type": "number" }
+      },
+      "required": ["ownerId", "userProfile", "memoryPrefs", "voiceSettings", "updatedAt", "schemaVersion"]
+    },
+    "ChatConversationDoc": {
+      "title": "ChatConversationDoc",
+      "description": "Persisted AETHER/AERIS chat conversation record owned by a single user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "title": { "type": "string" },
+        "projectId": { "type": "string" },
+        "pinned": { "type": "boolean" },
+        "archived": { "type": "boolean" },
+        "locked": { "type": "boolean" },
+        "messages": { "type": "array" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "ownerId", "title", "messages", "updatedAt"]
+    },
+    "ChatProjectDoc": {
+      "title": "ChatProjectDoc",
+      "description": "User conversation project folder and custom project instructions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "name": { "type": "string" },
+        "instructions": { "type": "string" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "ownerId", "name", "createdAt", "updatedAt"]
+    },
+    "TaskRecordDoc": {
+      "title": "TaskRecordDoc",
+      "description": "User task record synced across devices.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "title": { "type": "string" },
+        "status": { "type": "string" },
+        "priority": { "type": "string" },
+        "companion": { "type": "string" },
+        "dueDate": { "type": "string" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "ownerId", "title", "status", "priority", "createdAt", "updatedAt"]
+    },
+    "LibraryItemDoc": {
+      "title": "LibraryItemDoc",
+      "description": "Uploaded library asset metadata and optional Firebase Storage path.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "name": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "size": { "type": "number" },
+        "storagePath": { "type": "string" },
+        "downloadUrl": { "type": "string" },
+        "textExcerpt": { "type": "string" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "ownerId", "name", "mimeType", "size", "createdAt", "updatedAt"]
+    },
+    "BrainMemoryDoc": {
+      "title": "BrainMemoryDoc",
+      "description": "Structured Brain Memory record synchronized for the user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "category": { "type": "string" },
+        "content": { "type": "string" },
+        "tags": { "type": "array" },
+        "source": { "type": "string" },
+        "confidence": { "type": "number" },
+        "verified": { "type": "boolean" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "ownerId", "category", "content", "createdAt", "updatedAt"]
+    },
+    "KnowledgeEntryDoc": {
+      "title": "KnowledgeEntryDoc",
+      "description": "User-learned Knowledge Base entry metadata & content synchronized across devices.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "title": { "type": "string" },
+        "domain": { "type": "string" },
+        "sourceKind": { "type": "string" },
+        "level": { "type": "string" },
+        "content": { "type": "string" },
+        "citation": { "type": "string" },
+        "sourceUrl": { "type": "string" },
+        "tags": { "type": "array" },
+        "contentHash": { "type": "string" },
+        "version": { "type": "number" },
+        "verified": { "type": "boolean" },
+        "storagePath": { "type": "string" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "ownerId", "title", "domain", "content", "contentHash", "version", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserWorkspaceProfile" },
+      "description": "User-owned workspace settings, profile, memory preferences, and voice configuration."
+    },
+    "/users/{userId}/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/ChatConversationDoc" },
+      "description": "User-owned chat conversations."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/ChatProjectDoc" },
+      "description": "User-owned conversation project folders."
+    },
+    "/users/{userId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/TaskRecordDoc" },
+      "description": "User-owned tasks."
+    },
+    "/users/{userId}/library/{itemId}": {
+      "schema": { "$ref": "#/entities/LibraryItemDoc" },
+      "description": "User-owned library asset metadata & Firebase Storage references."
+    },
+    "/users/{userId}/brainMemories/{memoryId}": {
+      "schema": { "$ref": "#/entities/BrainMemoryDoc" },
+      "description": "User-owned AETHER Brain persistent memories."
+    },
+    "/users/{userId}/knowledgeEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/KnowledgeEntryDoc" },
+      "description": "User-owned Knowledge Learning entries synchronized across deployments."
+    }
+  }
+}

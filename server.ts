@@ -149,16 +149,24 @@ import {
   restoreDatabaseFromBackup,
 } from "./server/database.ts";
 import {
+  deleteKnowledgeEntryById,
   evaluatePracticeExercise,
   executeLearningWorkflowForSubject,
   exportTrainingDatasetJsonl,
+  getKnowledgeEntryDetail,
+  getKnowledgeSourceFile,
+  getLearningJobs,
   getUniversalLearningOverview,
   ingestKnowledgeEntry,
+  ingestPasteKnowledge,
   ingestStructuredDocument,
+  ingestWebUrl,
   registerDynamicDomainOrSkill,
+  reprocessKnowledgeEntry,
   runIsolatedCodeSandbox,
   runTokenizerAndDatasetPrep,
   searchUniversalKnowledge,
+  updateKnowledgeEntryById,
 } from "./server/universalLearning.ts";
 import {
   addCommunicationTrainingExample,
@@ -255,6 +263,7 @@ import {
   classifyRouterError,
   compareModelsAcrossProviders,
   executeRoutedChat,
+  getProviderConnectionDiagnostics,
   getProviderTelemetrySnapshot,
   getServerOperatingMode,
   isOfflinePolicyActive,
@@ -1230,7 +1239,7 @@ async function createApp(): Promise<express.Express> {
         } catch {
           const ai = getAiClient();
           const response = await ai.models.generateContent({
-            model: "gemini-2.5-flash",
+            model: "gemini-4-hydrogen",
             contents: {
               parts: [
                 {
@@ -1688,6 +1697,7 @@ async function createApp(): Promise<express.Express> {
     res.json({
       operatingMode: getServerOperatingMode(),
       models: listAvailableAiModels(),
+      providerDiagnostics: getProviderConnectionDiagnostics(),
     });
   });
 
@@ -2650,6 +2660,125 @@ async function createApp(): Promise<express.Express> {
     }
   });
 
+  app.post("/api/learning/universal/ingest-paste", async (req, res) => {
+    try {
+      const body = req.body as {
+        title?: string;
+        domain?: string;
+        content?: string;
+        tags?: string[];
+        citation?: string;
+        level?: "basic" | "intermediate" | "advanced";
+        verified?: boolean;
+      };
+      const outcome = await ingestPasteKnowledge({
+        title: body.title,
+        domain: body.domain,
+        content: body.content || "",
+        tags: Array.isArray(body.tags) ? body.tags : undefined,
+        citation: body.citation,
+        level: body.level,
+        verified: body.verified,
+      });
+      res.json({ ok: true, ...outcome });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Paste ingestion failed." });
+    }
+  });
+
+  app.post("/api/learning/universal/ingest-url", async (req, res) => {
+    try {
+      const body = req.body as {
+        url?: string;
+        domain?: string;
+        title?: string;
+        tags?: string[];
+      };
+      if (!body.url || typeof body.url !== "string") {
+        res.status(400).json({ error: "A valid URL is required." });
+        return;
+      }
+      const outcome = await ingestWebUrl({
+        url: body.url,
+        domain: body.domain,
+        title: body.title,
+        tags: Array.isArray(body.tags) ? body.tags : undefined,
+      });
+      res.json({ ok: true, ...outcome });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "URL ingestion failed." });
+    }
+  });
+
+  app.get("/api/learning/universal/jobs", (req, res) => {
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 30));
+    res.json({ ok: true, jobs: getLearningJobs(limit) });
+  });
+
+  app.get("/api/learning/universal/knowledge/:id", (req, res) => {
+    const detail = getKnowledgeEntryDetail(req.params.id);
+    if (!detail) {
+      res.status(404).json({ error: "Knowledge entry not found." });
+      return;
+    }
+    res.json({ ok: true, ...detail });
+  });
+
+  app.put("/api/learning/universal/knowledge/:id", async (req, res) => {
+    try {
+      const body = req.body as {
+        title?: string;
+        domain?: string;
+        content?: string;
+        citation?: string;
+        tags?: string[];
+        level?: "basic" | "intermediate" | "advanced";
+        verified?: boolean;
+      };
+      const entry = await updateKnowledgeEntryById(req.params.id, {
+        title: body.title,
+        domain: body.domain,
+        content: body.content,
+        citation: body.citation,
+        tags: Array.isArray(body.tags) ? body.tags : undefined,
+        level: body.level,
+        verified: body.verified,
+      });
+      res.json({ ok: true, entry });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to update knowledge entry.";
+      res.status(msg.includes("not found") ? 404 : 400).json({ error: msg });
+    }
+  });
+
+  app.delete("/api/learning/universal/knowledge/:id", (req, res) => {
+    const outcome = deleteKnowledgeEntryById(req.params.id);
+    if (!outcome.deleted) {
+      res.status(404).json({ error: "Knowledge entry not found." });
+      return;
+    }
+    res.json({ ok: true, ...outcome });
+  });
+
+  app.post("/api/learning/universal/knowledge/:id/reprocess", async (req, res) => {
+    try {
+      const outcome = await reprocessKnowledgeEntry(req.params.id);
+      res.json({ ok: true, ...outcome });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to reprocess knowledge entry.";
+      res.status(msg.includes("not found") ? 404 : 400).json({ error: msg });
+    }
+  });
+
+  app.get("/api/learning/universal/knowledge/:id/file", (req, res) => {
+    const fileInfo = getKnowledgeSourceFile(req.params.id);
+    if (!fileInfo) {
+      res.status(404).json({ error: "Saved source file not found for this knowledge entry." });
+      return;
+    }
+    res.download(fileInfo.filePath, fileInfo.fileName);
+  });
+
   app.post("/api/learning/universal/domains", (req, res) => {
     try {
       const body = req.body as {
@@ -2996,13 +3125,18 @@ async function createApp(): Promise<express.Express> {
         category?: BrainMemoryCategory;
         content?: string;
         tags?: string[];
+        source?: string;
         verified?: boolean;
       };
+      const validSources = ["user", "aeris", "aether_learning", "system"] as const;
+      const source = validSources.includes(body.source as (typeof validSources)[number])
+        ? (body.source as (typeof validSources)[number])
+        : "user";
       const result = upsertBrainMemory({
         category: body.category || "preference",
         content: body.content || "",
         tags: body.tags,
-        source: "user",
+        source,
         verified: body.verified ?? true,
       });
       res.json({ ok: true, ...result });
@@ -3191,6 +3325,9 @@ async function createApp(): Promise<express.Express> {
       diagnostics: runModuleHealthDiagnostics(),
       selfHealing: getSelfHealingSnapshot(),
       providerTelemetry: getProviderTelemetrySnapshot(),
+      providerDiagnostics: getProviderConnectionDiagnostics(),
+      localLlm: getLocalLlmDiagnostics(),
+      database: getDatabaseStatusSnapshot(),
       brainStatus: getAetherBrainStatus(),
       innovationSummary: getInnovationSummary(),
       activeChatRequests: activeChatRequests.size,

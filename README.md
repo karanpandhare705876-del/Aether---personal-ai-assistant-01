@@ -35,6 +35,14 @@ npm run lint
 node --experimental-strip-types --test server/*.test.ts src/**/*.test.ts
 ```
 
+## Portability, Persistence & Local LLM Setup
+
+See [PORTABILITY.md](./PORTABILITY.md) for complete instructions on:
+- Persistent volume configuration (`AETHER_DATA_DIR`, `AETHER_MODELS_DIR`, `AETHER_RUNTIME_DIR`) across cloud hosts (Render, Railway, Fly.io, Cloud Run)
+- Automatic `llama.cpp` + SHA-256-verified GGUF recovery via `local-models.manifest.json`
+- Permanent Firebase Auth / Firestore / Storage hybrid sync (`firebase-applet-config.json` & `firestore.rules`)
+- Permanent SQLite v2 Knowledge Learning & RAG (`knowledge_entries`, `knowledge_chunks`, `learning_jobs`)
+
 ## Android APK & Companion
 
 See `android-companion/README.md` for both standalone Capacitor APK setup (`VITE_API_BASE_URL`) and the native Kotlin system overlay service.

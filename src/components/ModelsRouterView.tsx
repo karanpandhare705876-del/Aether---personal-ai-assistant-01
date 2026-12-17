@@ -28,6 +28,8 @@ import {
   LocalLlmDiagnosticsReport,
   LocalModelLifecycleState,
   ModelRouterPreference,
+  ProviderConnectionDiagnostic,
+  ProviderConnectionState,
   RouterOperatingMode,
   RoutedModelCandidate,
   WebGpuHardwareReport,
@@ -69,14 +71,36 @@ function lifecycleBadgeClass(state: LocalModelLifecycleState): string {
       return "border-neutral-600 bg-neutral-900 text-neutral-200";
     case "DOWNLOADING":
     case "INITIALIZING":
+    case "CONNECTION_LOST":
       return "border-amber-500/45 bg-amber-950/30 text-amber-300";
     case "ERROR":
     case "UNAVAILABLE":
     case "CORRUPTED":
     case "INCOMPATIBLE":
+    case "RECOVERY_REQUIRED":
       return "border-rose-500/40 bg-rose-950/25 text-rose-300";
     default:
       return "border-neutral-800 bg-black text-neutral-400";
+  }
+}
+
+function providerStateBadgeClass(state: ProviderConnectionState): string {
+  switch (state) {
+    case "INFERENCE_VERIFIED":
+      return "border-emerald-500/45 bg-emerald-500/15 text-emerald-300";
+    case "CONNECTED":
+      return "border-sky-500/40 bg-sky-500/10 text-sky-300";
+    case "CONNECTING":
+    case "CONNECTION_LOST":
+    case "CONFIGURATION_REQUIRED":
+      return "border-amber-500/40 bg-amber-500/10 text-amber-300";
+    case "AUTHENTICATION_FAILED":
+    case "RECOVERY_REQUIRED":
+    case "RUNTIME_UNAVAILABLE":
+    case "MODEL_MISSING":
+      return "border-rose-500/40 bg-rose-950/25 text-rose-300";
+    default:
+      return "border-neutral-800 bg-black text-neutral-500";
   }
 }
 
@@ -116,6 +140,7 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
 }) => {
   const [integrations, setIntegrations] = useState<IntegrationItem[]>([]);
   const [candidates, setCandidates] = useState<RoutedModelCandidate[]>([]);
+  const [providerDiagnostics, setProviderDiagnostics] = useState<ProviderConnectionDiagnostic[]>([]);
   const [loading, setLoading] = useState(true);
   const [editingId, setEditingId] = useState<IntegrationProviderId | null>(null);
   const [apiKey, setApiKey] = useState("");
@@ -202,8 +227,12 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
         setIntegrations(d.integrations ?? []);
       }
       if (routerResp.ok) {
-        const r = (await routerResp.json()) as { models?: RoutedModelCandidate[] };
+        const r = (await routerResp.json()) as {
+          models?: RoutedModelCandidate[];
+          providerDiagnostics?: ProviderConnectionDiagnostic[];
+        };
         setCandidates(r.models ?? []);
+        setProviderDiagnostics(r.providerDiagnostics ?? []);
       }
       if (localResp.ok) {
         const ld = (await localResp.json()) as {
@@ -1097,11 +1126,13 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
                 )}
               </div>
               {localDiag.storage && (
-                <div className="border-t border-neutral-900 pt-2 text-[10.5px] text-neutral-500 space-y-0.5">
+                <div className="border-t border-neutral-900 pt-2 text-[10.5px] text-neutral-500 space-y-1">
                   <div className="font-mono truncate">
-                    Models: {localDiag.storage.modelsDir.path} ({localDiag.storage.modelsDir.writable ? "writable" : "read-only"}) · Runtime: {localDiag.storage.runtimeDir.path} ({localDiag.storage.runtimeDir.writable ? "writable" : "read-only"})
+                    Manifest v{localDiag.manifestVersion ?? "1.0.0"} · Models: {localDiag.storage.modelsDir.path} ({localDiag.storage.modelsDir.writable ? "writable" : "read-only"}) · Runtime: {localDiag.storage.runtimeDir.path} ({localDiag.storage.runtimeDir.writable ? "writable" : "read-only"})
                   </div>
-                  <div>{localDiag.storage.persistenceNote}</div>
+                  <div className={localDiag.storage.cloudPlatformDetected && localDiag.storage.ephemeralEnvironment ? "text-amber-300" : ""}>
+                    {localDiag.storage.persistenceNote}
+                  </div>
                 </div>
               )}
               {localDiag.lastError && (
@@ -1649,21 +1680,38 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
                           {item.name}
                         </h3>
                       </div>
-                      <span
-                        className={`rounded-md px-2 py-0.5 text-[11px] font-medium whitespace-nowrap border ${
-                          item.connected
-                            ? item.enabled
-                              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                              : "border-amber-500/30 bg-amber-500/10 text-amber-300"
-                            : "border-neutral-800 bg-black text-neutral-500"
-                        }`}
-                      >
-                        {item.connected
-                          ? item.enabled
-                            ? "Connected"
-                            : "Paused"
-                          : "Not connected"}
-                      </span>
+                      {(() => {
+                        const diag = providerDiagnostics.find((d) => d.provider === item.id);
+                        if (diag) {
+                          return (
+                            <span
+                              title={diag.detail}
+                              className={`rounded-md px-2 py-0.5 text-[10.5px] font-mono font-medium whitespace-nowrap border ${providerStateBadgeClass(
+                                diag.state
+                              )}`}
+                            >
+                              {diag.state}
+                            </span>
+                          );
+                        }
+                        return (
+                          <span
+                            className={`rounded-md px-2 py-0.5 text-[11px] font-medium whitespace-nowrap border ${
+                              item.connected
+                                ? item.enabled
+                                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                                  : "border-amber-500/30 bg-amber-500/10 text-amber-300"
+                                : "border-neutral-800 bg-black text-neutral-500"
+                            }`}
+                          >
+                            {item.connected
+                              ? item.enabled
+                                ? "Connected"
+                                : "Paused"
+                              : "Not connected"}
+                          </span>
+                        );
+                      })()}
                     </div>
 
                     {(item.maskedKey || item.endpointUrl || item.modelName) && (

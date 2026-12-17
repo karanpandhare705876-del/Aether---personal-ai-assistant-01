@@ -281,8 +281,8 @@ const DEFAULT_RECORDS: StoredIntegrationRecord[] = [
     modelName: "gemini-4-hydrogen",
     availableModels: [
       "gemini-4-hydrogen",
+      "gemini-4-neon",
       "gemini-3.5-flash-lite",
-      "gemini-2.5-flash",
       "gemini-3.1-flash-lite-image",
       "gemini-3.5-transcribe",
     ],
@@ -940,10 +940,10 @@ export async function discoverProviderModels(
     return {
       models: [
         "gemini-4-hydrogen",
+        "gemini-4-neon",
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite-image",
         "gemini-3.5-transcribe",
-        "gemini-2.5-flash",
       ],
       live: Boolean(getGeminiApiKey() || secret?.apiKey),
     };

@@ -1,0 +1,219 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global fail-closed baseline rule
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid is string && request.auth.uid.size() > 0;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && !id.matches('.*[/\\\\].*');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    function isNonEmptyStr(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isOptStr(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isPosNum(val) {
+      return (val is int || val is float) && val > 0;
+    }
+
+    function isNonNegNum(val) {
+      return (val is int || val is float) && val >= 0;
+    }
+
+    function isValidUserWorkspaceProfile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'userProfile', 'memoryPrefs', 'voiceSettings', 'updatedAt', 'schemaVersion'])
+        && data.keys().hasOnly(['ownerId', 'email', 'displayName', 'userProfile', 'memoryPrefs', 'voiceSettings', 'updatedAt', 'schemaVersion'])
+        && data.ownerId == userId
+        && isOptStr(data, 'email', 320)
+        && isOptStr(data, 'displayName', 160)
+        && data.userProfile is map
+        && data.memoryPrefs is map
+        && data.voiceSettings is map
+        && isPosNum(data.updatedAt)
+        && data.schemaVersion is int && data.schemaVersion >= 1;
+    }
+
+    function isValidConversationDoc(data, userId, conversationId) {
+      return data.keys().hasAll(['id', 'ownerId', 'title', 'messages', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'title', 'projectId', 'pinned', 'archived', 'locked', 'messages', 'updatedAt'])
+        && data.id == conversationId
+        && isValidId(data.id)
+        && data.ownerId == userId
+        && isNonEmptyStr(data.title, 300)
+        && isOptStr(data, 'projectId', 128)
+        && (!('pinned' in data) || data.pinned is bool)
+        && (!('archived' in data) || data.archived is bool)
+        && (!('locked' in data) || data.locked is bool)
+        && data.messages is list && data.messages.size() <= 2000
+        && isPosNum(data.updatedAt);
+    }
+
+    function isValidProjectDoc(data, userId, projectId) {
+      return data.keys().hasAll(['id', 'ownerId', 'name', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'name', 'instructions', 'createdAt', 'updatedAt'])
+        && data.id == projectId
+        && isValidId(data.id)
+        && data.ownerId == userId
+        && isNonEmptyStr(data.name, 200)
+        && isOptStr(data, 'instructions', 8000)
+        && isPosNum(data.createdAt)
+        && isPosNum(data.updatedAt);
+    }
+
+    function isValidTaskDoc(data, userId, taskId) {
+      return data.keys().hasAll(['id', 'ownerId', 'title', 'status', 'priority', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'title', 'status', 'priority', 'companion', 'dueDate', 'notes', 'createdAt', 'updatedAt'])
+        && data.id == taskId
+        && isValidId(data.id)
+        && data.ownerId == userId
+        && isNonEmptyStr(data.title, 400)
+        && isNonEmptyStr(data.status, 40)
+        && isNonEmptyStr(data.priority, 40)
+        && isOptStr(data, 'companion', 40)
+        && isOptStr(data, 'dueDate', 64)
+        && isOptStr(data, 'notes', 8000)
+        && isPosNum(data.createdAt)
+        && isPosNum(data.updatedAt);
+    }
+
+    function isValidLibraryItemDoc(data, userId, itemId) {
+      return data.keys().hasAll(['id', 'ownerId', 'name', 'mimeType', 'size', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'name', 'mimeType', 'size', 'storagePath', 'downloadUrl', 'textExcerpt', 'createdAt', 'updatedAt'])
+        && data.id == itemId
+        && isValidId(data.id)
+        && data.ownerId == userId
+        && isNonEmptyStr(data.name, 300)
+        && isNonEmptyStr(data.mimeType, 160)
+        && isNonNegNum(data.size)
+        && isOptStr(data, 'storagePath', 512)
+        && isOptStr(data, 'downloadUrl', 2048)
+        && isOptStr(data, 'textExcerpt', 64000)
+        && isPosNum(data.createdAt)
+        && isPosNum(data.updatedAt);
+    }
+
+    function isValidBrainMemoryDoc(data, userId, memoryId) {
+      return data.keys().hasAll(['id', 'ownerId', 'category', 'content', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'category', 'content', 'tags', 'source', 'confidence', 'verified', 'createdAt', 'updatedAt'])
+        && data.id == memoryId
+        && isValidId(data.id)
+        && data.ownerId == userId
+        && isNonEmptyStr(data.category, 60)
+        && isNonEmptyStr(data.content, 16000)
+        && (!('tags' in data) || (data.tags is list && data.tags.size() <= 32))
+        && isOptStr(data, 'source', 80)
+        && (!('confidence' in data) || ((data.confidence is int || data.confidence is float) && data.confidence >= 0 && data.confidence <= 1))
+        && (!('verified' in data) || data.verified is bool)
+        && isPosNum(data.createdAt)
+        && isPosNum(data.updatedAt);
+    }
+
+    function isValidKnowledgeEntryDoc(data, userId, entryId) {
+      return data.keys().hasAll(['id', 'ownerId', 'title', 'domain', 'content', 'contentHash', 'version', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'title', 'domain', 'sourceKind', 'level', 'content', 'citation', 'sourceUrl', 'tags', 'contentHash', 'version', 'verified', 'storagePath', 'createdAt', 'updatedAt'])
+        && data.id == entryId
+        && isValidId(data.id)
+        && data.ownerId == userId
+        && isNonEmptyStr(data.title, 300)
+        && isNonEmptyStr(data.domain, 160)
+        && isOptStr(data, 'sourceKind', 60)
+        && isOptStr(data, 'level', 40)
+        && isNonEmptyStr(data.content, 200000)
+        && isOptStr(data, 'citation', 500)
+        && isOptStr(data, 'sourceUrl', 2048)
+        && (!('tags' in data) || (data.tags is list && data.tags.size() <= 40))
+        && isNonEmptyStr(data.contentHash, 128)
+        && data.version is int && data.version >= 1
+        && (!('verified' in data) || data.verified is bool)
+        && isOptStr(data, 'storagePath', 512)
+        && isPosNum(data.createdAt)
+        && isPosNum(data.updatedAt);
+    }
+
+    // Connection health check sentinel document (read-only get for signed-in users; no PII)
+    match /test/connection {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow write: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidUserWorkspaceProfile(request.resource.data, userId);
+      allow update: if isOwner(userId)
+        && isValidUserWorkspaceProfile(request.resource.data, userId)
+        && request.resource.data.ownerId == resource.data.ownerId;
+      allow delete: if isOwner(userId);
+
+      match /conversations/{conversationId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidConversationDoc(request.resource.data, userId, conversationId);
+        allow update: if isOwner(userId)
+          && isValidConversationDoc(request.resource.data, userId, conversationId)
+          && request.resource.data.ownerId == resource.data.ownerId;
+        allow delete: if isOwner(userId);
+      }
+
+      match /projects/{projectId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidProjectDoc(request.resource.data, userId, projectId);
+        allow update: if isOwner(userId)
+          && isValidProjectDoc(request.resource.data, userId, projectId)
+          && request.resource.data.ownerId == resource.data.ownerId;
+        allow delete: if isOwner(userId);
+      }
+
+      match /tasks/{taskId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidTaskDoc(request.resource.data, userId, taskId);
+        allow update: if isOwner(userId)
+          && isValidTaskDoc(request.resource.data, userId, taskId)
+          && request.resource.data.ownerId == resource.data.ownerId;
+        allow delete: if isOwner(userId);
+      }
+
+      match /library/{itemId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidLibraryItemDoc(request.resource.data, userId, itemId);
+        allow update: if isOwner(userId)
+          && isValidLibraryItemDoc(request.resource.data, userId, itemId)
+          && request.resource.data.ownerId == resource.data.ownerId;
+        allow delete: if isOwner(userId);
+      }
+
+      match /brainMemories/{memoryId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidBrainMemoryDoc(request.resource.data, userId, memoryId);
+        allow update: if isOwner(userId)
+          && isValidBrainMemoryDoc(request.resource.data, userId, memoryId)
+          && request.resource.data.ownerId == resource.data.ownerId;
+        allow delete: if isOwner(userId);
+      }
+
+      match /knowledgeEntries/{entryId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidKnowledgeEntryDoc(request.resource.data, userId, entryId);
+        allow update: if isOwner(userId)
+          && isValidKnowledgeEntryDoc(request.resource.data, userId, entryId)
+          && request.resource.data.ownerId == resource.data.ownerId;
+        allow delete: if isOwner(userId);
+      }
+    }
+  }
+}

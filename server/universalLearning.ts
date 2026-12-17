@@ -4,8 +4,21 @@ import path from "node:path";
 import vm from "node:vm";
 import zlib from "node:zlib";
 import JSZip from "jszip";
+import {
+  deleteDbKnowledgeEntry,
+  getDbKnowledgeEntryWithChunks,
+  listAllDbKnowledgeChunks,
+  listDbKnowledgeEntries,
+  listDbLearningJobs,
+  upsertDbKnowledgeEntryWithChunks,
+  upsertDbLearningJob,
+  type DbKnowledgeChunkRow,
+  type DbKnowledgeEntryRow,
+  type DbLearningJobRow,
+} from "./database.ts";
+import { getAiClient, getGeminiApiKey } from "./gemini.ts";
 import { evaluateActionSafety } from "./safetyGuardian.ts";
-import { performLiveWebSearch } from "./webSearch.ts";
+import { performLiveWebSearch, readPublicWebpage } from "./webSearch.ts";
 
 export type UniversalImplementationStatus =
   | "Planned"
@@ -46,10 +59,16 @@ export interface UniversalKnowledgeEntry {
   content: string;
   citation: string;
   sourceUrl?: string;
+  sourceFileName?: string;
+  sourceFilePath?: string;
+  language?: string;
+  contentType?: string;
   tags: string[];
   contentHash: string;
   version: number;
   verified: boolean;
+  chunkCount?: number;
+  embeddingModel?: string;
   history: UniversalKnowledgeVersion[];
   createdAt: number;
   updatedAt: number;
@@ -59,6 +78,11 @@ export interface KnowledgeSearchHit {
   entry: UniversalKnowledgeEntry;
   score: number;
   matchedTerms: string[];
+  matchedChunk?: {
+    chunkIndex: number;
+    content: string;
+    score: number;
+  };
 }
 
 export interface ContradictionAlert {
@@ -157,17 +181,23 @@ export interface MultimodalModalitySpec {
   notes: string;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), ".aether-data");
+const DATA_DIR = process.env.AETHER_DATA_DIR?.trim()
+  ? path.resolve(process.env.AETHER_DATA_DIR.trim())
+  : path.resolve(process.cwd(), ".aether-data");
+const KNOWLEDGE_FILES_DIR = path.join(DATA_DIR, "knowledge-files");
 const KNOWLEDGE_FILE = path.join(DATA_DIR, "universal-knowledge.json");
 const DOMAINS_FILE = path.join(DATA_DIR, "universal-domains.json");
 const EVAL_FILE = path.join(DATA_DIR, "universal-evaluations.json");
+const OFFLINE_EMBED_DIM = 128;
 
 const STOP_WORDS = new Set([
+  "all",
   "about",
   "after",
   "again",
   "also",
   "and",
+  "any",
   "are",
   "because",
   "been",
@@ -175,19 +205,47 @@ const STOP_WORDS = new Set([
   "being",
   "between",
   "both",
+  "but",
+  "can",
   "could",
+  "did",
   "does",
+  "doing",
+  "done",
   "each",
+  "for",
   "from",
+  "had",
+  "has",
   "have",
+  "how",
   "into",
+  "is",
+  "it",
+  "its",
   "more",
   "most",
+  "my",
+  "not",
+  "now",
+  "of",
+  "on",
+  "one",
+  "only",
+  "or",
   "other",
+  "our",
+  "out",
   "over",
+  "same",
+  "she",
+  "should",
+  "so",
+  "some",
   "such",
   "than",
   "that",
+  "the",
   "their",
   "them",
   "then",
@@ -197,15 +255,29 @@ const STOP_WORDS = new Set([
   "this",
   "those",
   "through",
+  "to",
+  "too",
+  "two",
+  "under",
+  "up",
+  "use",
   "using",
   "very",
+  "was",
+  "we",
+  "were",
   "what",
   "when",
   "where",
   "which",
   "while",
+  "who",
+  "why",
+  "will",
   "with",
   "would",
+  "you",
+  "your",
 ]);
 
 function normalizeTextTokens(text: string): string[] {
@@ -689,6 +761,264 @@ const SEED_DOMAINS: UniversalDomainRecord[] = [
 ];
 
 
+function classifyDomainFromText(text: string, fallback = "General Knowledge"): string {
+  const lower = text.toLowerCase();
+  if (/\b(typescript|javascript|python|java|rust|golang|react|sql|database|api|docker|kubernetes|git|software|code|compiler|algorithm)\b/.test(lower)) {
+    return "Technology & Computing";
+  }
+  if (/\b(ai|llm|machine learning|deep learning|neural|transformer|embedding|rag|gguf|llama|gemini|model|weights)\b/.test(lower)) {
+    return "Artificial Intelligence & ML";
+  }
+  if (/\b(physics|chemistry|biology|quantum|molecule|genetics|astronomy|ecology|science|experiment)\b/.test(lower)) {
+    return "Science & Research";
+  }
+  if (/\b(math|algebra|calculus|geometry|statistics|probability|matrix|theorem|equation)\b/.test(lower)) {
+    return "Mathematics & Formal Logic";
+  }
+  if (/\b(security|owasp|encryption|cryptography|vulnerability|firewall|auth|oauth|ssrf|network)\b/.test(lower)) {
+    return "Cybersecurity & Networks";
+  }
+  if (/\b(finance|accounting|economics|revenue|budget|valuation|market|tax|portfolio)\b/.test(lower)) {
+    return "Business & Finance";
+  }
+  if (/\b(health|anatomy|physiology|medicine|clinical|pharmacology|nutrition)\b/.test(lower)) {
+    return "Health & Medical Knowledge";
+  }
+  if (/\b(psychology|neuroscience|memory|cognitive|learning|behavior)\b/.test(lower)) {
+    return "Psychology & Cognitive Science";
+  }
+  if (/\b(law|history|policy|constitution|treaty|contract|governance)\b/.test(lower)) {
+    return "History, Law & Society";
+  }
+  return fallback;
+}
+
+function detectKnowledgeLanguage(text: string): string {
+  if (/[\u0900-\u097f]/.test(text)) return "hi";
+  const lower = text.toLowerCase();
+  if (/\b(kya|kaise|hai|hain|nahi|karo|samjhao|batao|seekho|mein|aur)\b/.test(lower)) {
+    return "hinglish";
+  }
+  return "en";
+}
+
+function estimateTokenCount(text: string): number {
+  const pieces = text.match(/[a-zA-Z0-9\u0900-\u097f]+|[^\s\w]/g);
+  return pieces ? pieces.length : Math.ceil(text.length / 4);
+}
+
+export function splitIntoChunks(
+  content: string,
+  chunkSize = 800,
+  overlap = 120,
+  maxChunks = 64
+): string[] {
+  const clean = content.replace(/\r\n/g, "\n").trim();
+  if (!clean) return [];
+  if (clean.length <= chunkSize) return [clean];
+
+  const chunks: string[] = [];
+  let start = 0;
+  const minStep = Math.max(200, chunkSize - overlap);
+  while (start < clean.length && chunks.length < maxChunks) {
+    let end = Math.min(clean.length, start + chunkSize);
+    if (end < clean.length) {
+      const slice = clean.slice(start, end);
+      const breakIdx = Math.max(
+        slice.lastIndexOf("\n\n"),
+        slice.lastIndexOf(". "),
+        slice.lastIndexOf("\n"),
+        slice.lastIndexOf(" ")
+      );
+      if (breakIdx > Math.floor(chunkSize * 0.45)) {
+        end = start + breakIdx + 1;
+      }
+    }
+    const piece = clean.slice(start, end).trim();
+    if (piece) chunks.push(piece);
+    if (end >= clean.length) break;
+    start = Math.max(start + minStep, end - overlap);
+  }
+  return chunks;
+}
+
+function fnv1aHash32(str: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+export function computeOfflineHashVector(text: string, dim = OFFLINE_EMBED_DIM): number[] {
+  const vec = new Array<number>(dim).fill(0);
+  const tokens = normalizeTextTokens(text);
+  for (const tok of tokens) {
+    const idx = fnv1aHash32(`tok:${tok}`) % dim;
+    const sign = fnv1aHash32(`sgn:${tok}`) % 2 === 0 ? 1 : -1;
+    vec[idx] += sign * 1.5;
+    if (tok.length >= 3) {
+      for (let i = 0; i <= tok.length - 3; i++) {
+        const tri = tok.slice(i, i + 3);
+        const triIdx = fnv1aHash32(`tri:${tri}`) % dim;
+        const triSign = fnv1aHash32(`tsg:${tri}`) % 2 === 0 ? 1 : -1;
+        vec[triIdx] += triSign * 0.45;
+      }
+    }
+  }
+  let normSq = 0;
+  for (let i = 0; i < dim; i++) normSq += vec[i] * vec[i];
+  const norm = Math.sqrt(normSq);
+  if (norm > 0) {
+    for (let i = 0; i < dim; i++) {
+      vec[i] = Number((vec[i] / norm).toFixed(5));
+    }
+  }
+  return vec;
+}
+
+function cosineVec(a: number[], b: number[]): number {
+  if (!a.length || a.length !== b.length) return 0;
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i];
+    normA += a[i] * a[i];
+    normB += b[i] * b[i];
+  }
+  const denom = Math.sqrt(normA) * Math.sqrt(normB);
+  return denom > 0 ? Math.max(0, dot / denom) : 0;
+}
+
+async function tryGeminiEmbedText(text: string): Promise<number[] | null> {
+  if (!getGeminiApiKey()) return null;
+  try {
+    const ai = getAiClient();
+    const resp = await ai.models.embedContent({
+      model: "gemini-embedding-2",
+      contents: text.slice(0, 4000),
+    });
+    const values = resp.embeddings?.[0]?.values;
+    if (Array.isArray(values) && values.length > 0) {
+      return values;
+    }
+  } catch {
+    // Graceful fallback to offline deterministic hash vector
+  }
+  return null;
+}
+
+function buildSyncChunksForEntry(entry: UniversalKnowledgeEntry): Array<Omit<DbKnowledgeChunkRow, "entryId">> {
+  const parts = splitIntoChunks(`${entry.title}\n${entry.content}`);
+  const now = entry.updatedAt || Date.now();
+  return parts.map((chunkText, chunkIndex) => {
+    const vector = computeOfflineHashVector(`${entry.title} ${entry.domain} ${chunkText}`);
+    return {
+      id: `${entry.id}-chk-${chunkIndex}`,
+      chunkIndex,
+      content: chunkText,
+      tokenEstimate: estimateTokenCount(chunkText),
+      vector,
+      embeddingDim: vector.length,
+      createdAt: entry.createdAt || now,
+      updatedAt: now,
+    };
+  });
+}
+
+async function buildAsyncChunksForEntry(
+  entry: UniversalKnowledgeEntry
+): Promise<{ chunks: Array<Omit<DbKnowledgeChunkRow, "entryId">>; embeddingModel: string }> {
+  const parts = splitIntoChunks(`${entry.title}\n${entry.content}`);
+  const now = entry.updatedAt || Date.now();
+  let usedGemini = false;
+  const chunks: Array<Omit<DbKnowledgeChunkRow, "entryId">> = [];
+  for (let i = 0; i < parts.length; i++) {
+    const chunkText = parts[i];
+    const gemVec = await tryGeminiEmbedText(`${entry.title}\n${chunkText}`);
+    if (gemVec) usedGemini = true;
+    const vector = gemVec ?? computeOfflineHashVector(`${entry.title} ${entry.domain} ${chunkText}`);
+    chunks.push({
+      id: `${entry.id}-chk-${i}`,
+      chunkIndex: i,
+      content: chunkText,
+      tokenEstimate: estimateTokenCount(chunkText),
+      vector,
+      embeddingDim: vector.length,
+      createdAt: entry.createdAt || now,
+      updatedAt: now,
+    });
+  }
+  return {
+    chunks,
+    embeddingModel: usedGemini ? "gemini-embedding-2" : "offline-hash-v1",
+  };
+}
+
+function toDbEntryRow(entry: UniversalKnowledgeEntry, chunkCount: number): DbKnowledgeEntryRow {
+  return {
+    id: entry.id,
+    title: entry.title,
+    domain: entry.domain,
+    sourceKind: entry.sourceKind,
+    sourceUrl: entry.sourceUrl,
+    sourceFileName: entry.sourceFileName,
+    sourceFilePath: entry.sourceFilePath,
+    level: entry.level,
+    language: entry.language || detectKnowledgeLanguage(entry.content),
+    contentType: entry.contentType || entry.sourceKind || "text",
+    content: entry.content,
+    citation: entry.citation,
+    tags: entry.tags,
+    contentHash: entry.contentHash,
+    version: entry.version,
+    verified: entry.verified,
+    chunkCount,
+    embeddingModel: entry.embeddingModel || "offline-hash-v1",
+    history: entry.history,
+    createdAt: entry.createdAt,
+    updatedAt: entry.updatedAt,
+  };
+}
+
+function fromDbEntryRow(row: DbKnowledgeEntryRow): UniversalKnowledgeEntry {
+  return {
+    id: row.id,
+    title: row.title,
+    domain: row.domain,
+    sourceKind: (row.sourceKind as KnowledgeSourceKind) || "documentation",
+    level: (row.level as ProficiencyLevel) || "intermediate",
+    content: row.content,
+    citation: row.citation,
+    sourceUrl: row.sourceUrl,
+    sourceFileName: row.sourceFileName,
+    sourceFilePath: row.sourceFilePath,
+    language: row.language,
+    contentType: row.contentType,
+    tags: row.tags,
+    contentHash: row.contentHash,
+    version: row.version,
+    verified: row.verified,
+    chunkCount: row.chunkCount,
+    embeddingModel: row.embeddingModel,
+    history: row.history,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function persistEntrySyncToSqliteAndJson(entry: UniversalKnowledgeEntry): void {
+  const chunks = buildSyncChunksForEntry(entry);
+  entry.chunkCount = chunks.length;
+  entry.embeddingModel = entry.embeddingModel || "offline-hash-v1";
+  entry.language = entry.language || detectKnowledgeLanguage(entry.content);
+  entry.contentType = entry.contentType || entry.sourceKind;
+  upsertDbKnowledgeEntryWithChunks(toDbEntryRow(entry, chunks.length), chunks);
+  safeWriteJson(KNOWLEDGE_FILE, knowledgeEntries);
+}
+
 function safeReadJson<T>(filePath: string, fallback: T): T {
   try {
     if (fs.existsSync(filePath)) {
@@ -724,9 +1054,44 @@ function mergeSeedDomains(loaded: UniversalDomainRecord[]): UniversalDomainRecor
   return missing.length > 0 ? [...loaded, ...missing] : loaded;
 }
 
-let knowledgeEntries: UniversalKnowledgeEntry[] = mergeSeedKnowledge(
-  safeReadJson<UniversalKnowledgeEntry[]>(KNOWLEDGE_FILE, SEED_KNOWLEDGE)
-);
+function hydrateInitialKnowledge(): UniversalKnowledgeEntry[] {
+  const jsonEntries = safeReadJson<UniversalKnowledgeEntry[]>(KNOWLEDGE_FILE, SEED_KNOWLEDGE);
+  let dbEntries: UniversalKnowledgeEntry[] = [];
+  try {
+    dbEntries = listDbKnowledgeEntries().map(fromDbEntryRow);
+  } catch {
+    dbEntries = [];
+  }
+
+  const byId = new Map<string, UniversalKnowledgeEntry>();
+  for (const e of jsonEntries) byId.set(e.id, e);
+  for (const e of dbEntries) {
+    const prev = byId.get(e.id);
+    if (!prev || e.updatedAt >= prev.updatedAt) {
+      byId.set(e.id, e);
+    }
+  }
+  const merged = mergeSeedKnowledge([...byId.values()]);
+  // Backfill any entries missing from SQLite chunks/rows
+  try {
+    const dbIds = new Set(dbEntries.map((d) => d.id));
+    for (const entry of merged) {
+      if (!dbIds.has(entry.id) || (entry.chunkCount ?? 0) === 0) {
+        const chunks = buildSyncChunksForEntry(entry);
+        entry.chunkCount = chunks.length;
+        entry.embeddingModel = entry.embeddingModel || "offline-hash-v1";
+        entry.language = entry.language || detectKnowledgeLanguage(entry.content);
+        entry.contentType = entry.contentType || entry.sourceKind;
+        upsertDbKnowledgeEntryWithChunks(toDbEntryRow(entry, chunks.length), chunks);
+      }
+    }
+  } catch {
+    // Non-fatal in test/read-only cases
+  }
+  return merged;
+}
+
+let knowledgeEntries: UniversalKnowledgeEntry[] = hydrateInitialKnowledge();
 let universalDomains: UniversalDomainRecord[] = mergeSeedDomains(
   safeReadJson<UniversalDomainRecord[]>(DOMAINS_FILE, SEED_DOMAINS)
 );
@@ -796,6 +1161,10 @@ export function ingestKnowledgeEntry(params: {
   content: string;
   citation?: string;
   sourceUrl?: string;
+  sourceFileName?: string;
+  sourceFilePath?: string;
+  contentType?: string;
+  language?: string;
   tags?: string[];
   verified?: boolean;
 }): {
@@ -845,6 +1214,10 @@ export function ingestKnowledgeEntry(params: {
       content,
       citation,
       sourceUrl: params.sourceUrl?.trim() || existingByTitle.sourceUrl,
+      sourceFileName: params.sourceFileName || existingByTitle.sourceFileName,
+      sourceFilePath: params.sourceFilePath || existingByTitle.sourceFilePath,
+      contentType: params.contentType || existingByTitle.contentType,
+      language: params.language || detectKnowledgeLanguage(content),
       tags: [...new Set([...existingByTitle.tags, ...inferredTags])].slice(0, 12),
       contentHash,
       version: nextVersion,
@@ -862,7 +1235,7 @@ export function ingestKnowledgeEntry(params: {
       updatedAt: now,
     };
     knowledgeEntries = knowledgeEntries.map((e) => (e.id === updated.id ? updated : e));
-    safeWriteJson(KNOWLEDGE_FILE, knowledgeEntries);
+    persistEntrySyncToSqliteAndJson(updated);
     return {
       entry: updated,
       action: "updated",
@@ -879,6 +1252,10 @@ export function ingestKnowledgeEntry(params: {
     content,
     citation,
     sourceUrl: params.sourceUrl?.trim() || undefined,
+    sourceFileName: params.sourceFileName,
+    sourceFilePath: params.sourceFilePath,
+    language: params.language || detectKnowledgeLanguage(content),
+    contentType: params.contentType || params.sourceKind || "text",
     tags: inferredTags,
     contentHash,
     version: 1,
@@ -897,7 +1274,7 @@ export function ingestKnowledgeEntry(params: {
   };
 
   knowledgeEntries.unshift(created);
-  safeWriteJson(KNOWLEDGE_FILE, knowledgeEntries);
+  persistEntrySyncToSqliteAndJson(created);
   return {
     entry: created,
     action: "created",
@@ -907,13 +1284,15 @@ export function ingestKnowledgeEntry(params: {
 
 export interface DocumentIngestSummary {
   filename: string;
-  format: "txt" | "md" | "csv" | "json" | "zip" | "docx" | "pdf";
+  format: "txt" | "md" | "csv" | "json" | "zip" | "docx" | "pdf" | "code" | "image";
   created: number;
   updated: number;
   duplicatesSkipped: number;
   rejectedEntries: number;
   ingestedTitles: string[];
   extractedPreview?: string;
+  savedFilePath?: string;
+  jobId?: string;
 }
 
 function decodeXmlEntities(str: string): string {
@@ -1036,27 +1415,219 @@ function extractPdfText(buf: Buffer): string {
   return result;
 }
 
-function classifyDomainFromText(text: string, fallback = "General Knowledge"): string {
-  const lower = text.toLowerCase();
-  if (/\b(typescript|javascript|python|react|node|sql|api|code|software|algorithm)\b/.test(lower)) {
-    return "Programming & Software Engineering";
+function saveKnowledgeSourceFile(filename: string, data: Buffer): string | undefined {
+  try {
+    fs.mkdirSync(KNOWLEDGE_FILES_DIR, { recursive: true });
+    const base = path.basename(filename).replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80) || "source.bin";
+    const stamped = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}-${base}`;
+    const resolved = path.resolve(KNOWLEDGE_FILES_DIR, stamped);
+    if (!resolved.startsWith(KNOWLEDGE_FILES_DIR + path.sep)) return undefined;
+    fs.writeFileSync(resolved, data, { mode: 0o600 });
+    return resolved;
+  } catch {
+    return undefined;
   }
-  if (/\b(ai|machine learning|transformer|neural|llm|token|gradient|deep learning)\b/.test(lower)) {
-    return "Artificial Intelligence & ML";
+}
+
+export async function ingestPasteKnowledge(params: {
+  title?: string;
+  domain?: string;
+  content: string;
+  tags?: string[];
+  citation?: string;
+  level?: ProficiencyLevel;
+  verified?: boolean;
+}): Promise<{
+  entry: UniversalKnowledgeEntry;
+  action: "created" | "updated" | "duplicate_skipped";
+  contradictions: ContradictionAlert[];
+  chunksCreated: number;
+  jobId: string;
+}> {
+  const rawContent = params.content.replace(/\0/g, "").trim();
+  if (rawContent.length < 10) {
+    throw new Error("Pasted knowledge content must be at least 10 characters.");
   }
-  if (/\b(security|owasp|encryption|tls|vulnerability|crypto|firewall)\b/.test(lower)) {
-    return "Cybersecurity & Networks";
+  const safety = evaluateActionSafety({ action: "knowledge_ingest", prompt: rawContent.slice(0, 600) });
+  if (safety.decision === "blocked") {
+    throw new Error(`Safety Guardian blocked ingestion: ${safety.reasons.join(" ")}`);
   }
-  if (/\b(math|algebra|calculus|geometry|probability|bayes|equation|statistics)\b/.test(lower)) {
-    return "Mathematics & Formal Logic";
+
+  const firstLine = rawContent.split(/\r?\n/).find((l) => l.trim())?.trim() || "Pasted Knowledge Note";
+  const resolvedTitle = (params.title?.trim() || firstLine).slice(0, 120);
+  const resolvedDomain =
+    params.domain?.trim() || classifyDomainFromText(`${resolvedTitle} ${rawContent}`, "General Knowledge");
+
+  const jobId = `ljob-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const startedAt = Date.now();
+  upsertDbLearningJob({
+    id: jobId,
+    sourceType: "paste",
+    sourceLabel: resolvedTitle,
+    status: "processing",
+    progressPercent: 30,
+    chunksCreated: 0,
+    createdAt: startedAt,
+    updatedAt: startedAt,
+  });
+
+  try {
+    const res = ingestKnowledgeEntry({
+      title: resolvedTitle,
+      domain: resolvedDomain,
+      sourceKind: "documentation",
+      contentType: "paste_text",
+      level: params.level ?? "intermediate",
+      content: rawContent.slice(0, 64000),
+      citation: params.citation?.trim() || "User-pasted persistent knowledge",
+      tags: params.tags,
+      verified: params.verified ?? true,
+    });
+
+    const { chunks, embeddingModel } = await buildAsyncChunksForEntry(res.entry);
+    res.entry.chunkCount = chunks.length;
+    res.entry.embeddingModel = embeddingModel;
+    upsertDbKnowledgeEntryWithChunks(toDbEntryRow(res.entry, chunks.length), chunks);
+    safeWriteJson(KNOWLEDGE_FILE, knowledgeEntries);
+
+    upsertDbLearningJob({
+      id: jobId,
+      sourceType: "paste",
+      sourceLabel: res.entry.title,
+      status: "completed",
+      progressPercent: 100,
+      chunksCreated: chunks.length,
+      entryId: res.entry.id,
+      createdAt: startedAt,
+      updatedAt: Date.now(),
+    });
+
+    return {
+      ...res,
+      chunksCreated: chunks.length,
+      jobId,
+    };
+  } catch (err) {
+    upsertDbLearningJob({
+      id: jobId,
+      sourceType: "paste",
+      sourceLabel: resolvedTitle,
+      status: "failed",
+      progressPercent: 100,
+      chunksCreated: 0,
+      errorMessage: err instanceof Error ? err.message : String(err),
+      createdAt: startedAt,
+      updatedAt: Date.now(),
+    });
+    throw err;
   }
-  if (/\b(physics|chemistry|biology|genetics|astronomy|quantum|thermodynamics)\b/.test(lower)) {
-    return "Science & Research";
+}
+
+export async function ingestWebUrl(params: {
+  url: string;
+  domain?: string;
+  title?: string;
+  tags?: string[];
+  signal?: AbortSignal;
+}): Promise<{
+  entry: UniversalKnowledgeEntry;
+  action: "created" | "updated" | "duplicate_skipped";
+  contradictions: ContradictionAlert[];
+  chunksCreated: number;
+  jobId: string;
+}> {
+  const cleanUrl = params.url.trim();
+  if (!cleanUrl) {
+    throw new Error("A public http(s) URL is required.");
   }
-  if (/\b(finance|accounting|economics|revenue|investment|market)\b/.test(lower)) {
-    return "Business & Finance";
+
+  const jobId = `ljob-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const startedAt = Date.now();
+  upsertDbLearningJob({
+    id: jobId,
+    sourceType: "url",
+    sourceLabel: cleanUrl,
+    status: "processing",
+    progressPercent: 25,
+    chunksCreated: 0,
+    createdAt: startedAt,
+    updatedAt: startedAt,
+  });
+
+  try {
+    const page = await readPublicWebpage(cleanUrl, params.signal);
+    if (!page.ok) {
+      throw new Error(page.reason || `Could not fetch webpage: ${cleanUrl}`);
+    }
+    const bodyParts = [
+      page.headings && page.headings.length > 0 ? `Headings: ${page.headings.slice(0, 10).join(" | ")}` : "",
+      page.keyFacts && page.keyFacts.length > 0 ? `Key Facts:\n${page.keyFacts.join("\n")}` : "",
+      page.excerpt || "",
+    ].filter(Boolean);
+    const fullText = bodyParts.join("\n\n").trim();
+    if (fullText.length < 20) {
+      throw new Error("Webpage contained insufficient readable text to index.");
+    }
+
+    const safety = evaluateActionSafety({ action: "knowledge_ingest", prompt: fullText.slice(0, 600) });
+    if (safety.decision === "blocked") {
+      throw new Error(`Safety Guardian blocked webpage ingestion: ${safety.reasons.join(" ")}`);
+    }
+
+    const title = (params.title?.trim() || page.title?.trim() || cleanUrl).slice(0, 120);
+    const domain =
+      params.domain?.trim() || classifyDomainFromText(`${title} ${fullText}`, "Web Knowledge");
+
+    const res = ingestKnowledgeEntry({
+      title,
+      domain,
+      sourceKind: "web",
+      contentType: "webpage",
+      level: "intermediate",
+      content: fullText.slice(0, 48000),
+      citation: `Web URL: ${page.finalUrl || cleanUrl}${page.publishedAt ? ` (${page.publishedAt})` : ""}`,
+      sourceUrl: page.finalUrl || cleanUrl,
+      tags: params.tags,
+      verified: true,
+    });
+
+    const { chunks, embeddingModel } = await buildAsyncChunksForEntry(res.entry);
+    res.entry.chunkCount = chunks.length;
+    res.entry.embeddingModel = embeddingModel;
+    upsertDbKnowledgeEntryWithChunks(toDbEntryRow(res.entry, chunks.length), chunks);
+    safeWriteJson(KNOWLEDGE_FILE, knowledgeEntries);
+
+    upsertDbLearningJob({
+      id: jobId,
+      sourceType: "url",
+      sourceLabel: title,
+      status: "completed",
+      progressPercent: 100,
+      chunksCreated: chunks.length,
+      entryId: res.entry.id,
+      createdAt: startedAt,
+      updatedAt: Date.now(),
+    });
+
+    return {
+      ...res,
+      chunksCreated: chunks.length,
+      jobId,
+    };
+  } catch (err) {
+    upsertDbLearningJob({
+      id: jobId,
+      sourceType: "url",
+      sourceLabel: cleanUrl,
+      status: "failed",
+      progressPercent: 100,
+      chunksCreated: 0,
+      errorMessage: err instanceof Error ? err.message : String(err),
+      createdAt: startedAt,
+      updatedAt: Date.now(),
+    });
+    throw err;
   }
-  return fallback;
 }
 
 export async function ingestStructuredDocument(params: {
@@ -1076,14 +1647,35 @@ export async function ingestStructuredDocument(params: {
     .filter(Boolean)
     .join(" · ");
 
+  const rawBuf = params.base64Data
+    ? Buffer.from(params.base64Data, "base64")
+    : params.contentText !== undefined
+    ? Buffer.from(params.contentText, "utf8")
+    : null;
+  const savedFilePath = rawBuf && rawBuf.byteLength > 0 ? saveKnowledgeSourceFile(cleanName, rawBuf) : undefined;
+
+  const jobId = `ljob-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const startedAt = Date.now();
+  upsertDbLearningJob({
+    id: jobId,
+    sourceType: "file",
+    sourceLabel: cleanName,
+    status: "processing",
+    progressPercent: 20,
+    chunksCreated: 0,
+    createdAt: startedAt,
+    updatedAt: startedAt,
+  });
+
   let created = 0;
   let updated = 0;
   let duplicatesSkipped = 0;
   let rejectedEntries = 0;
   const ingestedTitles: string[] = [];
+  const touchedEntryIds: string[] = [];
 
-  const recordTextChunk = (title: string, rawText: string, kind: KnowledgeSourceKind) => {
-    const cleaned = rawText.replace(/\0/g, "").replace(/\s+/g, " ").trim();
+  const recordTextChunk = (title: string, rawText: string, kind: KnowledgeSourceKind, contentType?: string) => {
+    const cleaned = rawText.replace(/\0/g, "").replace(/[ \t]+/g, " ").trim();
     if (cleaned.length < 15) {
       rejectedEntries++;
       return;
@@ -1099,11 +1691,15 @@ export async function ingestStructuredDocument(params: {
       title: title.slice(0, 120),
       domain,
       sourceKind: kind,
+      contentType: contentType || ext.replace(".", "") || "text",
       level: "intermediate",
-      content: cleaned.slice(0, 3200),
+      content: cleaned.slice(0, 48000),
       citation: baseCitation,
+      sourceFileName: cleanName,
+      sourceFilePath: savedFilePath,
       verified: false,
     });
+    touchedEntryIds.push(res.entry.id);
     if (res.action === "created") {
       created++;
       ingestedTitles.push(res.entry.title);
@@ -1115,220 +1711,587 @@ export async function ingestStructuredDocument(params: {
     }
   };
 
-  if (ext === ".zip" && params.base64Data) {
-    const MAX_ZIP_COMPRESSED_BYTES = 8 * 1024 * 1024;
-    const MAX_ZIP_UNCOMPRESSED_BYTES = 24 * 1024 * 1024;
-    const buf = Buffer.from(params.base64Data, "base64");
-    if (buf.byteLength > MAX_ZIP_COMPRESSED_BYTES) {
-      throw new Error("ZIP archive exceeds 8 MB compressed ingestion limit.");
-    }
+  try {
+    const isImageExt = /\.(png|jpe?g|webp)$/i.test(cleanName);
+    const isCodeExt = /\.(ts|tsx|js|jsx|py|java|cpp|cc|c|h|hpp|go|rs|sql|html|css|yaml|yml|xml|sh|kt|swift|dart|php|cs)$/i.test(
+      cleanName
+    );
 
-    const extractedParts: string[] = [];
-    let cumulativeUncompressedBytes = 0;
-
-    const processZipBuffer = async (zipBuf: Buffer, label: string, depth: number): Promise<void> => {
-      let zip: JSZip;
-      try {
-        zip = await JSZip.loadAsync(zipBuf);
-      } catch {
-        if (depth === 0) {
-          throw new Error("Invalid or corrupted ZIP archive.");
-        }
-        rejectedEntries++;
-        return;
+    if (isImageExt) {
+      if (!params.base64Data) {
+        throw new Error("Image file requires binary/base64 payload for OCR extraction.");
       }
-
-      const entries = Object.values(zip.files).slice(0, 40);
-      for (const file of entries) {
-        if (file.dir) continue;
-        const rawEntryName = (
-          (file as unknown as { unsafeOriginalName?: string }).unsafeOriginalName || file.name
-        ).replace(/\\/g, "/");
-        const entryName = file.name.replace(/\\/g, "/");
-        if (
-          rawEntryName.includes("..") ||
-          rawEntryName.includes("\0") ||
-          entryName.includes("..") ||
-          entryName.includes("\0") ||
-          path.isAbsolute(rawEntryName) ||
-          path.isAbsolute(entryName)
-        ) {
-          rejectedEntries++;
-          continue;
-        }
-
-        const entryBase = path.basename(entryName);
-        const entryExt = path.extname(entryBase).toLowerCase();
-        const isTextExt = /\.(txt|md|json|csv|ts|tsx|js|py)$/i.test(entryBase);
-        const isRichDocExt = entryExt === ".pdf" || entryExt === ".docx" || (entryExt === ".zip" && depth < 1);
-        if (!isTextExt && !isRichDocExt) {
-          rejectedEntries++;
-          continue;
-        }
-
-        const rawEntryBuf = await file.async("nodebuffer");
-        cumulativeUncompressedBytes += rawEntryBuf.byteLength;
-        if (cumulativeUncompressedBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
-          throw new Error("ZIP archive exceeded 24 MB cumulative uncompressed safety limit.");
-        }
-
-        if (entryExt === ".zip" && depth < 1) {
-          await processZipBuffer(rawEntryBuf, `${label} :: ${entryBase}`, depth + 1);
-          continue;
-        }
-
-        if (entryExt === ".docx") {
-          try {
-            const docText = await extractDocxText(rawEntryBuf);
-            extractedParts.push(`[${entryBase}]\n${docText.slice(0, 1200)}`);
-            recordTextChunk(`${label} :: ${entryBase}`, docText, "documentation");
-          } catch {
-            rejectedEntries++;
-          }
-          continue;
-        }
-
-        if (entryExt === ".pdf") {
-          try {
-            const pdfText = extractPdfText(rawEntryBuf);
-            extractedParts.push(`[${entryBase}]\n${pdfText.slice(0, 1200)}`);
-            recordTextChunk(`${label} :: ${entryBase}`, pdfText, "documentation");
-          } catch {
-            rejectedEntries++;
-          }
-          continue;
-        }
-
-        const text = rawEntryBuf.toString("utf8");
-        extractedParts.push(`[${entryBase}]\n${text.slice(0, 1200)}`);
-        recordTextChunk(
-          `${label} :: ${entryBase}`,
-          text,
-          /\.(ts|tsx|js|py)$/i.test(entryBase) ? "code" : "documentation"
+      if (!getGeminiApiKey()) {
+        throw new Error(
+          "Image OCR / visual text extraction requires GEMINI_API_KEY (or connected Gemini API integration). Configure a Gemini API key or paste/upload extracted text."
         );
       }
-    };
-
-    await processZipBuffer(buf, cleanName, 0);
-    return {
-      filename: cleanName,
-      format: "zip",
-      created,
-      updated,
-      duplicatesSkipped,
-      rejectedEntries,
-      ingestedTitles,
-      extractedPreview: extractedParts.join("\n\n").slice(0, 24000),
-    };
-  }
-
-  if (ext === ".docx") {
-    const buf = params.base64Data
-      ? Buffer.from(params.base64Data, "base64")
-      : params.contentText
-      ? Buffer.from(params.contentText, "utf8")
-      : null;
-    if (!buf || buf.byteLength === 0) {
-      throw new Error("DOCX file payload cannot be empty.");
+      const mimeType =
+        ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
+      const ai = getAiClient();
+      const ocrResp = await ai.models.generateContent({
+        model: "gemini-4-neon",
+        contents: [
+          { inlineData: { mimeType, data: params.base64Data } },
+          {
+            text: "Extract all readable text, headings, code, formulas, tables, and factual notes from this image cleanly in plain Markdown without hallucinating unseen details.",
+          },
+        ],
+      });
+      const extracted = ocrResp.text?.trim() || "";
+      if (extracted.length < 15) {
+        throw new Error("Gemini Vision extracted insufficient readable text from this image.");
+      }
+      recordTextChunk(cleanName.replace(/\.[^.]+$/, ""), extracted, "documentation", "image_ocr");
+      const summary: DocumentIngestSummary = {
+        filename: cleanName,
+        format: "image",
+        created,
+        updated,
+        duplicatesSkipped,
+        rejectedEntries,
+        ingestedTitles,
+        extractedPreview: extracted.slice(0, 12000),
+        savedFilePath,
+        jobId,
+      };
+      upsertDbLearningJob({
+        id: jobId,
+        sourceType: "file",
+        sourceLabel: cleanName,
+        status: "completed",
+        progressPercent: 100,
+        chunksCreated: touchedEntryIds.length,
+        entryId: touchedEntryIds[0],
+        createdAt: startedAt,
+        updatedAt: Date.now(),
+      });
+      return summary;
     }
-    const docText = await extractDocxText(buf);
-    recordTextChunk(cleanName.replace(/\.[^.]+$/, ""), docText, "documentation");
-    return {
-      filename: cleanName,
-      format: "docx",
-      created,
-      updated,
-      duplicatesSkipped,
-      rejectedEntries,
-      ingestedTitles,
-      extractedPreview: docText.slice(0, 40000),
-    };
-  }
 
-  if (ext === ".pdf") {
-    const buf = params.base64Data
-      ? Buffer.from(params.base64Data, "base64")
-      : params.contentText
-      ? Buffer.from(params.contentText, "utf8")
-      : null;
-    if (!buf || buf.byteLength === 0) {
-      throw new Error("PDF file payload cannot be empty.");
+    if (ext === ".zip" && params.base64Data) {
+      const MAX_ZIP_COMPRESSED_BYTES = 8 * 1024 * 1024;
+      const MAX_ZIP_UNCOMPRESSED_BYTES = 24 * 1024 * 1024;
+      const buf = Buffer.from(params.base64Data, "base64");
+      if (buf.byteLength > MAX_ZIP_COMPRESSED_BYTES) {
+        throw new Error("ZIP archive exceeds 8 MB compressed ingestion limit.");
+      }
+
+      const extractedParts: string[] = [];
+      let cumulativeUncompressedBytes = 0;
+
+      const processZipBuffer = async (zipBuf: Buffer, label: string, depth: number): Promise<void> => {
+        let zip: JSZip;
+        try {
+          zip = await JSZip.loadAsync(zipBuf);
+        } catch {
+          if (depth === 0) {
+            throw new Error("Invalid or corrupted ZIP archive.");
+          }
+          rejectedEntries++;
+          return;
+        }
+
+        const entries = Object.values(zip.files).slice(0, 40);
+        for (const file of entries) {
+          if (file.dir) continue;
+          const rawEntryName = (
+            (file as unknown as { unsafeOriginalName?: string }).unsafeOriginalName || file.name
+          ).replace(/\\/g, "/");
+          const entryName = file.name.replace(/\\/g, "/");
+          if (
+            rawEntryName.includes("..") ||
+            rawEntryName.includes("\0") ||
+            entryName.includes("..") ||
+            entryName.includes("\0") ||
+            path.isAbsolute(rawEntryName) ||
+            path.isAbsolute(entryName)
+          ) {
+            rejectedEntries++;
+            continue;
+          }
+
+          const entryBase = path.basename(entryName);
+          const entryExt = path.extname(entryBase).toLowerCase();
+          const isTextExt = /\.(txt|md|json|csv|ts|tsx|js|jsx|py|java|cpp|c|go|rs|sql|html|css|yaml|yml)$/i.test(entryBase);
+          const isRichDocExt = entryExt === ".pdf" || entryExt === ".docx" || (entryExt === ".zip" && depth < 1);
+          if (!isTextExt && !isRichDocExt) {
+            rejectedEntries++;
+            continue;
+          }
+
+          const rawEntryBuf = await file.async("nodebuffer");
+          cumulativeUncompressedBytes += rawEntryBuf.byteLength;
+          if (cumulativeUncompressedBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
+            throw new Error("ZIP archive exceeded 24 MB cumulative uncompressed safety limit.");
+          }
+
+          if (entryExt === ".zip" && depth < 1) {
+            await processZipBuffer(rawEntryBuf, `${label} :: ${entryBase}`, depth + 1);
+            continue;
+          }
+
+          if (entryExt === ".docx") {
+            try {
+              const docText = await extractDocxText(rawEntryBuf);
+              extractedParts.push(`[${entryBase}]\n${docText.slice(0, 1200)}`);
+              recordTextChunk(`${label} :: ${entryBase}`, docText, "documentation", "docx");
+            } catch {
+              rejectedEntries++;
+            }
+            continue;
+          }
+
+          if (entryExt === ".pdf") {
+            try {
+              const pdfText = extractPdfText(rawEntryBuf);
+              extractedParts.push(`[${entryBase}]\n${pdfText.slice(0, 1200)}`);
+              recordTextChunk(`${label} :: ${entryBase}`, pdfText, "documentation", "pdf");
+            } catch {
+              rejectedEntries++;
+            }
+            continue;
+          }
+
+          const text = rawEntryBuf.toString("utf8");
+          extractedParts.push(`[${entryBase}]\n${text.slice(0, 1200)}`);
+          recordTextChunk(
+            `${label} :: ${entryBase}`,
+            text,
+            /\.(ts|tsx|js|jsx|py|java|cpp|c|go|rs|sql|html|css)$/i.test(entryBase) ? "code" : "documentation",
+            entryExt.replace(".", "")
+          );
+        }
+      };
+
+      await processZipBuffer(buf, cleanName, 0);
+      upsertDbLearningJob({
+        id: jobId,
+        sourceType: "file",
+        sourceLabel: cleanName,
+        status: "completed",
+        progressPercent: 100,
+        chunksCreated: touchedEntryIds.length,
+        entryId: touchedEntryIds[0],
+        createdAt: startedAt,
+        updatedAt: Date.now(),
+      });
+      return {
+        filename: cleanName,
+        format: "zip",
+        created,
+        updated,
+        duplicatesSkipped,
+        rejectedEntries,
+        ingestedTitles,
+        extractedPreview: extractedParts.join("\n\n").slice(0, 24000),
+        savedFilePath,
+        jobId,
+      };
     }
-    const pdfText = extractPdfText(buf);
-    recordTextChunk(cleanName.replace(/\.[^.]+$/, ""), pdfText, "documentation");
-    return {
-      filename: cleanName,
-      format: "pdf",
-      created,
-      updated,
-      duplicatesSkipped,
-      rejectedEntries,
-      ingestedTitles,
-      extractedPreview: pdfText.slice(0, 40000),
-    };
-  }
 
-  const rawText =
-    params.contentText ??
-    (params.base64Data ? Buffer.from(params.base64Data, "base64").toString("utf8") : "");
-  if (!rawText.trim()) {
-    throw new Error("Document content cannot be empty.");
-  }
+    if (ext === ".docx") {
+      const buf = params.base64Data
+        ? Buffer.from(params.base64Data, "base64")
+        : params.contentText
+        ? Buffer.from(params.contentText, "utf8")
+        : null;
+      if (!buf || buf.byteLength === 0) {
+        throw new Error("DOCX file payload cannot be empty.");
+      }
+      const docText = await extractDocxText(buf);
+      recordTextChunk(cleanName.replace(/\.[^.]+$/, ""), docText, "documentation", "docx");
+      upsertDbLearningJob({
+        id: jobId,
+        sourceType: "file",
+        sourceLabel: cleanName,
+        status: "completed",
+        progressPercent: 100,
+        chunksCreated: touchedEntryIds.length,
+        entryId: touchedEntryIds[0],
+        createdAt: startedAt,
+        updatedAt: Date.now(),
+      });
+      return {
+        filename: cleanName,
+        format: "docx",
+        created,
+        updated,
+        duplicatesSkipped,
+        rejectedEntries,
+        ingestedTitles,
+        extractedPreview: docText.slice(0, 40000),
+        savedFilePath,
+        jobId,
+      };
+    }
 
-  if (ext === ".json") {
-    const parsed = JSON.parse(rawText) as unknown;
-    const rows = Array.isArray(parsed) ? parsed.slice(0, 25) : [parsed];
-    rows.forEach((row, idx) => {
-      const obj = typeof row === "object" && row !== null ? (row as Record<string, unknown>) : null;
-      const title =
-        (obj && typeof obj.title === "string" && obj.title) ||
-        `${cleanName} record #${idx + 1}`;
-      const body =
-        (obj && typeof obj.content === "string" && obj.content) ||
-        JSON.stringify(row);
-      recordTextChunk(title, body, "dataset");
+    if (ext === ".pdf") {
+      const buf = params.base64Data
+        ? Buffer.from(params.base64Data, "base64")
+        : params.contentText
+        ? Buffer.from(params.contentText, "utf8")
+        : null;
+      if (!buf || buf.byteLength === 0) {
+        throw new Error("PDF file payload cannot be empty.");
+      }
+      const pdfText = extractPdfText(buf);
+      recordTextChunk(cleanName.replace(/\.[^.]+$/, ""), pdfText, "documentation", "pdf");
+      upsertDbLearningJob({
+        id: jobId,
+        sourceType: "file",
+        sourceLabel: cleanName,
+        status: "completed",
+        progressPercent: 100,
+        chunksCreated: touchedEntryIds.length,
+        entryId: touchedEntryIds[0],
+        createdAt: startedAt,
+        updatedAt: Date.now(),
+      });
+      return {
+        filename: cleanName,
+        format: "pdf",
+        created,
+        updated,
+        duplicatesSkipped,
+        rejectedEntries,
+        ingestedTitles,
+        extractedPreview: pdfText.slice(0, 40000),
+        savedFilePath,
+        jobId,
+      };
+    }
+
+    const rawText =
+      params.contentText ??
+      (params.base64Data ? Buffer.from(params.base64Data, "base64").toString("utf8") : "");
+    if (!rawText.trim()) {
+      throw new Error("Document content cannot be empty.");
+    }
+
+    if (ext === ".json") {
+      const parsed = JSON.parse(rawText) as unknown;
+      const rows = Array.isArray(parsed) ? parsed.slice(0, 25) : [parsed];
+      rows.forEach((row, idx) => {
+        const obj = typeof row === "object" && row !== null ? (row as Record<string, unknown>) : null;
+        const title =
+          (obj && typeof obj.title === "string" && obj.title) ||
+          `${cleanName} record #${idx + 1}`;
+        const body =
+          (obj && typeof obj.content === "string" && obj.content) ||
+          JSON.stringify(row);
+        recordTextChunk(title, body, "dataset", "json");
+      });
+      upsertDbLearningJob({
+        id: jobId,
+        sourceType: "file",
+        sourceLabel: cleanName,
+        status: "completed",
+        progressPercent: 100,
+        chunksCreated: touchedEntryIds.length,
+        entryId: touchedEntryIds[0],
+        createdAt: startedAt,
+        updatedAt: Date.now(),
+      });
+      return {
+        filename: cleanName,
+        format: "json",
+        created,
+        updated,
+        duplicatesSkipped,
+        rejectedEntries,
+        ingestedTitles,
+        savedFilePath,
+        jobId,
+      };
+    }
+
+    if (ext === ".csv") {
+      const lines = rawText.split(/\r?\n/).filter((l) => l.trim());
+      const header = lines[0] ?? "columns";
+      const chunkText = `CSV Headers: ${header}. Rows: ${lines.slice(1, 100).join(" | ")}`;
+      recordTextChunk(`${cleanName} Dataset`, chunkText, "dataset", "csv");
+      upsertDbLearningJob({
+        id: jobId,
+        sourceType: "file",
+        sourceLabel: cleanName,
+        status: "completed",
+        progressPercent: 100,
+        chunksCreated: touchedEntryIds.length,
+        entryId: touchedEntryIds[0],
+        createdAt: startedAt,
+        updatedAt: Date.now(),
+      });
+      return {
+        filename: cleanName,
+        format: "csv",
+        created,
+        updated,
+        duplicatesSkipped,
+        rejectedEntries,
+        ingestedTitles,
+        savedFilePath,
+        jobId,
+      };
+    }
+
+    if (isCodeExt) {
+      recordTextChunk(cleanName, rawText, "code", ext.replace(".", ""));
+      upsertDbLearningJob({
+        id: jobId,
+        sourceType: "file",
+        sourceLabel: cleanName,
+        status: "completed",
+        progressPercent: 100,
+        chunksCreated: touchedEntryIds.length,
+        entryId: touchedEntryIds[0],
+        createdAt: startedAt,
+        updatedAt: Date.now(),
+      });
+      return {
+        filename: cleanName,
+        format: "code",
+        created,
+        updated,
+        duplicatesSkipped,
+        rejectedEntries,
+        ingestedTitles,
+        extractedPreview: rawText.slice(0, 12000),
+        savedFilePath,
+        jobId,
+      };
+    }
+
+    const format: DocumentIngestSummary["format"] = ext === ".md" ? "md" : "txt";
+    recordTextChunk(cleanName.replace(/\.[^.]+$/, ""), rawText, "documentation", format);
+    upsertDbLearningJob({
+      id: jobId,
+      sourceType: "file",
+      sourceLabel: cleanName,
+      status: "completed",
+      progressPercent: 100,
+      chunksCreated: touchedEntryIds.length,
+      entryId: touchedEntryIds[0],
+      createdAt: startedAt,
+      updatedAt: Date.now(),
     });
     return {
       filename: cleanName,
-      format: "json",
+      format,
       created,
       updated,
       duplicatesSkipped,
       rejectedEntries,
       ingestedTitles,
+      savedFilePath,
+      jobId,
     };
+  } catch (err) {
+    upsertDbLearningJob({
+      id: jobId,
+      sourceType: "file",
+      sourceLabel: cleanName,
+      status: "failed",
+      progressPercent: 100,
+      chunksCreated: 0,
+      errorMessage: err instanceof Error ? err.message : String(err),
+      createdAt: startedAt,
+      updatedAt: Date.now(),
+    });
+    throw err;
   }
+}
 
-  if (ext === ".csv") {
-    const lines = rawText.split(/\r?\n/).filter((l) => l.trim());
-    const header = lines[0] ?? "columns";
-    const chunkText = `CSV Headers: ${header}. Sample rows: ${lines.slice(1, 25).join(" | ")}`;
-    recordTextChunk(`${cleanName} Dataset`, chunkText, "dataset");
+export function getKnowledgeEntryDetail(entryId: string): {
+  entry: UniversalKnowledgeEntry;
+  chunks: DbKnowledgeChunkRow[];
+} | null {
+  const fromDb = getDbKnowledgeEntryWithChunks(entryId);
+  if (fromDb) {
     return {
-      filename: cleanName,
-      format: "csv",
-      created,
-      updated,
-      duplicatesSkipped,
-      rejectedEntries,
-      ingestedTitles,
+      entry: fromDbEntryRow(fromDb.entry),
+      chunks: fromDb.chunks,
     };
   }
-
-  const format: DocumentIngestSummary["format"] = ext === ".md" ? "md" : "txt";
-  recordTextChunk(cleanName.replace(/\.[^.]+$/, ""), rawText, "documentation");
+  const mem = knowledgeEntries.find((e) => e.id === entryId);
+  if (!mem) return null;
   return {
-    filename: cleanName,
-    format,
-    created,
-    updated,
-    duplicatesSkipped,
-    rejectedEntries,
-    ingestedTitles,
+    entry: mem,
+    chunks: buildSyncChunksForEntry(mem).map((c) => ({ ...c, entryId: mem.id })),
   };
 }
 
-// Genuine TF-IDF Cosine Similarity Search across Universal Knowledge DB
+export async function updateKnowledgeEntryById(
+  entryId: string,
+  updates: {
+    title?: string;
+    domain?: string;
+    content?: string;
+    citation?: string;
+    tags?: string[];
+    level?: ProficiencyLevel;
+    verified?: boolean;
+  }
+): Promise<UniversalKnowledgeEntry> {
+  const existing = knowledgeEntries.find((e) => e.id === entryId);
+  if (!existing) {
+    throw new Error(`Knowledge entry '${entryId}' not found.`);
+  }
+  const nextTitle = updates.title !== undefined ? updates.title.trim() : existing.title;
+  const nextContent = updates.content !== undefined ? updates.content.trim() : existing.content;
+  const nextDomain = updates.domain !== undefined ? updates.domain.trim() : existing.domain;
+  if (!nextTitle || !nextContent) {
+    throw new Error("Title and content cannot be empty.");
+  }
+
+  const now = Date.now();
+  const nextCitation =
+    updates.citation !== undefined ? updates.citation.trim() || existing.citation : existing.citation;
+  const nextVersion = existing.version + 1;
+  const updated: UniversalKnowledgeEntry = {
+    ...existing,
+    title: nextTitle,
+    domain: nextDomain || existing.domain,
+    content: nextContent,
+    citation: nextCitation,
+    tags:
+      updates.tags !== undefined
+        ? updates.tags.map((t) => t.trim().toLowerCase()).filter(Boolean)
+        : existing.tags,
+    level: updates.level ?? existing.level,
+    verified: updates.verified ?? existing.verified,
+    contentHash: computeContentHash(nextTitle, nextContent),
+    language: detectKnowledgeLanguage(nextContent),
+    version: nextVersion,
+    history: [
+      ...existing.history,
+      {
+        version: nextVersion,
+        content: nextContent,
+        sourceUrl: existing.sourceUrl,
+        citation: nextCitation,
+        updatedAt: now,
+      },
+    ].slice(-10),
+    updatedAt: now,
+  };
+
+  const { chunks, embeddingModel } = await buildAsyncChunksForEntry(updated);
+  updated.chunkCount = chunks.length;
+  updated.embeddingModel = embeddingModel;
+  knowledgeEntries = knowledgeEntries.map((e) => (e.id === entryId ? updated : e));
+  upsertDbKnowledgeEntryWithChunks(toDbEntryRow(updated, chunks.length), chunks);
+  safeWriteJson(KNOWLEDGE_FILE, knowledgeEntries);
+  return updated;
+}
+
+export function deleteKnowledgeEntryById(entryId: string): {
+  deleted: boolean;
+  deletedChunks: number;
+  removedFile: boolean;
+} {
+  const existing = knowledgeEntries.find((e) => e.id === entryId);
+  const dbRes = deleteDbKnowledgeEntry(entryId);
+  const wasInMemory = Boolean(existing);
+  if (wasInMemory) {
+    knowledgeEntries = knowledgeEntries.filter((e) => e.id !== entryId);
+    safeWriteJson(KNOWLEDGE_FILE, knowledgeEntries);
+  }
+
+  let removedFile = false;
+  const candidatePath = existing?.sourceFilePath || dbRes.sourceFilePath;
+  if (candidatePath) {
+    const stillReferenced = knowledgeEntries.some((e) => e.sourceFilePath === candidatePath);
+    if (!stillReferenced) {
+      const resolved = path.resolve(candidatePath);
+      if (resolved.startsWith(KNOWLEDGE_FILES_DIR + path.sep) && fs.existsSync(resolved)) {
+        try {
+          fs.unlinkSync(resolved);
+          removedFile = true;
+        } catch {
+          removedFile = false;
+        }
+      }
+    }
+  }
+
+  return {
+    deleted: dbRes.deleted || wasInMemory,
+    deletedChunks: dbRes.deletedChunks,
+    removedFile,
+  };
+}
+
+export async function reprocessKnowledgeEntry(entryId: string): Promise<{
+  entry: UniversalKnowledgeEntry;
+  chunksCreated: number;
+  embeddingModel: string;
+  jobId: string;
+}> {
+  const existing = knowledgeEntries.find((e) => e.id === entryId);
+  if (!existing) {
+    throw new Error(`Knowledge entry '${entryId}' not found.`);
+  }
+  const jobId = `ljob-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const startedAt = Date.now();
+  upsertDbLearningJob({
+    id: jobId,
+    sourceType: "reprocess",
+    sourceLabel: existing.title,
+    status: "processing",
+    progressPercent: 40,
+    chunksCreated: 0,
+    entryId: existing.id,
+    createdAt: startedAt,
+    updatedAt: startedAt,
+  });
+
+  const { chunks, embeddingModel } = await buildAsyncChunksForEntry(existing);
+  const updated: UniversalKnowledgeEntry = {
+    ...existing,
+    chunkCount: chunks.length,
+    embeddingModel,
+    language: detectKnowledgeLanguage(existing.content),
+    updatedAt: Date.now(),
+  };
+  knowledgeEntries = knowledgeEntries.map((e) => (e.id === entryId ? updated : e));
+  upsertDbKnowledgeEntryWithChunks(toDbEntryRow(updated, chunks.length), chunks);
+  safeWriteJson(KNOWLEDGE_FILE, knowledgeEntries);
+
+  upsertDbLearningJob({
+    id: jobId,
+    sourceType: "reprocess",
+    sourceLabel: existing.title,
+    status: "completed",
+    progressPercent: 100,
+    chunksCreated: chunks.length,
+    entryId: updated.id,
+    createdAt: startedAt,
+    updatedAt: Date.now(),
+  });
+
+  return { entry: updated, chunksCreated: chunks.length, embeddingModel, jobId };
+}
+
+export function getLearningJobs(limit = 30): DbLearningJobRow[] {
+  return listDbLearningJobs(limit);
+}
+
+export function getKnowledgeSourceFile(entryId: string): { filePath: string; fileName: string } | null {
+  const existing = knowledgeEntries.find((e) => e.id === entryId);
+  const targetPath = existing?.sourceFilePath;
+  if (!targetPath) return null;
+  const resolved = path.resolve(targetPath);
+  if (!resolved.startsWith(KNOWLEDGE_FILES_DIR + path.sep) || !fs.existsSync(resolved)) {
+    return null;
+  }
+  return {
+    filePath: resolved,
+    fileName: existing.sourceFileName || path.basename(resolved),
+  };
+}
+
+// Hybrid Chunk-Level + TF-IDF Cosine Similarity Search across Universal Knowledge DB
 export function searchUniversalKnowledge(
   query: string,
   limit = 5
@@ -1360,6 +2323,15 @@ export function searchUniversalKnowledge(
   );
   if (queryNorm === 0) return [];
 
+  const qHashVec = computeOfflineHashVector(query);
+  const allDbChunks = listAllDbKnowledgeChunks();
+  const chunksByEntry = new Map<string, DbKnowledgeChunkRow[]>();
+  for (const ch of allDbChunks) {
+    const list = chunksByEntry.get(ch.entryId) ?? [];
+    list.push(ch);
+    chunksByEntry.set(ch.entryId, list);
+  }
+
   const scored: KnowledgeSearchHit[] = [];
   for (let i = 0; i < knowledgeEntries.length; i++) {
     const entry = knowledgeEntries[i];
@@ -1388,32 +2360,59 @@ export function searchUniversalKnowledge(
       }
     }
 
-    if (dot > 0) {
-      const cosine = dot / (queryNorm * docNorm);
+    let bestChunk: KnowledgeSearchHit["matchedChunk"] | undefined;
+    const entryChunks = chunksByEntry.get(entry.id) ?? [];
+    for (const ch of entryChunks) {
+      const cTokens = new Set(normalizeTextTokens(ch.content));
+      const overlap = qTokens.filter((t) => cTokens.has(t)).length / qTokens.length;
+      const vecSim = ch.vector.length === qHashVec.length ? cosineVec(qHashVec, ch.vector) : 0;
+      const chunkScore = Number(Math.min(1, overlap * 0.65 + vecSim * 0.35).toFixed(4));
+      if (!bestChunk || chunkScore > bestChunk.score) {
+        bestChunk = {
+          chunkIndex: ch.chunkIndex,
+          content: ch.content,
+          score: chunkScore,
+        };
+      }
+    }
+
+    const tfidfCosine = dot > 0 ? dot / (queryNorm * docNorm) : 0;
+    const chunkBoost = bestChunk && bestChunk.score >= 0.2 ? bestChunk.score * 0.28 : 0;
+    if (dot > 0 || (bestChunk && bestChunk.score >= 0.25)) {
       const titleBoost = normalizeTextTokens(entry.title).some((t) => qTokens.includes(t))
         ? 0.12
         : 0;
       const verifiedBoost = entry.verified ? 0.04 : 0;
       scored.push({
         entry,
-        score: Number(Math.min(1, cosine + titleBoost + verifiedBoost).toFixed(4)),
+        score: Number(Math.min(1, tfidfCosine + chunkBoost + titleBoost + verifiedBoost).toFixed(4)),
         matchedTerms,
+        matchedChunk: bestChunk,
       });
     }
   }
 
-  return scored.sort((a, b) => b.score - a.score).slice(0, limit);
+  return scored
+    .sort((a, b) => {
+      const diff = b.score - a.score;
+      if (Math.abs(diff) > 0.0005) return diff;
+      return (b.entry.updatedAt || 0) - (a.entry.updatedAt || 0);
+    })
+    .slice(0, limit);
 }
 
 export function buildKnowledgeContextForPrompt(prompt: string): string {
-  const hits = searchUniversalKnowledge(prompt, 3).filter((h) => h.score >= 0.08);
+  const hits = searchUniversalKnowledge(prompt, 4).filter((h) => h.score >= 0.08);
   if (hits.length === 0) return "";
   return [
-    "[Universal Knowledge Database Matches — Cite sources accurately]",
-    ...hits.map(
-      (h, idx) =>
-        `${idx + 1}. ${h.entry.title} (${h.entry.domain} · v${h.entry.version} · ${h.entry.verified ? "Verified" : "Unverified"})\n   Summary: ${h.entry.content}\n   Citation: ${h.entry.citation}${h.entry.sourceUrl ? ` (${h.entry.sourceUrl})` : ""}`
-    ),
+    "[Saved Knowledge Base Matches — Cite exact [Saved Knowledge: <title>] tags; do not invent sources]",
+    ...hits.map((h, idx) => {
+      const excerpt = h.matchedChunk?.content
+        ? h.matchedChunk.content.slice(0, 750)
+        : h.entry.content.slice(0, 750);
+      const secLabel = h.matchedChunk ? `Section ${h.matchedChunk.chunkIndex + 1}` : `v${h.entry.version}`;
+      return `${idx + 1}. [Saved Knowledge: ${h.entry.title} (${secLabel})] (${h.entry.domain} · ${h.entry.verified ? "Verified" : "User-Saved"})\n   Content: ${excerpt}\n   Citation: ${h.entry.citation}${h.entry.sourceUrl ? ` (${h.entry.sourceUrl})` : ""}`;
+    }),
   ].join("\n");
 }
 
@@ -2234,14 +3233,25 @@ export async function executeLearningWorkflowForSubject(params: {
   };
 }
 
+export function findLatestUserKnowledgeEntry(): UniversalKnowledgeEntry | null {
+  const userEntries = listUniversalKnowledge().filter(
+    (e) => !e.id.startsWith("uk-ts-") && !SEED_KNOWLEDGE.some((s) => s.id === e.id)
+  );
+  return userEntries[0] ?? listUniversalKnowledge()[0] ?? null;
+}
+
 export function getUniversalLearningOverview() {
   const graph = buildKnowledgeGraph();
+  const entries = listUniversalKnowledge();
+  const totalChunks = entries.reduce((sum, e) => sum + (e.chunkCount ?? 1), 0);
   return {
     knowledgeCount: knowledgeEntries.length,
     verifiedKnowledgeCount: knowledgeEntries.filter((e) => e.verified).length,
+    totalChunks,
     contradictions: detectKnowledgeContradictions(),
     domains: listUniversalDomains(),
-    knowledgeEntries: listUniversalKnowledge().slice(0, 60),
+    knowledgeEntries: entries.slice(0, 80),
+    learningJobs: getLearningJobs(25),
     knowledgeGraph: {
       nodeCount: graph.nodes.length,
       edgeCount: graph.edges.length,

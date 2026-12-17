@@ -29,7 +29,12 @@ import {
 import { recordUserContextSnapshot } from "./proactiveEngine.ts";
 import {
   executeLearningWorkflowForSubject,
+  findLatestUserKnowledgeEntry,
   getUniversalLearningOverview,
+  ingestPasteKnowledge,
+  listUniversalKnowledge,
+  searchUniversalKnowledge,
+  updateKnowledgeEntryById,
   type AutonomousLearningOutcome,
 } from "./universalLearning.ts";
 import { normalizeServerVoiceId, type VoiceIdentityId } from "./voiceEngine.ts";
@@ -991,6 +996,8 @@ export async function executeAetherBrainTurn(
     !preComm.isCapabilitiesQuery &&
     !preComm.isBrainOrPlatformQuery &&
     !preComm.isAutonomousLearnCommand &&
+    !preComm.knowledgeCommand?.type &&
+    !preComm.knowledgeCommand?.strictOnly &&
     !preComm.switchDetection.isSwitchOnly &&
     !preComm.switchDetection.isFluencyQuery &&
     !preComm.interfaceCommand?.isPureSwitchCommand &&
@@ -1153,7 +1160,256 @@ export async function executeAetherBrainTurn(
     };
   }
 
-  // Stage 2: Autonomous Learning Workflow ("3D animation seekh jao")
+  // Stage 2A: Natural Chat Knowledge Commands (learn_paste, update_last, query_learned, strict_only guard)
+  const kbCmd = commAnalysis.knowledgeCommand;
+  if (kbCmd?.type === "learn_paste" && kbCmd.payload) {
+    params.onState?.("learning");
+    const ingested = await ingestPasteKnowledge({
+      content: kbCmd.payload,
+      verified: true,
+    });
+    upsertBrainMemory({
+      category: "learned_knowledge",
+      content: `Saved Knowledge "${ingested.entry.title}" (${ingested.entry.domain}, ${ingested.chunksCreated} chunk(s))`,
+      tags: ["saved_knowledge", ingested.entry.domain.toLowerCase()],
+      source: "aether_learning",
+      confidence: 0.96,
+      verified: true,
+    });
+    const reply =
+      commAnalysis.language === "hinglish"
+        ? `Saved! Maine yeh information permanent Knowledge Base mein store aur index kar di hai: **[Saved Knowledge: ${ingested.entry.title}]** (Domain: ${ingested.entry.domain}, Chunks: ${ingested.chunksCreated}, Status: ${ingested.action}). Ab main aur AERIS dono isse future chats mein use kar sakte hain.`
+        : commAnalysis.language === "hi"
+        ? `सहेज लिया गया! मैंने यह जानकारी स्थायी Knowledge Base में जोड़ दी है: **[Saved Knowledge: ${ingested.entry.title}]** (${ingested.chunksCreated} चंक, ${ingested.entry.domain})।`
+        : `Saved to your permanent Knowledge Base: **[Saved Knowledge: ${ingested.entry.title}]** (Domain: ${ingested.entry.domain} · ${ingested.chunksCreated} RAG chunk(s) · ${ingested.action}). Both AETHER and AERIS can now cite this across future sessions.`;
+    const enginesUsed = [...new Set([...plan.enginesActivated, "AETHER Central Brain", "Universal Knowledge RAG"])];
+    params.onMeta?.({
+      providerMode: "offline-builtin",
+      activeProvider: "builtin",
+      activeProviderName: "AETHER Brain · Knowledge Ingestion",
+      activeModel: plan.selectedModel || "aether-brain-v2",
+      runtime: "Knowledge RAG",
+      operatingMode: plan.operatingMode,
+      usedFallback: false,
+      inferenceStatus: "deterministic",
+      detectedLanguage: plan.detectedLanguage,
+      enginesUsed,
+      reasoningMeta: plan.reasoningMeta,
+      interfaceCommand: outboundCmd,
+      brainMemoriesUsed: brainMemoriesCount,
+    });
+    params.onChunk?.(reply);
+    return {
+      ok: true,
+      reply,
+      providerMode: "offline-builtin",
+      activeProvider: "builtin",
+      activeProviderName: "AETHER Brain · Knowledge Ingestion",
+      activeModel: plan.selectedModel || "aether-brain-v2",
+      operatingMode: plan.operatingMode,
+      usedFallback: false,
+      inferenceStatus: "deterministic",
+      detectedLanguage: plan.detectedLanguage,
+      enginesUsed,
+      webResults: [],
+    };
+  }
+
+  if (kbCmd?.type === "update_last" && kbCmd.payload) {
+    params.onState?.("learning");
+    const latest = findLatestUserKnowledgeEntry();
+    const reply = latest
+      ? (() => {
+          return updateKnowledgeEntryById(latest.id, { content: kbCmd.payload }).then((updated) =>
+            commAnalysis.language === "hinglish"
+              ? `Updated! **[Saved Knowledge: ${updated.title}]** ko naye version **v${updated.version}** (${updated.chunkCount ?? 1} chunks) ke saath update aur re-index kar diya gaya hai.`
+              : `Updated **[Saved Knowledge: ${updated.title}]** to **v${updated.version}** (${updated.chunkCount ?? 1} indexed chunk(s)) cleanly.`
+          );
+        })()
+      : Promise.resolve(
+          "No existing user-saved knowledge entry was found to update yet. Paste new knowledge or use 'Learn this information: ...' first."
+        );
+    const resolvedReply = await reply;
+    const enginesUsed = [...new Set([...plan.enginesActivated, "AETHER Central Brain", "Universal Knowledge RAG"])];
+    params.onMeta?.({
+      providerMode: "offline-builtin",
+      activeProvider: "builtin",
+      activeProviderName: "AETHER Brain · Knowledge Update",
+      activeModel: plan.selectedModel || "aether-brain-v2",
+      runtime: "Knowledge RAG",
+      operatingMode: plan.operatingMode,
+      usedFallback: false,
+      inferenceStatus: "deterministic",
+      detectedLanguage: plan.detectedLanguage,
+      enginesUsed,
+      reasoningMeta: plan.reasoningMeta,
+      interfaceCommand: outboundCmd,
+      brainMemoriesUsed: brainMemoriesCount,
+    });
+    params.onChunk?.(resolvedReply);
+    return {
+      ok: true,
+      reply: resolvedReply,
+      providerMode: "offline-builtin",
+      activeProvider: "builtin",
+      activeProviderName: "AETHER Brain · Knowledge Update",
+      activeModel: plan.selectedModel || "aether-brain-v2",
+      operatingMode: plan.operatingMode,
+      usedFallback: false,
+      inferenceStatus: "deterministic",
+      detectedLanguage: plan.detectedLanguage,
+      enginesUsed,
+      webResults: [],
+    };
+  }
+
+  if (kbCmd?.type === "query_learned") {
+    const topic = kbCmd.queryTopic || "";
+    const hits = topic
+      ? searchUniversalKnowledge(topic, 6).filter((h) => h.score >= 0.08)
+      : listUniversalKnowledge()
+          .slice(0, 8)
+          .map((entry) => ({ entry, score: 1, matchedTerms: [], matchedChunk: undefined }));
+    const reply =
+      hits.length > 0
+        ? [
+            topic
+              ? `Here is what is stored in your **Saved Knowledge Base** about **"${topic}"**:`
+              : `Recent entries in your **Saved Knowledge Base** (${hits.length} shown):`,
+            ...hits.map(
+              (h, idx) =>
+                `${idx + 1}. **[Saved Knowledge: ${h.entry.title}]** (${h.entry.domain} · v${h.entry.version})\n   ${(h.matchedChunk?.content || h.entry.content).slice(0, 320)}${(h.matchedChunk?.content || h.entry.content).length > 320 ? "..." : ""}`
+            ),
+          ].join("\n\n")
+        : topic
+        ? `No saved knowledge entries matched **"${topic}"**. You can teach me using **"Learn this information: ..."** or in **Intelligence Lab → Universal Knowledge**.`
+        : "Your Saved Knowledge Base has no user entries yet.";
+    const enginesUsed = [...new Set([...plan.enginesActivated, "AETHER Central Brain", "Universal Knowledge RAG"])];
+    params.onMeta?.({
+      providerMode: "offline-builtin",
+      activeProvider: "builtin",
+      activeProviderName: "AETHER Brain · Knowledge Recall",
+      activeModel: plan.selectedModel || "aether-brain-v2",
+      runtime: "Knowledge RAG",
+      operatingMode: plan.operatingMode,
+      usedFallback: false,
+      inferenceStatus: "deterministic",
+      detectedLanguage: plan.detectedLanguage,
+      enginesUsed,
+      reasoningMeta: plan.reasoningMeta,
+      interfaceCommand: outboundCmd,
+      brainMemoriesUsed: brainMemoriesCount,
+    });
+    params.onChunk?.(reply);
+    return {
+      ok: true,
+      reply,
+      providerMode: "offline-builtin",
+      activeProvider: "builtin",
+      activeProviderName: "AETHER Brain · Knowledge Recall",
+      activeModel: plan.selectedModel || "aether-brain-v2",
+      operatingMode: plan.operatingMode,
+      usedFallback: false,
+      inferenceStatus: "deterministic",
+      detectedLanguage: plan.detectedLanguage,
+      enginesUsed,
+      webResults: [],
+    };
+  }
+
+  if (kbCmd?.strictOnly) {
+    const strictQuery =
+      lastUserMsg
+        .replace(
+          /^(?:please\s+)?(?:answer\s+using\s+only\s+(?:my\s+)?saved\s+knowledge|only\s+from\s+(?:my\s+)?saved\s+knowledge|use\s+only\s+(?:my\s+)?saved\s+knowledge|strictly\s+from\s+(?:my\s+)?saved\s+knowledge)\s*[:\-–—]?\s*/i,
+          ""
+        )
+        .trim() || lastUserMsg;
+    const strictHits = searchUniversalKnowledge(strictQuery, 4).filter(
+      (h) => h.score >= 0.14 && h.matchedTerms.length >= 1
+    );
+    if (strictHits.length === 0) {
+      const refusal =
+        commAnalysis.language === "hinglish"
+          ? "Maine aapka **Saved Knowledge Base** check kiya, lekin is sawal se match karta hua koi saved entry nahi mila. Strict Saved Knowledge mode mein main general AI guess nahi karungi — pehle woh note/file save karein."
+          : commAnalysis.language === "hi"
+          ? "मैंने आपका **Saved Knowledge Base** जाँचा, लेकिन इस प्रश्न से मेल खाने वाली कोई सहेजी गई जानकारी नहीं मिली। Strict Saved Knowledge मोड में मैं अनुमान से उत्तर नहीं दूँगी।"
+          : "I searched your **Saved Knowledge Base**, and no saved entry matched this query. In **Strict Saved Knowledge** mode, I will not answer from general knowledge or guess. Please save or upload the relevant notes first.";
+      const enginesUsed = [...new Set([...plan.enginesActivated, "AETHER Central Brain", "Universal Knowledge RAG"])];
+      params.onMeta?.({
+        providerMode: "offline-builtin",
+        activeProvider: "builtin",
+        activeProviderName: "AETHER Brain · Strict Saved Knowledge",
+        activeModel: plan.selectedModel || "aether-brain-v2",
+        runtime: "Knowledge RAG",
+        operatingMode: plan.operatingMode,
+        usedFallback: false,
+        inferenceStatus: "deterministic",
+        detectedLanguage: plan.detectedLanguage,
+        enginesUsed,
+        reasoningMeta: plan.reasoningMeta,
+        interfaceCommand: outboundCmd,
+        brainMemoriesUsed: brainMemoriesCount,
+      });
+      params.onChunk?.(refusal);
+      return {
+        ok: true,
+        reply: refusal,
+        providerMode: "offline-builtin",
+        activeProvider: "builtin",
+        activeProviderName: "AETHER Brain · Strict Saved Knowledge",
+        activeModel: plan.selectedModel || "aether-brain-v2",
+        operatingMode: plan.operatingMode,
+        usedFallback: false,
+        inferenceStatus: "deterministic",
+        detectedLanguage: plan.detectedLanguage,
+        enginesUsed,
+        webResults: [],
+      };
+    }
+    if (plan.candidates.length === 0) {
+      const groundedOnlyReply = [
+        "Answered strictly from your **Saved Knowledge Base**:",
+        ...strictHits.map(
+          (h, idx) =>
+            `${idx + 1}. **[Saved Knowledge: ${h.entry.title}${h.matchedChunk ? ` (Section ${h.matchedChunk.chunkIndex + 1})` : ""}]**\n${(h.matchedChunk?.content || h.entry.content).slice(0, 700)}\n_Source: ${h.entry.citation}_`
+        ),
+      ].join("\n\n");
+      const enginesUsed = [...new Set([...plan.enginesActivated, "AETHER Central Brain", "Universal Knowledge RAG"])];
+      params.onMeta?.({
+        providerMode: "offline-builtin",
+        activeProvider: "builtin",
+        activeProviderName: "AETHER Brain · Strict Saved Knowledge",
+        activeModel: plan.selectedModel || "aether-brain-v2",
+        runtime: "Knowledge RAG",
+        operatingMode: plan.operatingMode,
+        usedFallback: false,
+        inferenceStatus: "deterministic",
+        detectedLanguage: plan.detectedLanguage,
+        enginesUsed,
+        reasoningMeta: plan.reasoningMeta,
+        interfaceCommand: outboundCmd,
+        brainMemoriesUsed: brainMemoriesCount,
+      });
+      params.onChunk?.(groundedOnlyReply);
+      return {
+        ok: true,
+        reply: groundedOnlyReply,
+        providerMode: "offline-builtin",
+        activeProvider: "builtin",
+        activeProviderName: "AETHER Brain · Strict Saved Knowledge",
+        activeModel: plan.selectedModel || "aether-brain-v2",
+        operatingMode: plan.operatingMode,
+        usedFallback: false,
+        inferenceStatus: "deterministic",
+        detectedLanguage: plan.detectedLanguage,
+        enginesUsed,
+        webResults: [],
+      };
+    }
+  }
+
+  // Stage 2B: Autonomous Learning Workflow ("3D animation seekh jao")
   if (commAnalysis.isAutonomousLearnCommand && commAnalysis.learnSubject) {
     params.onState?.("learning");
     const outcome = await executeLearningWorkflowForSubject({

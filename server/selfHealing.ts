@@ -5,6 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { getProviderHealth } from "./aiProviders.ts";
 import { listAutonomousJobs, retryAutonomousJob } from "./autonomousWorker.ts";
+import { getDatabaseStatusSnapshot } from "./database.ts";
 import { analyzeIdeProjectDiagnostics, listIdeProjects, runIdeCommand } from "./ideWorkspace.ts";
 import {
   getLocalLlmDiagnostics,
@@ -12,6 +13,7 @@ import {
   verifyInstalledModelFilesOnDisk,
 } from "./localLlmManager.ts";
 import { getSecurityAuditLogs, recordSecurityAudit } from "./safetyGuardian.ts";
+import { listUniversalKnowledge, reprocessKnowledgeEntry } from "./universalLearning.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -211,6 +213,71 @@ export function runModuleHealthDiagnostics(): {
     });
   }
 
+  // 1B. SQLite Schema v2, Knowledge Chunks & Portability Config Probes
+  const tDb = Date.now();
+  const dbSnap = getDatabaseStatusSnapshot();
+  const kbEntriesCount = dbSnap.tableCounts.knowledge_entries ?? 0;
+  const kbChunksCount = dbSnap.tableCounts.knowledge_chunks ?? 0;
+  const dbNeedsAttention =
+    !dbSnap.connected ||
+    dbSnap.schemaVersion < 2 ||
+    dbSnap.integrityStatus !== "ok" ||
+    (kbEntriesCount > 0 && kbChunksCount === 0);
+  checks.push({
+    module: "SQLite v2 & Knowledge RAG Index",
+    status: !dbSnap.connected || dbSnap.integrityStatus !== "ok" ? "critical" : dbNeedsAttention ? "degraded" : "healthy",
+    detail: `Connected=${dbSnap.connected} · schema v${dbSnap.schemaVersion} · integrity=${dbSnap.integrityStatus} · entries=${kbEntriesCount} · chunks=${kbChunksCount}`,
+    latencyMs: Date.now() - tDb,
+    lastCheckedAt: checkedAt,
+  });
+  if (kbEntriesCount > 0 && kbChunksCount === 0) {
+    suggestedRepairs.push({
+      id: `rep-kb-chunks-${checkedAt}`,
+      targetModule: "SQLite v2 & Knowledge RAG Index",
+      issue: `${kbEntriesCount} knowledge entries exist with 0 indexed RAG chunks.`,
+      plan: "Reprocess stored knowledge entries to rebuild SQLite vector chunks safely.",
+      risky: false,
+      approved: false,
+      status: "proposed",
+      resultDetail: "Safe non-destructive RAG chunk rebuild available.",
+      createdAt: checkedAt,
+    });
+  }
+
+  const firebaseConfigPath = path.resolve(process.cwd(), "firebase-applet-config.json");
+  let firebaseValid = false;
+  let firebaseProjectId = "missing";
+  try {
+    if (fs.existsSync(firebaseConfigPath)) {
+      const cfg = JSON.parse(fs.readFileSync(firebaseConfigPath, "utf8")) as Record<string, unknown>;
+      firebaseValid = Boolean(cfg.projectId && cfg.apiKey && cfg.firestoreDatabaseId);
+      firebaseProjectId = String(cfg.projectId || "unknown");
+    }
+  } catch {
+    firebaseValid = false;
+  }
+
+  const manifestPath = path.resolve(process.cwd(), "local-models.manifest.json");
+  let manifestValid = false;
+  let manifestVersion = "missing";
+  try {
+    if (fs.existsSync(manifestPath)) {
+      const man = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+      manifestValid = Boolean(man.manifestVersion && Array.isArray(man.models));
+      manifestVersion = String(man.manifestVersion || "unknown");
+    }
+  } catch {
+    manifestValid = false;
+  }
+
+  checks.push({
+    module: "Portability Manifests (Firebase & Local Models)",
+    status: firebaseValid && manifestValid ? "healthy" : "degraded",
+    detail: `Firebase config=${firebaseValid ? firebaseProjectId : "missing/invalid"} · Model manifest=${manifestValid ? `v${manifestVersion}` : "missing/invalid"}`,
+    latencyMs: 0,
+    lastCheckedAt: checkedAt,
+  });
+
   // 2. AI Provider & Model Router + Local LLM Probe
   const t1 = Date.now();
   const provider = getProviderHealth();
@@ -382,12 +449,38 @@ export async function executeControlledRepair(params: {
     | "run_ide_diagnostics"
     | "reset_corrupted_json"
     | "reverify_local_models"
-    | "restart_local_llm";
+    | "restart_local_llm"
+    | "reverify_knowledge_db";
   targetFile?: string;
   approved?: boolean;
 }): Promise<RepairActionRecord> {
   const now = Date.now();
   const checkpointPath = createRecoveryCheckpoint(params.action);
+
+  if (params.action === "reverify_knowledge_db") {
+    const entries = listUniversalKnowledge();
+    let totalChunks = 0;
+    for (const e of entries) {
+      const res = await reprocessKnowledgeEntry(e.id);
+      totalChunks += res.chunksCreated;
+    }
+    const rec: RepairActionRecord = {
+      id: `rep-${now}`,
+      targetModule: "SQLite v2 & Knowledge RAG Index",
+      issue: "Rebuild knowledge RAG chunks and SQLite index",
+      plan: "Re-chunk and re-embed stored universal knowledge entries non-destructively.",
+      risky: false,
+      approved: true,
+      status: "applied",
+      checkpointPath,
+      resultDetail: `Reprocessed ${entries.length} knowledge entries (${totalChunks} chunks).`,
+      createdAt: now,
+      appliedAt: now,
+    };
+    healingState.repairs.unshift(rec);
+    saveHealingState();
+    return rec;
+  }
 
   if (params.action === "reverify_local_models") {
     verifyInstalledModelFilesOnDisk();

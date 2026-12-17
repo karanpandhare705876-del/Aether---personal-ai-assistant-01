@@ -17,7 +17,12 @@ const ALLOWED_ROOT_FILES = [
   ".gitignore",
   "server.ts",
   "README.md",
+  "PORTABILITY.md",
   "LICENSE",
+  "firebase-applet-config.json",
+  "firebase-blueprint.json",
+  "firestore.rules",
+  "local-models.manifest.json",
   "public/sw.js",
 ];
 

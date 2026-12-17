@@ -22,7 +22,7 @@ import {
   LogIn,
   LogOut,
 } from "lucide-react";
-import type { User as FirebaseUser } from "firebase/auth";
+import type { FirebaseUser } from "../firebase";
 import type { HybridSyncStatus } from "../utils/hybridSync";
 import { authFetch } from "../utils/apiClient";
 import {
@@ -978,10 +978,12 @@ export const DataControlCenterView: React.FC<DataControlCenterViewProps> = ({
 
                   <div className="rounded-xl border border-neutral-800 bg-black p-3 space-y-1">
                     <div className="text-[11px] text-neutral-400">Cloud Records &amp; Retries</div>
-                    <div className="font-mono text-white tabular-nums">
+                    <div className="font-mono text-white tabular-nums text-[11px]">
                       {syncStatus?.cloudCounts.conversations ?? conversations.length} chats ·{" "}
                       {syncStatus?.cloudCounts.projects ?? chatProjects.length} projects ·{" "}
-                      {syncStatus?.cloudCounts.tasks ?? tasks.length} tasks
+                      {syncStatus?.cloudCounts.tasks ?? tasks.length} tasks ·{" "}
+                      {syncStatus?.cloudCounts.brainMemories ?? 0} memories ·{" "}
+                      {syncStatus?.cloudCounts.knowledgeEntries ?? 0} knowledge
                     </div>
                     <div className="text-[11px] text-neutral-500">
                       {syncStatus?.lastSyncedAt

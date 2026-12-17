@@ -688,53 +688,7 @@ export async function synthesizeVoiceSpeech(params: {
         );
       }
 
-      try {
-        const response = await ttsAi.models.generateContent({
-          model: "gemini-2.5-flash-preview-tts",
-          contents: [
-            {
-              role: "user",
-              parts: [
-                {
-                  text: shapedText,
-                },
-              ],
-            },
-          ],
-          config: {
-            responseModalities: ["AUDIO"],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: {
-                  voiceName: descriptor.geminiVoice,
-                },
-              },
-            },
-          },
-        });
-
-        const inlineAudio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
-        const base64Audio = inlineAudio?.data;
-        if (base64Audio) {
-          const wrapped = wrapPcmAsWavIfNeeded(
-            base64Audio,
-            inlineAudio?.mimeType || "audio/wav"
-          );
-          return {
-            audioBase64: wrapped.audioBase64,
-            mimeType: wrapped.mimeType,
-            providerUsed: "gemini-tts",
-            voiceIdentity: identity,
-            detectedLanguage,
-            voiceModelTier: descriptor.voiceAuthenticity,
-          };
-        }
-        errors.push("Gemini 2.5 preview TTS responded without audio.");
-      } catch (err) {
-        errors.push(
-          err instanceof Error ? err.message : "Gemini 2.5 preview TTS failed."
-        );
-      }
+      // gemini-3.8-flash-lite-tts via Interactions API is the primary Gemini TTS provider.
     }
 
     if (candidate === "openai-tts") {

@@ -22,6 +22,8 @@ export type LocalModelLifecycleState =
   | "READY"
   | "INFERENCE_VERIFIED"
   | "INFERENCE_TEST_PASSED"
+  | "CONNECTION_LOST"
+  | "RECOVERY_REQUIRED"
   | "ERROR"
   | "UNAVAILABLE"
   | "CORRUPTED"
@@ -162,11 +164,13 @@ export interface LocalLlmStorageReport {
   weightsDir: StorageDirectoryDiagnostics;
   runtimeDir: StorageDirectoryDiagnostics;
   ephemeralEnvironment: boolean;
+  cloudPlatformDetected: string | null;
   persistenceNote: string;
 }
 
 export interface LocalLlmDiagnosticsReport {
   checkedAt: number;
+  manifestVersion: string;
   schemaVersion: number;
   registryHealthy: boolean;
   registryRecoveredFromBackup: boolean;
@@ -307,10 +311,57 @@ export const LOCAL_MODEL_CATALOG: LocalModelCatalogEntry[] = [
   },
 ];
 
+const DEFAULT_LOCAL_MODEL_CATALOG: LocalModelCatalogEntry[] = LOCAL_MODEL_CATALOG;
+
+interface LocalManifestDisk {
+  manifestVersion?: string;
+  runtime?: { version?: string; archiveUrl?: string };
+  models?: LocalModelCatalogEntry[];
+}
+
+function loadLocalManifestFromDisk(): {
+  manifestVersion: string;
+  releaseVersion: string;
+  archiveUrl: string;
+  models: LocalModelCatalogEntry[];
+} {
+  const manifestPath = path.resolve(process.cwd(), "local-models.manifest.json");
+  try {
+    if (fs.existsSync(manifestPath)) {
+      const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as LocalManifestDisk;
+      if (Array.isArray(parsed.models) && parsed.models.length > 0) {
+        return {
+          manifestVersion: parsed.manifestVersion || "1.0.0",
+          releaseVersion: parsed.runtime?.version || "b13382",
+          archiveUrl:
+            parsed.runtime?.archiveUrl ||
+            "https://github.com/ggml-org/llama.cpp/releases/download/b13382/llama-b13382-bin-ubuntu-x64.tar.gz",
+          models: parsed.models,
+        };
+      }
+    }
+  } catch {
+    // Fall back safely to bundled catalog if manifest is malformed
+  }
+  return {
+    manifestVersion: "1.0.0-bundled",
+    releaseVersion: "b13382",
+    archiveUrl:
+      "https://github.com/ggml-org/llama.cpp/releases/download/b13382/llama-b13382-bin-ubuntu-x64.tar.gz",
+    models: DEFAULT_LOCAL_MODEL_CATALOG,
+  };
+}
+
+const LOADED_MANIFEST = loadLocalManifestFromDisk();
+const LOCAL_MANIFEST_VERSION = LOADED_MANIFEST.manifestVersion;
+// Sync catalog entries from manifest if present
+if (LOADED_MANIFEST.models !== DEFAULT_LOCAL_MODEL_CATALOG) {
+  LOCAL_MODEL_CATALOG.splice(0, LOCAL_MODEL_CATALOG.length, ...LOADED_MANIFEST.models);
+}
+
 const CURRENT_SCHEMA_VERSION = 2;
-const LLAMA_CPP_RELEASE_VERSION = "b13382";
-const LLAMA_CPP_LINUX_X64_ARCHIVE_URL =
-  "https://github.com/ggml-org/llama.cpp/releases/download/b13382/llama-b13382-bin-ubuntu-x64.tar.gz";
+const LLAMA_CPP_RELEASE_VERSION = LOADED_MANIFEST.releaseVersion;
+const LLAMA_CPP_LINUX_X64_ARCHIVE_URL = LOADED_MANIFEST.archiveUrl;
 
 const ALLOWED_DOWNLOAD_HOSTS = new Set([
   "huggingface.co",
@@ -375,16 +426,29 @@ function inspectStorageDirectory(dirPath: string, envVar: string, configuredCust
   };
 }
 
+function detectCloudPlatformName(): string | null {
+  if (process.env.RENDER || process.env.RENDER_SERVICE_ID) return "Render";
+  if (process.env.RAILWAY_ENVIRONMENT || process.env.RAILWAY_PROJECT_ID) return "Railway";
+  if (process.env.FLY_APP_NAME) return "Fly.io";
+  if (process.env.DYNO) return "Heroku";
+  if (process.env.K_SERVICE) return "Cloud Run";
+  if (process.env.VERCEL) return "Vercel";
+  return null;
+}
+
 export function inspectLocalStorageReport(): LocalLlmStorageReport {
   const customModels = Boolean(process.env.AETHER_MODELS_DIR?.trim());
   const customRuntime = Boolean(process.env.AETHER_RUNTIME_DIR?.trim());
   const modelsDir = inspectStorageDirectory(getModelsBaseDir(), "AETHER_MODELS_DIR", customModels);
   const weightsDir = inspectStorageDirectory(getWeightsBaseDir(), "AETHER_MODELS_DIR/weights", customModels);
   const runtimeDir = inspectStorageDirectory(getRuntimeDir(), "AETHER_RUNTIME_DIR", customRuntime);
+  const cloudPlatformDetected = detectCloudPlatformName();
 
   const ephemeralEnvironment = !customModels && !customRuntime;
   const persistenceNote = ephemeralEnvironment
-    ? "Using workspace directories (.aether-models/ and .aether-runtime/). They survive rebuilds and server restarts in this container; mount AETHER_MODELS_DIR and AETHER_RUNTIME_DIR to an external persistent volume in ephemeral cloud deployments."
+    ? cloudPlatformDetected
+      ? `Ephemeral ${cloudPlatformDetected} filesystem detected without AETHER_MODELS_DIR / AETHER_RUNTIME_DIR persistent volume mounts. Model weights will vanish on redeploy unless you attach a persistent disk and set AETHER_MODELS_DIR, AETHER_RUNTIME_DIR, and AETHER_DATA_DIR.`
+      : "Using workspace directories (.aether-models/ and .aether-runtime/). They survive restarts here, but mount AETHER_MODELS_DIR and AETHER_RUNTIME_DIR to a persistent volume in ephemeral cloud deployments."
     : "Using configured persistent storage directories (AETHER_MODELS_DIR / AETHER_RUNTIME_DIR).";
 
   return {
@@ -392,6 +456,7 @@ export function inspectLocalStorageReport(): LocalLlmStorageReport {
     weightsDir,
     runtimeDir,
     ephemeralEnvironment,
+    cloudPlatformDetected,
     persistenceNote,
   };
 }
@@ -1653,11 +1718,20 @@ export async function initializeLocalModel(modelId: string): Promise<{
       if (!runtime.stopping && runtime.process === proc) {
         runtime.process = null;
         runtime.port = null;
-        runtime.state = "ERROR";
+        const canAutoRecover = runtime.unexpectedRestarts < 1;
+        runtime.unexpectedRestarts += 1;
+        runtime.state = canAutoRecover ? "CONNECTION_LOST" : "RECOVERY_REQUIRED";
         runtime.lastError = `llama-server exited unexpectedly (${exitInfo}). ${stderrLog.slice(-240)}`;
         if (diskRegistry.models[modelId]) {
           diskRegistry.models[modelId].errorMessage = runtime.lastError;
           saveRegistryToDisk(diskRegistry);
+        }
+        if (canAutoRecover && diskRegistry.activeModelId === modelId) {
+          setTimeout(() => {
+            if (!runtime.process && !runtime.stopping && diskRegistry.activeModelId === modelId) {
+              void initializeLocalModel(modelId);
+            }
+          }, 1200);
         }
       }
     });
@@ -2312,6 +2386,7 @@ export function getLocalLlmDiagnostics(): LocalLlmDiagnosticsReport {
 
   return {
     checkedAt: Date.now(),
+    manifestVersion: LOCAL_MANIFEST_VERSION,
     schemaVersion: diskRegistry.schemaVersion,
     registryHealthy: !registryRecoveredFromBackup,
     registryRecoveredFromBackup,

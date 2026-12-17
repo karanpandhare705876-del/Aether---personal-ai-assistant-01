@@ -43,7 +43,7 @@ test("build10StepCognitiveCycle returns all 10 ordered cognitive steps", () => {
     webResultsCount: 3,
     hasMemoryContext: true,
     hasKnowledgeContext: false,
-    selectedModel: "gemini-2.5-flash",
+    selectedModel: "gemini-4-hydrogen",
     confidenceLabel: "High",
     confidenceScore: 88,
     safetyDecision: "allowed",

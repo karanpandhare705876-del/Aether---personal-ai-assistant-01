@@ -801,9 +801,16 @@ export async function orchestrateIntelligenceTurn(params: {
   const universalKbContext =
     commAnalysis.intent === "greeting"
       ? ""
-      : buildKnowledgeContextForPrompt(commAnalysis.resolvedTopic || commAnalysis.normalizedPrompt);
+      : buildKnowledgeContextForPrompt(
+          [commAnalysis.resolvedTopic, commAnalysis.normalizedPrompt].filter(Boolean).join(" ")
+        );
   if (universalKbContext) {
     systemParts.push(universalKbContext.slice(0, universalKbBudget));
+  }
+  if (commAnalysis.knowledgeCommand?.strictOnly) {
+    systemParts.push(
+      "STRICT SAVED KNOWLEDGE MODE: Answer ONLY using the [Saved Knowledge: ...] entries above. Cite each entry's title clearly. Do not invent facts outside saved knowledge."
+    );
   }
   if (params.feedbackGuidance?.trim()) {
     systemParts.push(

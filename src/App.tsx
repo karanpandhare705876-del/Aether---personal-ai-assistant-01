@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { User as FirebaseUser } from "firebase/auth";
 import {
+  type FirebaseUser,
   signInWithGooglePopup,
   signOutFirebase,
   subscribeFirebaseAuth,

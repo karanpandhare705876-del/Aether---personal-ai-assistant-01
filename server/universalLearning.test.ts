@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import JSZip from "jszip";
 import {
   buildKnowledgeGraph,
+  deleteKnowledgeEntryById,
   evaluatePracticeExercise,
   exportTrainingDatasetJsonl,
   getMultimodalDatasetRegistry,
@@ -29,19 +30,23 @@ test("Universal Knowledge DB supports ingestion, SHA-256 deduplication, and TF-I
     sourceUrl: "https://example.org/quantum-optics",
     verified: true,
   });
-  assert.equal(res1.action, "created");
+  try {
+    assert.equal(res1.action, "created");
 
-  const dup = ingestKnowledgeEntry({
-    title: uniqueTitle,
-    domain: "Science & Research",
-    content: "Quantum interferometry measures phase shifts beyond classical shot-noise limits using entangled photon pairs.",
-  });
-  assert.equal(dup.action, "duplicate_skipped");
+    const dup = ingestKnowledgeEntry({
+      title: uniqueTitle,
+      domain: "Science & Research",
+      content: "Quantum interferometry measures phase shifts beyond classical shot-noise limits using entangled photon pairs.",
+    });
+    assert.equal(dup.action, "duplicate_skipped");
 
-  const hits = searchUniversalKnowledge("quantum interferometry entangled photon phase", 3);
-  assert.ok(hits.length > 0);
-  assert.equal(hits[0].entry.title, uniqueTitle);
-  assert.ok(hits[0].score > 0.1);
+    const hits = searchUniversalKnowledge("quantum interferometry entangled photon phase", 3);
+    assert.ok(hits.length > 0);
+    assert.equal(hits[0].entry.title, uniqueTitle);
+    assert.ok(hits[0].score > 0.1);
+  } finally {
+    deleteKnowledgeEntryById(res1.entry.id);
+  }
 });
 
 test("Dynamic domain expansion adds new subjects without rebuild and detects gaps", () => {

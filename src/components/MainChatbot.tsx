@@ -67,7 +67,7 @@ import {
   Minimize2,
   Cloud,
 } from "lucide-react";
-import type { User as FirebaseUser } from "firebase/auth";
+import type { FirebaseUser } from "../firebase";
 import type { HybridSyncStatus } from "../utils/hybridSync";
 import {
   AetherActivityState,

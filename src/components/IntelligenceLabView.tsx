@@ -5,17 +5,21 @@ import {
   BarChart3,
   BookOpen,
   Bot,
+  Check,
   CheckCircle2,
   Code2,
   Cpu,
   Database,
   Download,
+  Edit3,
   ExternalLink,
+  FileText,
   FlaskConical,
   Gauge,
   Globe,
   GraduationCap,
   Layers,
+  Link2,
   Loader2,
   Play,
   Plug,
@@ -28,6 +32,7 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  X,
   XCircle,
 } from "lucide-react";
 import {
@@ -167,8 +172,26 @@ interface UniversalKnowledgeEntryView {
   content: string;
   citation: string;
   sourceUrl?: string;
+  sourceFileName?: string;
+  language?: string;
+  contentType?: string;
+  chunkCount?: number;
+  embeddingModel?: string;
+  tags?: string[];
   version: number;
   verified: boolean;
+}
+
+interface LearningJobView {
+  id: string;
+  sourceType: string;
+  sourceLabel: string;
+  status: string;
+  progressPercent: number;
+  chunksCreated: number;
+  entryId?: string;
+  errorMessage?: string;
+  createdAt: number;
 }
 
 interface UniversalDomainView {
@@ -228,6 +251,7 @@ interface SandboxResultView {
 interface UniversalOverviewView {
   knowledgeCount: number;
   verifiedKnowledgeCount: number;
+  totalChunks?: number;
   contradictions: Array<{
     entryATitle: string;
     entryBTitle: string;
@@ -235,6 +259,7 @@ interface UniversalOverviewView {
   }>;
   domains: UniversalDomainView[];
   knowledgeEntries: UniversalKnowledgeEntryView[];
+  learningJobs?: LearningJobView[];
   knowledgeGraph?: {
     nodeCount: number;
     edgeCount: number;
@@ -511,12 +536,34 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
   // Universal Learning & Training State
   const [universalOverview, setUniversalOverview] = useState<UniversalOverviewView | null>(null);
   const [kbQuery, setKbQuery] = useState("");
-  const [kbHits, setKbHits] = useState<Array<{ entry: UniversalKnowledgeEntryView; score: number }> | null>(null);
+  const [kbHits, setKbHits] = useState<
+    Array<{
+      entry: UniversalKnowledgeEntryView;
+      score: number;
+      matchedChunk?: { chunkIndex: number; content: string; score: number };
+    }> | null
+  >(null);
   const [kbTitle, setKbTitle] = useState("");
   const [kbDomain, setKbDomain] = useState("Technology & Computing");
   const [kbContent, setKbContent] = useState("");
   const [kbCitation, setKbCitation] = useState("");
+  const [kbTags, setKbTags] = useState("");
   const [savingKb, setSavingKb] = useState(false);
+
+  const [urlInput, setUrlInput] = useState("");
+  const [urlDomain, setUrlDomain] = useState("");
+  const [ingestingUrl, setIngestingUrl] = useState(false);
+
+  const [editingKbId, setEditingKbId] = useState<string | null>(null);
+  const [editKbTitle, setEditKbTitle] = useState("");
+  const [editKbDomain, setEditKbDomain] = useState("");
+  const [editKbContent, setEditKbContent] = useState("");
+  const [savingKbEdit, setSavingKbEdit] = useState(false);
+  const [kbBusyId, setKbBusyId] = useState<string | null>(null);
+  const [expandedChunksEntryId, setExpandedChunksEntryId] = useState<string | null>(null);
+  const [expandedChunks, setExpandedChunks] = useState<
+    Array<{ id: string; chunkIndex: number; content: string; tokenEstimate: number }>
+  >([]);
 
   const [newDomainName, setNewDomainName] = useState("");
   const [newDomainCategory, setNewDomainCategory] = useState("Dynamic Custom Field");
@@ -1125,32 +1172,42 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
 
   const handleIngestKnowledge = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!kbTitle.trim() || !kbContent.trim()) return;
+    if (!kbContent.trim()) return;
     setSavingKb(true);
     setNotice(null);
     try {
-      const resp = await fetch("/api/learning/universal/knowledge", {
+      const parsedTags = kbTags
+        .split(",")
+        .map((t) => t.trim())
+        .filter(Boolean);
+      const resp = await fetch(apiUrl("/api/learning/universal/ingest-paste"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          title: kbTitle.trim(),
-          domain: kbDomain.trim() || "General Knowledge",
+          title: kbTitle.trim() || undefined,
+          domain: kbDomain.trim() || undefined,
           content: kbContent.trim(),
           citation: kbCitation.trim() || undefined,
+          tags: parsedTags.length > 0 ? parsedTags : undefined,
           verified: true,
         }),
       });
-      const data = (await resp.json()) as { action?: string; error?: string };
+      const data = (await resp.json()) as {
+        action?: string;
+        chunksCreated?: number;
+        error?: string;
+      };
       if (!resp.ok) throw new Error(data.error || "Failed to store entry.");
       setKbTitle("");
       setKbContent("");
       setKbCitation("");
+      setKbTags("");
       setNotice({
         type: "ok",
         text:
           data.action === "duplicate_skipped"
             ? "Duplicate knowledge entry skipped via SHA-256 verification."
-            : `Knowledge entry ${data.action === "updated" ? "version updated" : "indexed"} cleanly.`,
+            : `Saved & chunked (${data.chunksCreated ?? 1} RAG chunk(s)) cleanly.`,
       });
       await refreshOverview();
     } catch (err) {
@@ -1160,6 +1217,155 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
       });
     } finally {
       setSavingKb(false);
+    }
+  };
+
+  const handleIngestUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!urlInput.trim()) return;
+    setIngestingUrl(true);
+    setNotice(null);
+    try {
+      const resp = await fetch(apiUrl("/api/learning/universal/ingest-url"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          url: urlInput.trim(),
+          domain: urlDomain.trim() || undefined,
+        }),
+      });
+      const data = (await resp.json()) as {
+        entry?: UniversalKnowledgeEntryView;
+        chunksCreated?: number;
+        error?: string;
+      };
+      if (!resp.ok || !data.entry) throw new Error(data.error || "URL ingestion failed.");
+      setUrlInput("");
+      setUrlDomain("");
+      setNotice({
+        type: "ok",
+        text: `Learned webpage "${data.entry.title}" (${data.chunksCreated ?? 1} chunks).`,
+      });
+      await refreshOverview();
+    } catch (err) {
+      setNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : "Failed to learn from URL.",
+      });
+    } finally {
+      setIngestingUrl(false);
+    }
+  };
+
+  const handleStartEditKb = (entry: UniversalKnowledgeEntryView) => {
+    setEditingKbId(entry.id);
+    setEditKbTitle(entry.title);
+    setEditKbDomain(entry.domain);
+    setEditKbContent(entry.content);
+  };
+
+  const handleSaveEditKb = async (entryId: string) => {
+    if (!editKbTitle.trim() || !editKbContent.trim()) return;
+    setSavingKbEdit(true);
+    setNotice(null);
+    try {
+      const resp = await fetch(apiUrl(`/api/learning/universal/knowledge/${encodeURIComponent(entryId)}`), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: editKbTitle.trim(),
+          domain: editKbDomain.trim(),
+          content: editKbContent.trim(),
+        }),
+      });
+      const data = (await resp.json()) as { entry?: UniversalKnowledgeEntryView; error?: string };
+      if (!resp.ok || !data.entry) throw new Error(data.error || "Failed to update knowledge.");
+      setEditingKbId(null);
+      setNotice({
+        type: "ok",
+        text: `Updated "${data.entry.title}" (v${data.entry.version}, re-chunked & persisted).`,
+      });
+      await refreshOverview();
+    } catch (err) {
+      setNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : "Update failed.",
+      });
+    } finally {
+      setSavingKbEdit(false);
+    }
+  };
+
+  const handleDeleteKb = async (entryId: string, title: string) => {
+    setKbBusyId(entryId);
+    setNotice(null);
+    try {
+      const resp = await fetch(apiUrl(`/api/learning/universal/knowledge/${encodeURIComponent(entryId)}`), {
+        method: "DELETE",
+      });
+      const data = (await resp.json()) as { deletedChunks?: number; removedFile?: boolean; error?: string };
+      if (!resp.ok) throw new Error(data.error || "Failed to delete knowledge entry.");
+      if (expandedChunksEntryId === entryId) {
+        setExpandedChunksEntryId(null);
+        setExpandedChunks([]);
+      }
+      setNotice({
+        type: "ok",
+        text: `Deleted "${title}" (${data.deletedChunks ?? 0} chunks removed${data.removedFile ? " + source file deleted" : ""}).`,
+      });
+      await refreshOverview();
+    } catch (err) {
+      setNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : "Delete failed.",
+      });
+    } finally {
+      setKbBusyId(null);
+    }
+  };
+
+  const handleReprocessKb = async (entryId: string, title: string) => {
+    setKbBusyId(entryId);
+    setNotice(null);
+    try {
+      const resp = await fetch(
+        apiUrl(`/api/learning/universal/knowledge/${encodeURIComponent(entryId)}/reprocess`),
+        { method: "POST" }
+      );
+      const data = (await resp.json()) as { chunksCreated?: number; embeddingModel?: string; error?: string };
+      if (!resp.ok) throw new Error(data.error || "Reprocess failed.");
+      setNotice({
+        type: "ok",
+        text: `Reprocessed "${title}" into ${data.chunksCreated ?? 1} chunk(s) (${data.embeddingModel ?? "offline-hash-v1"}).`,
+      });
+      await refreshOverview();
+    } catch (err) {
+      setNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : "Reprocess failed.",
+      });
+    } finally {
+      setKbBusyId(null);
+    }
+  };
+
+  const handleToggleViewChunks = async (entryId: string) => {
+    if (expandedChunksEntryId === entryId) {
+      setExpandedChunksEntryId(null);
+      setExpandedChunks([]);
+      return;
+    }
+    try {
+      const resp = await fetch(apiUrl(`/api/learning/universal/knowledge/${encodeURIComponent(entryId)}`));
+      const data = (await resp.json()) as {
+        chunks?: Array<{ id: string; chunkIndex: number; content: string; tokenEstimate: number }>;
+      };
+      if (resp.ok) {
+        setExpandedChunksEntryId(entryId);
+        setExpandedChunks(data.chunks ?? []);
+      }
+    } catch {
+      // Ignore
     }
   };
 
@@ -1349,9 +1555,9 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
     setIngestingFile(true);
     setNotice(null);
     try {
-      const isZip = file.name.toLowerCase().endsWith(".zip");
+      const isBinaryFormat = /\.(zip|pdf|docx|png|jpe?g|webp)$/i.test(file.name);
       let payload: Record<string, string> = { filename: file.name };
-      if (isZip) {
+      if (isBinaryFormat) {
         const buf = await file.arrayBuffer();
         const bytes = new Uint8Array(buf);
         let binary = "";
@@ -1366,7 +1572,7 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
         body: JSON.stringify(payload),
       });
       const data = (await resp.json()) as {
-        summary?: { created: number; updated: number; duplicatesSkipped: number };
+        summary?: { created: number; updated: number; duplicatesSkipped: number; rejectedEntries?: number };
         error?: string;
       };
       if (!resp.ok || !data.summary) throw new Error(data.error || "File ingestion failed.");
@@ -1960,14 +2166,36 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
         {/* TAB 1B: Universal Learning, Knowledge DB, Tokenizer, Sandbox & Training Registry */}
         {subTab === "universal" && (
           <div className="space-y-5">
+            {/* Explicit Architecture Boundary: Brain Memory vs Knowledge Learning / RAG vs Model Training */}
+            <div className="rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-4 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              <div className="rounded-xl border border-neutral-800 bg-black p-3 space-y-1">
+                <div className="font-semibold text-white">1. Brain Memory (Personal Recall)</div>
+                <p className="text-[11px] text-neutral-400">
+                  Stores user identity, preferences, active projects, and personal instructions across sessions (auto-synced to SQLite &amp; Firestore when signed in).
+                </p>
+              </div>
+              <div className="rounded-xl border border-sky-500/30 bg-sky-950/15 p-3 space-y-1">
+                <div className="font-semibold text-sky-200">2. Knowledge Learning &amp; RAG (This Center)</div>
+                <p className="text-[11px] text-neutral-300">
+                  Method A (Paste), Method B (PDF/DOCX/Code/Image OCR/ZIP files), Method C (Web URLs), and Chat teach commands. Chunked into SQLite vectors for cited AETHER &amp; AERIS retrieval.
+                </p>
+              </div>
+              <div className="rounded-xl border border-neutral-800 bg-black p-3 space-y-1">
+                <div className="font-semibold text-white">3. Model Training vs Weight Updates</div>
+                <p className="text-[11px] text-neutral-400">
+                  CPU-trained BPE &amp; intent classifier updates locally. LLM generative weights (GGUF/cloud) are NOT weight-trained without dedicated GPU fine-tuning.
+                </p>
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-              {/* Universal Knowledge Database + Semantic Search */}
+              {/* Permanent Knowledge Learning Center (Method A + Method B + Method C + Search) */}
               <section className="rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-5 space-y-4">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="text-sm font-semibold text-white flex items-center gap-2">
                     <Database className="h-4 w-4 text-sky-400" />
                     <span>
-                      Universal Knowledge DB ({universalOverview?.knowledgeCount ?? 0} entries)
+                      Permanent Knowledge Learning Center ({universalOverview?.knowledgeCount ?? 0} entries · {universalOverview?.totalChunks ?? 0} chunks)
                     </span>
                   </h2>
                   <span className="text-[11px] font-mono text-emerald-300">
@@ -1975,17 +2203,132 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
                   </span>
                 </div>
 
-                <form onSubmit={handleSearchUniversalKb} className="flex gap-2">
+                {/* Method A: Large Copy-Paste Teaching Form */}
+                <form onSubmit={handleIngestKnowledge} className="space-y-2 rounded-xl border border-neutral-800 bg-black p-3.5">
+                  <div className="text-xs font-medium text-neutral-200 flex items-center gap-1.5">
+                    <FileText className="h-3.5 w-3.5 text-sky-400" />
+                    <span>Method A · Copy-Paste Notes, Guides &amp; Rules</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={kbTitle}
+                      onChange={(e) => setKbTitle(e.target.value)}
+                      placeholder="Title (optional — auto-detected from 1st line)..."
+                      className="min-h-[36px] rounded-xl border border-neutral-800 bg-[#0d0d0f] px-3 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={kbDomain}
+                      onChange={(e) => setKbDomain(e.target.value)}
+                      placeholder="Category / Domain..."
+                      className="min-h-[36px] rounded-xl border border-neutral-800 bg-[#0d0d0f] px-3 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:outline-none"
+                    />
+                  </div>
+                  <textarea
+                    rows={4}
+                    value={kbContent}
+                    onChange={(e) => setKbContent(e.target.value)}
+                    placeholder="Paste paragraphs, API docs, code snippets, company SOPs, study notes, or factual rules..."
+                    className="w-full rounded-xl border border-neutral-800 bg-[#0d0d0f] p-2.5 text-xs text-white placeholder:text-neutral-500 focus:outline-none"
+                  />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={kbTags}
+                      onChange={(e) => setKbTags(e.target.value)}
+                      placeholder="Tags (comma-separated)..."
+                      className="min-h-[34px] rounded-xl border border-neutral-800 bg-[#0d0d0f] px-3 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={kbCitation}
+                      onChange={(e) => setKbCitation(e.target.value)}
+                      placeholder="Source citation / reference..."
+                      className="min-h-[34px] rounded-xl border border-neutral-800 bg-[#0d0d0f] px-3 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:outline-none"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <span className="text-[10px] text-neutral-500">
+                      Tip: You can also say &ldquo;Learn this information: ...&rdquo; in chat.
+                    </span>
+                    <button
+                      type="submit"
+                      disabled={savingKb || !kbContent.trim()}
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-white px-3.5 py-1.5 text-xs font-semibold text-black hover:bg-neutral-200 disabled:opacity-40 cursor-pointer"
+                    >
+                      {savingKb ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Database className="h-3.5 w-3.5" />}
+                      <span>Learn &amp; Index</span>
+                    </button>
+                  </div>
+                </form>
+
+                {/* Method B (File Upload) + Method C (URL Ingestion) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="rounded-xl border border-neutral-800 bg-black p-3 space-y-2">
+                    <div className="text-xs font-medium text-neutral-200 flex items-center gap-1.5">
+                      <Upload className="h-3.5 w-3.5 text-sky-400" />
+                      <span>Method B · Upload Files</span>
+                    </div>
+                    <p className="text-[11px] text-neutral-400">
+                      PDF, DOCX, TXT, MD, CSV, JSON, ZIP, Code (.ts/.py/.java/.cpp), or Images (OCR when Gemini key set).
+                    </p>
+                    <label className="inline-flex w-full justify-center min-h-[34px] items-center gap-1.5 rounded-xl border border-neutral-700 bg-[#0d0d0f] px-3 py-1.5 text-xs font-medium text-white hover:border-neutral-500 cursor-pointer">
+                      {ingestingFile ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+                      <span>{ingestingFile ? "Processing..." : "Select File to Learn"}</span>
+                      <input
+                        type="file"
+                        accept=".txt,.md,.csv,.json,.zip,.pdf,.docx,.ts,.tsx,.js,.jsx,.py,.java,.cpp,.c,.go,.rs,.sql,.html,.css,.png,.jpg,.jpeg,.webp"
+                        onChange={(e) => void handleIngestStructuredFile(e)}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+
+                  <form onSubmit={handleIngestUrl} className="rounded-xl border border-neutral-800 bg-black p-3 space-y-2">
+                    <div className="text-xs font-medium text-neutral-200 flex items-center gap-1.5">
+                      <Link2 className="h-3.5 w-3.5 text-sky-400" />
+                      <span>Method C · Learn Web URL</span>
+                    </div>
+                    <input
+                      type="url"
+                      value={urlInput}
+                      onChange={(e) => setUrlInput(e.target.value)}
+                      placeholder="https://docs.example.com/guide"
+                      className="w-full min-h-[32px] rounded-lg border border-neutral-800 bg-[#0d0d0f] px-2.5 py-1 text-xs text-white placeholder:text-neutral-500 focus:outline-none"
+                    />
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={urlDomain}
+                        onChange={(e) => setUrlDomain(e.target.value)}
+                        placeholder="Category (optional)"
+                        className="flex-1 min-h-[32px] rounded-lg border border-neutral-800 bg-[#0d0d0f] px-2.5 py-1 text-xs text-white placeholder:text-neutral-500 focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={ingestingUrl || !urlInput.trim()}
+                        className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-xs font-semibold text-black hover:bg-neutral-200 disabled:opacity-40 cursor-pointer"
+                      >
+                        {ingestingUrl ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Globe className="h-3.5 w-3.5" />}
+                        <span>Fetch</span>
+                      </button>
+                    </div>
+                  </form>
+                </div>
+
+                {/* Search + Saved Knowledge CRUD Manager */}
+                <form onSubmit={handleSearchUniversalKb} className="flex gap-2 border-t border-neutral-800 pt-3">
                   <input
                     type="text"
                     value={kbQuery}
                     onChange={(e) => setKbQuery(e.target.value)}
-                    placeholder="Semantic TF-IDF search across all domains..."
-                    className="flex-1 min-h-[38px] rounded-xl border border-neutral-800 bg-black px-3 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:border-neutral-600 focus:outline-none"
+                    placeholder="Hybrid RAG search across chunks & entries..."
+                    className="flex-1 min-h-[36px] rounded-xl border border-neutral-800 bg-black px-3 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:border-neutral-600 focus:outline-none"
                   />
                   <button
                     type="submit"
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-neutral-700 bg-black px-3 py-1.5 text-xs font-medium text-white hover:border-neutral-500 cursor-pointer"
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-neutral-700 bg-black px-3 py-1.5 text-xs font-medium text-white hover:border-neutral-500 cursor-pointer"
                   >
                     <Search className="h-3.5 w-3.5" />
                     <span>Search</span>
@@ -1995,7 +2338,7 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
                 {kbHits && (
                   <div className="space-y-2 rounded-xl border border-sky-500/30 bg-sky-950/15 p-3">
                     <div className="flex items-center justify-between text-[11px] text-sky-300 font-mono">
-                      <span>SEMANTIC MATCHES ({kbHits.length})</span>
+                      <span>RAG MATCHES ({kbHits.length})</span>
                       <button
                         type="button"
                         onClick={() => setKbHits(null)}
@@ -2010,60 +2353,169 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
                           <span>{h.entry.title}</span>
                           <span className="font-mono text-[10px] text-sky-300 tabular-nums">
                             score {h.score}
+                            {h.matchedChunk ? ` · sec ${h.matchedChunk.chunkIndex + 1}` : ""}
                           </span>
                         </div>
-                        <p className="text-[11px] text-neutral-300">{h.entry.content}</p>
+                        <p className="text-[11px] text-neutral-300">
+                          {(h.matchedChunk?.content || h.entry.content).slice(0, 260)}
+                        </p>
                         <p className="text-[10px] text-neutral-500">Citation: {h.entry.citation}</p>
                       </div>
                     ))}
                   </div>
                 )}
 
-                <form onSubmit={handleIngestKnowledge} className="space-y-2 border-t border-neutral-800 pt-3">
-                  <div className="text-xs font-medium text-neutral-200">
-                    Ingest Textbook / Doc / Research Knowledge
+                <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                  {(universalOverview?.knowledgeEntries ?? []).map((entry) => {
+                    const isEditing = editingKbId === entry.id;
+                    const isBusy = kbBusyId === entry.id;
+                    const isExpanded = expandedChunksEntryId === entry.id;
+                    return (
+                      <div key={entry.id} className="rounded-xl border border-neutral-800 bg-black p-3 space-y-2">
+                        {isEditing ? (
+                          <div className="space-y-2">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <input
+                                type="text"
+                                value={editKbTitle}
+                                onChange={(e) => setEditKbTitle(e.target.value)}
+                                className="rounded-lg border border-neutral-700 bg-[#0d0d0f] px-2.5 py-1 text-xs text-white focus:outline-none"
+                              />
+                              <input
+                                type="text"
+                                value={editKbDomain}
+                                onChange={(e) => setEditKbDomain(e.target.value)}
+                                className="rounded-lg border border-neutral-700 bg-[#0d0d0f] px-2.5 py-1 text-xs text-white focus:outline-none"
+                              />
+                            </div>
+                            <textarea
+                              rows={3}
+                              value={editKbContent}
+                              onChange={(e) => setEditKbContent(e.target.value)}
+                              className="w-full rounded-lg border border-neutral-700 bg-[#0d0d0f] p-2 text-xs text-white focus:outline-none"
+                            />
+                            <div className="flex justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setEditingKbId(null)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-neutral-700 px-2.5 py-1 text-[11px] text-neutral-300 hover:text-white cursor-pointer"
+                              >
+                                <X className="h-3 w-3" />
+                                <span>Cancel</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={savingKbEdit}
+                                onClick={() => void handleSaveEditKb(entry.id)}
+                                className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-black hover:bg-neutral-200 cursor-pointer"
+                              >
+                                {savingKbEdit ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
+                                <span>Save Update</span>
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold text-white truncate">{entry.title}</div>
+                                <div className="text-[10px] font-mono text-neutral-400">
+                                  {entry.domain} · v{entry.version} · {entry.chunkCount ?? 1} chunk(s) · {entry.embeddingModel || "offline-hash-v1"}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  title="View chunks"
+                                  onClick={() => void handleToggleViewChunks(entry.id)}
+                                  className="rounded-lg border border-neutral-800 px-2 py-1 text-[10px] font-mono text-neutral-300 hover:border-neutral-600 cursor-pointer"
+                                >
+                                  {isExpanded ? "Hide Chunks" : "Chunks"}
+                                </button>
+                                {entry.sourceFileName && (
+                                  <a
+                                    href={apiUrl(`/api/learning/universal/knowledge/${encodeURIComponent(entry.id)}/file`)}
+                                    title={`Download ${entry.sourceFileName}`}
+                                    className="rounded-lg border border-neutral-800 p-1 text-neutral-300 hover:border-neutral-600 cursor-pointer"
+                                  >
+                                    <Download className="h-3 w-3" />
+                                  </a>
+                                )}
+                                <button
+                                  type="button"
+                                  title="Edit / Rename"
+                                  onClick={() => handleStartEditKb(entry)}
+                                  className="rounded-lg border border-neutral-800 p-1 text-neutral-300 hover:border-neutral-600 cursor-pointer"
+                                >
+                                  <Edit3 className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  title="Re-chunk & Re-embed"
+                                  disabled={isBusy}
+                                  onClick={() => void handleReprocessKb(entry.id, entry.title)}
+                                  className="rounded-lg border border-neutral-800 p-1 text-neutral-300 hover:border-neutral-600 disabled:opacity-40 cursor-pointer"
+                                >
+                                  <RefreshCw className={`h-3 w-3 ${isBusy ? "animate-spin" : ""}`} />
+                                </button>
+                                <button
+                                  type="button"
+                                  title="Cascade Delete"
+                                  disabled={isBusy}
+                                  onClick={() => void handleDeleteKb(entry.id, entry.title)}
+                                  className="rounded-lg border border-rose-500/30 p-1 text-rose-300 hover:bg-rose-950/40 disabled:opacity-40 cursor-pointer"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              </div>
+                            </div>
+                            <p className="text-[11px] text-neutral-300 line-clamp-2">{entry.content}</p>
+                            {isExpanded && expandedChunks.length > 0 && (
+                              <div className="space-y-1 border-t border-neutral-800 pt-2">
+                                {expandedChunks.map((ch) => (
+                                  <div key={ch.id} className="rounded bg-[#0d0d0f] p-2 text-[10px] text-neutral-300">
+                                    <div className="font-mono text-sky-300 mb-0.5">
+                                      Chunk #{ch.chunkIndex + 1} · ~{ch.tokenEstimate} tokens
+                                    </div>
+                                    <div className="whitespace-pre-wrap">{ch.content}</div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {universalOverview?.learningJobs && universalOverview.learningJobs.length > 0 && (
+                  <div className="border-t border-neutral-800 pt-3 space-y-1.5">
+                    <div className="text-[10px] font-mono uppercase text-neutral-500">
+                      Recent Learning Ingestion Jobs
+                    </div>
+                    <div className="space-y-1 max-h-28 overflow-y-auto">
+                      {universalOverview.learningJobs.slice(0, 6).map((job) => (
+                        <div key={job.id} className="flex items-center justify-between text-[11px] font-mono">
+                          <span className="text-neutral-300 truncate max-w-[62%]">
+                            [{job.sourceType}] {job.sourceLabel}
+                          </span>
+                          <span
+                            className={
+                              job.status === "completed"
+                                ? "text-emerald-400"
+                                : job.status === "failed"
+                                ? "text-rose-400"
+                                : "text-amber-300"
+                            }
+                          >
+                            {job.status} ({job.chunksCreated} chk)
+                          </span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <input
-                      type="text"
-                      value={kbTitle}
-                      onChange={(e) => setKbTitle(e.target.value)}
-                      placeholder="Topic title..."
-                      className="min-h-[36px] rounded-xl border border-neutral-800 bg-black px-3 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:outline-none"
-                    />
-                    <input
-                      type="text"
-                      value={kbDomain}
-                      onChange={(e) => setKbDomain(e.target.value)}
-                      placeholder="Domain (e.g. Robotics, Biology)..."
-                      className="min-h-[36px] rounded-xl border border-neutral-800 bg-black px-3 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:outline-none"
-                    />
-                  </div>
-                  <textarea
-                    rows={2}
-                    value={kbContent}
-                    onChange={(e) => setKbContent(e.target.value)}
-                    placeholder="Verified knowledge summary, equations, or documentation..."
-                    className="w-full rounded-xl border border-neutral-800 bg-black p-2.5 text-xs text-white placeholder:text-neutral-500 focus:outline-none"
-                  />
-                  <div className="flex flex-wrap gap-2">
-                    <input
-                      type="text"
-                      value={kbCitation}
-                      onChange={(e) => setKbCitation(e.target.value)}
-                      placeholder="Source citation / reference..."
-                      className="flex-1 min-h-[36px] rounded-xl border border-neutral-800 bg-black px-3 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:outline-none"
-                    />
-                    <button
-                      type="submit"
-                      disabled={savingKb || !kbTitle.trim() || !kbContent.trim()}
-                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-white px-3.5 py-1.5 text-xs font-semibold text-black hover:bg-neutral-200 disabled:opacity-40 cursor-pointer"
-                    >
-                      {savingKb ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Database className="h-3.5 w-3.5" />}
-                      <span>Store &amp; Index</span>
-                    </button>
-                  </div>
-                </form>
+                )}
 
                 {universalOverview && universalOverview.contradictions.length > 0 && (
                   <div className="rounded-xl border border-amber-500/35 bg-amber-950/20 p-3 text-xs space-y-1">

@@ -68,6 +68,61 @@ export interface DbDiagnosticRow {
   recordedAt: number;
 }
 
+export interface DbKnowledgeChunkRow {
+  id: string;
+  entryId: string;
+  chunkIndex: number;
+  content: string;
+  tokenEstimate: number;
+  vector: number[];
+  embeddingDim: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DbKnowledgeEntryRow {
+  id: string;
+  title: string;
+  domain: string;
+  sourceKind: string;
+  sourceUrl?: string;
+  sourceFileName?: string;
+  sourceFilePath?: string;
+  level: string;
+  language: string;
+  contentType: string;
+  content: string;
+  citation: string;
+  tags: string[];
+  contentHash: string;
+  version: number;
+  verified: boolean;
+  chunkCount: number;
+  embeddingModel: string;
+  history: Array<{
+    version: number;
+    content: string;
+    sourceUrl?: string;
+    citation: string;
+    updatedAt: number;
+  }>;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DbLearningJobRow {
+  id: string;
+  sourceType: "paste" | "file" | "url" | "autonomous" | "reprocess";
+  sourceLabel: string;
+  status: "queued" | "processing" | "completed" | "failed";
+  progressPercent: number;
+  chunksCreated: number;
+  entryId?: string;
+  errorMessage?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 interface MigrationDefinition {
   version: number;
   name: string;
@@ -203,6 +258,64 @@ const MIGRATIONS: MigrationDefinition[] = [
         recorded_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_system_diagnostics_component ON system_diagnostics(component, recorded_at DESC);
+    `,
+  },
+  {
+    version: 2,
+    name: "002_knowledge_learning_tables",
+    sql: `
+      CREATE TABLE IF NOT EXISTS knowledge_entries (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        domain TEXT NOT NULL,
+        source_kind TEXT NOT NULL,
+        source_url TEXT,
+        source_file_name TEXT,
+        source_file_path TEXT,
+        level TEXT NOT NULL,
+        language TEXT NOT NULL DEFAULT 'en',
+        content_type TEXT NOT NULL DEFAULT 'text',
+        content TEXT NOT NULL,
+        citation TEXT NOT NULL,
+        tags_json TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        version INTEGER NOT NULL DEFAULT 1,
+        verified INTEGER NOT NULL DEFAULT 0,
+        chunk_count INTEGER NOT NULL DEFAULT 0,
+        embedding_model TEXT NOT NULL DEFAULT 'offline-hash-v1',
+        history_json TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_knowledge_entries_domain ON knowledge_entries(domain, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_knowledge_entries_hash ON knowledge_entries(content_hash);
+
+      CREATE TABLE IF NOT EXISTS knowledge_chunks (
+        id TEXT PRIMARY KEY,
+        entry_id TEXT NOT NULL REFERENCES knowledge_entries(id) ON DELETE CASCADE,
+        chunk_index INTEGER NOT NULL,
+        content TEXT NOT NULL,
+        token_estimate INTEGER NOT NULL DEFAULT 0,
+        vector_json TEXT NOT NULL,
+        embedding_dim INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_entry ON knowledge_chunks(entry_id, chunk_index ASC);
+
+      CREATE TABLE IF NOT EXISTS learning_jobs (
+        id TEXT PRIMARY KEY,
+        source_type TEXT NOT NULL,
+        source_label TEXT NOT NULL,
+        status TEXT NOT NULL,
+        progress_percent INTEGER NOT NULL DEFAULT 0,
+        chunks_created INTEGER NOT NULL DEFAULT 0,
+        entry_id TEXT,
+        error_message TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_learning_jobs_created ON learning_jobs(created_at DESC);
     `,
   },
 ];
@@ -742,6 +855,286 @@ export function listDbBrainMemories(): Array<{
   }
 }
 
+function mapKnowledgeEntryRow(r: Record<string, unknown>): DbKnowledgeEntryRow {
+  let tags: string[] = [];
+  let history: DbKnowledgeEntryRow["history"] = [];
+  try {
+    tags = JSON.parse(String(r.tags_json || "[]")) as string[];
+  } catch {
+    tags = [];
+  }
+  try {
+    history = JSON.parse(String(r.history_json || "[]")) as DbKnowledgeEntryRow["history"];
+  } catch {
+    history = [];
+  }
+  return {
+    id: String(r.id),
+    title: String(r.title),
+    domain: String(r.domain),
+    sourceKind: String(r.source_kind),
+    sourceUrl: r.source_url ? String(r.source_url) : undefined,
+    sourceFileName: r.source_file_name ? String(r.source_file_name) : undefined,
+    sourceFilePath: r.source_file_path ? String(r.source_file_path) : undefined,
+    level: String(r.level),
+    language: String(r.language || "en"),
+    contentType: String(r.content_type || "text"),
+    content: String(r.content),
+    citation: String(r.citation),
+    tags: Array.isArray(tags) ? tags : [],
+    contentHash: String(r.content_hash),
+    version: Number(r.version ?? 1),
+    verified: Boolean(r.verified),
+    chunkCount: Number(r.chunk_count ?? 0),
+    embeddingModel: String(r.embedding_model || "offline-hash-v1"),
+    history: Array.isArray(history) ? history : [],
+    createdAt: Number(r.created_at ?? Date.now()),
+    updatedAt: Number(r.updated_at ?? Date.now()),
+  };
+}
+
+function mapKnowledgeChunkRow(r: Record<string, unknown>): DbKnowledgeChunkRow {
+  let vector: number[] = [];
+  try {
+    const parsed = JSON.parse(String(r.vector_json || "[]"));
+    if (Array.isArray(parsed)) vector = parsed.map((n) => Number(n) || 0);
+  } catch {
+    vector = [];
+  }
+  return {
+    id: String(r.id),
+    entryId: String(r.entry_id),
+    chunkIndex: Number(r.chunk_index ?? 0),
+    content: String(r.content),
+    tokenEstimate: Number(r.token_estimate ?? 0),
+    vector,
+    embeddingDim: Number(r.embedding_dim ?? vector.length),
+    createdAt: Number(r.created_at ?? Date.now()),
+    updatedAt: Number(r.updated_at ?? Date.now()),
+  };
+}
+
+export function upsertDbKnowledgeEntryWithChunks(
+  entry: DbKnowledgeEntryRow,
+  chunks: Array<Omit<DbKnowledgeChunkRow, "entryId">>
+): void {
+  try {
+    const db = getAetherDatabase();
+    db.exec("BEGIN");
+    try {
+      db.prepare(
+        `INSERT INTO knowledge_entries (
+          id, title, domain, source_kind, source_url, source_file_name, source_file_path,
+          level, language, content_type, content, citation, tags_json, content_hash,
+          version, verified, chunk_count, embedding_model, history_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          title = excluded.title,
+          domain = excluded.domain,
+          source_kind = excluded.source_kind,
+          source_url = excluded.source_url,
+          source_file_name = excluded.source_file_name,
+          source_file_path = excluded.source_file_path,
+          level = excluded.level,
+          language = excluded.language,
+          content_type = excluded.content_type,
+          content = excluded.content,
+          citation = excluded.citation,
+          tags_json = excluded.tags_json,
+          content_hash = excluded.content_hash,
+          version = excluded.version,
+          verified = excluded.verified,
+          chunk_count = excluded.chunk_count,
+          embedding_model = excluded.embedding_model,
+          history_json = excluded.history_json,
+          updated_at = excluded.updated_at`
+      ).run(
+        entry.id,
+        entry.title,
+        entry.domain,
+        entry.sourceKind,
+        entry.sourceUrl ?? null,
+        entry.sourceFileName ?? null,
+        entry.sourceFilePath ?? null,
+        entry.level,
+        entry.language || "en",
+        entry.contentType || "text",
+        entry.content,
+        entry.citation,
+        JSON.stringify(entry.tags ?? []),
+        entry.contentHash,
+        entry.version,
+        entry.verified ? 1 : 0,
+        chunks.length,
+        entry.embeddingModel || "offline-hash-v1",
+        JSON.stringify(entry.history ?? []),
+        entry.createdAt,
+        entry.updatedAt
+      );
+
+      db.prepare("DELETE FROM knowledge_chunks WHERE entry_id = ?").run(entry.id);
+      const insertChunk = db.prepare(
+        `INSERT INTO knowledge_chunks (
+          id, entry_id, chunk_index, content, token_estimate, vector_json, embedding_dim, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const ch of chunks) {
+        insertChunk.run(
+          ch.id,
+          entry.id,
+          ch.chunkIndex,
+          ch.content,
+          ch.tokenEstimate,
+          JSON.stringify(ch.vector ?? []),
+          ch.embeddingDim,
+          ch.createdAt,
+          ch.updatedAt
+        );
+      }
+      db.exec("COMMIT");
+    } catch (innerErr) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // Ignore rollback failure
+      }
+      throw innerErr;
+    }
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+  }
+}
+
+export function listDbKnowledgeEntries(): DbKnowledgeEntryRow[] {
+  try {
+    const db = getAetherDatabase();
+    const rows = db
+      .prepare("SELECT * FROM knowledge_entries ORDER BY updated_at DESC")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map(mapKnowledgeEntryRow);
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return [];
+  }
+}
+
+export function getDbKnowledgeEntryWithChunks(entryId: string): {
+  entry: DbKnowledgeEntryRow;
+  chunks: DbKnowledgeChunkRow[];
+} | null {
+  try {
+    const db = getAetherDatabase();
+    const row = db
+      .prepare("SELECT * FROM knowledge_entries WHERE id = ?")
+      .get(entryId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    const chunkRows = db
+      .prepare("SELECT * FROM knowledge_chunks WHERE entry_id = ? ORDER BY chunk_index ASC")
+      .all(entryId) as Array<Record<string, unknown>>;
+    return {
+      entry: mapKnowledgeEntryRow(row),
+      chunks: chunkRows.map(mapKnowledgeChunkRow),
+    };
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return null;
+  }
+}
+
+export function listAllDbKnowledgeChunks(): DbKnowledgeChunkRow[] {
+  try {
+    const db = getAetherDatabase();
+    const rows = db
+      .prepare("SELECT * FROM knowledge_chunks ORDER BY entry_id ASC, chunk_index ASC")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map(mapKnowledgeChunkRow);
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return [];
+  }
+}
+
+export function deleteDbKnowledgeEntry(entryId: string): {
+  deleted: boolean;
+  deletedChunks: number;
+  sourceFilePath?: string;
+} {
+  try {
+    const db = getAetherDatabase();
+    const existing = db
+      .prepare("SELECT source_file_path FROM knowledge_entries WHERE id = ?")
+      .get(entryId) as { source_file_path?: string | null } | undefined;
+    const chunkCountRow = db
+      .prepare("SELECT COUNT(*) AS c FROM knowledge_chunks WHERE entry_id = ?")
+      .get(entryId) as { c?: number } | undefined;
+    const deletedChunks = Number(chunkCountRow?.c ?? 0);
+    const result = db.prepare("DELETE FROM knowledge_entries WHERE id = ?").run(entryId);
+    return {
+      deleted: Number(result.changes ?? 0) > 0,
+      deletedChunks,
+      sourceFilePath: existing?.source_file_path ? String(existing.source_file_path) : undefined,
+    };
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return { deleted: false, deletedChunks: 0 };
+  }
+}
+
+export function upsertDbLearningJob(job: DbLearningJobRow): void {
+  try {
+    const db = getAetherDatabase();
+    db.prepare(
+      `INSERT INTO learning_jobs (
+        id, source_type, source_label, status, progress_percent, chunks_created, entry_id, error_message, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        status = excluded.status,
+        progress_percent = excluded.progress_percent,
+        chunks_created = excluded.chunks_created,
+        entry_id = excluded.entry_id,
+        error_message = excluded.error_message,
+        updated_at = excluded.updated_at`
+    ).run(
+      job.id,
+      job.sourceType,
+      job.sourceLabel.slice(0, 260),
+      job.status,
+      job.progressPercent,
+      job.chunksCreated,
+      job.entryId ?? null,
+      job.errorMessage ? job.errorMessage.slice(0, 500) : null,
+      job.createdAt,
+      job.updatedAt
+    );
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+  }
+}
+
+export function listDbLearningJobs(limit = 30): DbLearningJobRow[] {
+  try {
+    const db = getAetherDatabase();
+    const rows = db
+      .prepare("SELECT * FROM learning_jobs ORDER BY created_at DESC LIMIT ?")
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      sourceType: String(r.source_type) as DbLearningJobRow["sourceType"],
+      sourceLabel: String(r.source_label),
+      status: String(r.status) as DbLearningJobRow["status"],
+      progressPercent: Number(r.progress_percent ?? 0),
+      chunksCreated: Number(r.chunks_created ?? 0),
+      entryId: r.entry_id ? String(r.entry_id) : undefined,
+      errorMessage: r.error_message ? String(r.error_message) : undefined,
+      createdAt: Number(r.created_at ?? Date.now()),
+      updatedAt: Number(r.updated_at ?? Date.now()),
+    }));
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return [];
+  }
+}
+
 export function recordSystemDiagnostic(input: {
   id?: string;
   component: string;
@@ -908,6 +1301,9 @@ export function getDatabaseStatusSnapshot(): DatabaseStatusSnapshot {
       "conversations",
       "brain_memories",
       "knowledge_index",
+      "knowledge_entries",
+      "knowledge_chunks",
+      "learning_jobs",
       "task_records",
       "system_diagnostics",
     ];

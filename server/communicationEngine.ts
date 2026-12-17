@@ -55,6 +55,13 @@ export interface ActionFollowUpResolution {
   targetQuery?: string;
 }
 
+export interface KnowledgeChatCommand {
+  type?: "learn_paste" | "update_last" | "query_learned";
+  payload?: string;
+  queryTopic?: string;
+  strictOnly: boolean;
+}
+
 export interface HumanCommunicationAnalysis {
   rawPrompt: string;
   normalizedPrompt: string;
@@ -78,6 +85,7 @@ export interface HumanCommunicationAnalysis {
   isBrainOrPlatformQuery: boolean;
   isAutonomousLearnCommand: boolean;
   learnSubject?: string;
+  knowledgeCommand?: KnowledgeChatCommand;
   isExplicitGreeting: boolean;
   isStandaloneQuestion: boolean;
   requestedStepNumber?: number;
@@ -446,6 +454,38 @@ export function analyzeHumanCommunication(params: {
       !/\b(mujhe|me|him|her|us)\b/i.test(rawPrompt)
   );
 
+  const trimmedRaw = rawPrompt.trim();
+  const strictOnlyFlag =
+    /\b(?:answer\s+using\s+only\s+(?:my\s+)?saved\s+knowledge|only\s+from\s+(?:my\s+)?saved\s+knowledge|use\s+only\s+(?:my\s+)?saved\s+knowledge|strictly\s+from\s+(?:my\s+)?saved\s+knowledge)\b/i.test(
+      trimmedRaw
+    );
+  const learnPasteMatch =
+    trimmedRaw.match(
+      /^(?:please\s+)?(?:learn\s+this(?:\s+information|\s+note|\s+fact|\s+knowledge)?|add\s+this\s+(?:to|into)\s+(?:your\s+)?(?:knowledge(?:\s+base)?|saved\s+knowledge)|save\s+this\s+(?:to\s+)?(?:your\s+)?knowledge|store\s+this\s+knowledge|remember\s+this\s+(?:fact|information|note)|is\s+information\s+ko\s+learn\s+karo|yeh\s+knowledge\s+save\s+karo|teach\s+(?:yourself|aether|aeris))\s*[:\-–—\n]\s*([\s\S]+)$/i
+    );
+  const updateLastMatch =
+    trimmedRaw.match(
+      /^(?:please\s+)?(?:update\s+the\s+previous\s+(?:information|knowledge|entry|note)|correct\s+the\s+(?:incorrect|previous)\s+(?:information|knowledge|entry)|fix\s+the\s+previous\s+(?:information|knowledge))\s*[:\-–—\n]\s*([\s\S]+)$/i
+    );
+  const queryLearnedMatch =
+    trimmedRaw.match(
+      /^(?:please\s+)?(?:find\s+what\s+you\s+(?:have\s+)?learned(?:\s+about)?|what\s+did\s+i\s+teach\s+you(?:\s+about)?|list\s+what\s+(?:i\s+taught\s+you|you\s+(?:have\s+)?learned)|show\s+(?:me\s+)?(?:your\s+)?saved\s+knowledge(?:\s+about)?|search\s+saved\s+knowledge\s+for)\s*(.*)$/i
+    );
+
+  const knowledgeCommand: KnowledgeChatCommand | undefined = learnPasteMatch?.[1]?.trim()
+    ? { type: "learn_paste", payload: learnPasteMatch[1].trim(), strictOnly: strictOnlyFlag }
+    : updateLastMatch?.[1]?.trim()
+    ? { type: "update_last", payload: updateLastMatch[1].trim(), strictOnly: strictOnlyFlag }
+    : queryLearnedMatch
+    ? {
+        type: "query_learned",
+        queryTopic: (queryLearnedMatch[1] || "").replace(/[?!.]+$/, "").trim(),
+        strictOnly: strictOnlyFlag,
+      }
+    : strictOnlyFlag
+    ? { strictOnly: true }
+    : undefined;
+
   const isExplicitGreeting =
     /^(hi+|hello+|hey+|hii+|yo+|namaste|namaskar|good morning|good afternoon|good evening|good night|kaise ho|kya haal|what'?s up|whats up|arey bhai|hola|bonjour|hallo|ciao|olá|ola)[?!.,\s]*$/i.test(
       lower
@@ -785,6 +825,9 @@ export function analyzeHumanCommunication(params: {
       ? `FOLLOW-UP CONTINUITY: Continue seamlessly from previous topic "${previousTopic}" to answer the current request directly.`
       : "",
     `LANGUAGE INSTRUCTION: Respond naturally in ${langDef.name} (${langDef.nativeName}), matching script and register cleanly without robotic boilerplate or unrequested technical architecture disclaimers.`,
+    knowledgeCommand?.strictOnly
+      ? "STRICT SAVED KNOWLEDGE MODE: Answer ONLY using facts present in [Saved Knowledge Base Matches]. Cite [Saved Knowledge: <title>]. If the answer is not in saved knowledge, say clearly that it was not found in saved knowledge."
+      : "KNOWLEDGE ATTRIBUTION RULE: When using facts from [Saved Knowledge Base Matches], cite them cleanly as [Saved Knowledge: <title>] to distinguish saved user knowledge from general AI knowledge.",
   ].filter(Boolean);
 
   return {
@@ -810,6 +853,7 @@ export function analyzeHumanCommunication(params: {
     isBrainOrPlatformQuery,
     isAutonomousLearnCommand,
     learnSubject,
+    knowledgeCommand,
     isExplicitGreeting,
     isStandaloneQuestion,
     requestedStepNumber,

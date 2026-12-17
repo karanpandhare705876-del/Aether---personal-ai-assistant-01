@@ -249,6 +249,183 @@ const PROVIDER_META: Record<
   opensource_llm: { contextWindow: "Custom", speedTier: "Balanced", pricingNote: "Self-hosted HTTPS" },
 };
 
+export type ProviderConnectionState =
+  | "NOT_CONFIGURED"
+  | "CONFIGURATION_REQUIRED"
+  | "CONNECTING"
+  | "CONNECTED"
+  | "AUTHENTICATION_FAILED"
+  | "MODEL_MISSING"
+  | "RUNTIME_UNAVAILABLE"
+  | "INFERENCE_VERIFIED"
+  | "CONNECTION_LOST"
+  | "RECOVERY_REQUIRED";
+
+export interface ProviderConnectionDiagnostic {
+  provider: AiChatProviderId;
+  providerName: string;
+  state: ProviderConnectionState;
+  available: boolean;
+  model: string;
+  detail: string;
+  isLocal: boolean;
+  lastCheckedAt: number;
+}
+
+export function getProviderConnectionDiagnostics(): ProviderConnectionDiagnostic[] {
+  const all = listIntegrations();
+  const managedLocal = getManagedLocalLlmEndpoint();
+  const localDiag = getLocalLlmDiagnostics();
+  const now = Date.now();
+
+  return AI_CHAT_PROVIDERS.map((id) => {
+    const rec = all.find((x) => x.id === id);
+    const telemetry = providerTelemetryMap.get(id);
+    const defaultModel = rec?.modelName || getDefaultModelForProvider(id);
+
+    if (id === "llama_cpp") {
+      if (managedLocal.operational) {
+        return {
+          provider: id,
+          providerName: "AETHER Local LLM (llama.cpp)",
+          state: "INFERENCE_VERIFIED",
+          available: rec?.enabled !== false,
+          model: managedLocal.modelId || defaultModel,
+          detail: `Verified active on localhost:${localDiag.runtimePort ?? "?"} (${localDiag.lastTokensPerSec ?? "?"} tok/s).`,
+          isLocal: true,
+          lastCheckedAt: localDiag.lastInferenceAt ?? localDiag.checkedAt,
+        };
+      }
+      const explicitEndpoint = process.env.LLAMA_CPP_BASE_URL?.trim() || (rec?.connected ? rec.endpointUrl : undefined);
+      if (explicitEndpoint) {
+        return {
+          provider: id,
+          providerName: rec?.name ?? "llama.cpp",
+          state: rec?.lastTestStatus === "ok" ? "INFERENCE_VERIFIED" : "CONNECTED",
+          available: rec?.enabled !== false,
+          model: defaultModel,
+          detail: `External llama.cpp endpoint configured (${explicitEndpoint}).`,
+          isLocal: true,
+          lastCheckedAt: rec?.lastTestedAt ?? now,
+        };
+      }
+      const state: ProviderConnectionState = !localDiag.runtimeAvailable
+        ? "RUNTIME_UNAVAILABLE"
+        : localDiag.lifecycleState === "INITIALIZING" || localDiag.lifecycleState === "DOWNLOADING"
+        ? "CONNECTING"
+        : localDiag.lifecycleState === "CONNECTION_LOST"
+        ? "CONNECTION_LOST"
+        : localDiag.lifecycleState === "RECOVERY_REQUIRED" || localDiag.lifecycleState === "CORRUPTED"
+        ? "RECOVERY_REQUIRED"
+        : "MODEL_MISSING";
+      return {
+        provider: id,
+        providerName: "AETHER Local LLM (llama.cpp)",
+        state,
+        available: false,
+        model: localDiag.activeModelId || defaultModel,
+        detail:
+          localDiag.lastError ||
+          (!localDiag.runtimeAvailable
+            ? "llama-server binary is not installed in .aether-runtime/llama-cpp."
+            : "No verified GGUF model initialized on disk."),
+        isLocal: true,
+        lastCheckedAt: localDiag.checkedAt,
+      };
+    }
+
+    if (id === "ollama") {
+      const endpoint = rec?.endpointUrl || process.env.OLLAMA_BASE_URL?.trim();
+      const configured = Boolean((rec?.connected || process.env.OLLAMA_BASE_URL?.trim()) && endpoint);
+      const authOrReachErr = telemetry?.lastError || (rec?.lastTestStatus === "error" ? rec.lastTestMessage : undefined);
+      const state: ProviderConnectionState = !configured
+        ? "NOT_CONFIGURED"
+        : authOrReachErr && /ECONNREFUSED|timeout|unreachable/i.test(authOrReachErr)
+        ? "RUNTIME_UNAVAILABLE"
+        : rec?.lastTestStatus === "ok" || (telemetry?.successes ?? 0) > 0
+        ? "INFERENCE_VERIFIED"
+        : "CONNECTED";
+      return {
+        provider: id,
+        providerName: rec?.name ?? "Ollama (Local)",
+        state,
+        available: configured && rec?.enabled !== false && state !== "RUNTIME_UNAVAILABLE",
+        model: defaultModel,
+        detail: configured
+          ? authOrReachErr || `Configured at ${endpoint}`
+          : "Ollama base URL not configured.",
+        isLocal: true,
+        lastCheckedAt: telemetry?.lastCheckedAt || rec?.lastTestedAt || now,
+      };
+    }
+
+    if (id === "gemini") {
+      const hasKey = Boolean(getGeminiApiKey() || getDecryptedSecret("gemini")?.apiKey);
+      const errMsg = telemetry?.lastError || (rec?.lastTestStatus === "error" ? rec.lastTestMessage : undefined);
+      const authFailed = Boolean(errMsg && /401|403|API_KEY_INVALID|rejected|PERMISSION_DENIED/i.test(errMsg));
+      const state: ProviderConnectionState = !hasKey
+        ? "NOT_CONFIGURED"
+        : authFailed
+        ? "AUTHENTICATION_FAILED"
+        : rec?.lastTestStatus === "ok" || (telemetry?.successes ?? 0) > 0
+        ? "INFERENCE_VERIFIED"
+        : "CONNECTED";
+      return {
+        provider: id,
+        providerName: rec?.name ?? "Google Gemini",
+        state,
+        available: hasKey && rec?.enabled !== false && !authFailed,
+        model: defaultModel,
+        detail: !hasKey
+          ? "GEMINI_API_KEY is unset."
+          : errMsg || "Gemini API key configured.",
+        isLocal: false,
+        lastCheckedAt: telemetry?.lastCheckedAt || rec?.lastTestedAt || now,
+      };
+    }
+
+    if (id === "opensource_llm") {
+      const configured = Boolean(rec?.connected && rec?.endpointUrl);
+      const state: ProviderConnectionState = !configured
+        ? "NOT_CONFIGURED"
+        : rec?.lastTestStatus === "ok"
+        ? "INFERENCE_VERIFIED"
+        : "CONNECTED";
+      return {
+        provider: id,
+        providerName: rec?.name ?? "Self-Hosted Open LLM",
+        state,
+        available: configured && rec?.enabled !== false,
+        model: defaultModel,
+        detail: configured ? `Endpoint: ${rec?.endpointUrl}` : "No endpoint URL configured.",
+        isLocal: false,
+        lastCheckedAt: rec?.lastTestedAt ?? now,
+      };
+    }
+
+    const hasKey = Boolean(rec?.connected && getDecryptedSecret(id)?.apiKey);
+    const errMsg = telemetry?.lastError || (rec?.lastTestStatus === "error" ? rec.lastTestMessage : undefined);
+    const authFailed = Boolean(errMsg && /401|403|invalid x-api-key|incorrect api key|rejected/i.test(errMsg));
+    const state: ProviderConnectionState = !hasKey
+      ? "NOT_CONFIGURED"
+      : authFailed
+      ? "AUTHENTICATION_FAILED"
+      : rec?.lastTestStatus === "ok" || (telemetry?.successes ?? 0) > 0
+      ? "INFERENCE_VERIFIED"
+      : "CONNECTED";
+    return {
+      provider: id,
+      providerName: rec?.name ?? id,
+      state,
+      available: hasKey && rec?.enabled !== false && !authFailed,
+      model: defaultModel,
+      detail: !hasKey ? "API key not configured." : errMsg || "API key configured.",
+      isLocal: false,
+      lastCheckedAt: telemetry?.lastCheckedAt || rec?.lastTestedAt || now,
+    };
+  });
+}
+
 export function listAvailableAiModels(): RoutedModelCandidate[] {
   const all = listIntegrations();
   const managedLocal = getManagedLocalLlmEndpoint();
@@ -430,15 +607,24 @@ export function resolveModelCandidates(params: {
     };
   }
 
-  const usable = modeFiltered.filter((p) => p.connected && p.enabled && p.canGenerate);
-  if (usable.length === 0) {
+  const diags = new Map(getProviderConnectionDiagnostics().map((d) => [d.provider, d]));
+  const usable = modeFiltered.filter((p) => {
+    if (!p.connected || !p.enabled || !p.canGenerate) return false;
+    const d = diags.get(p.id);
+    if (d && d.state === "AUTHENTICATION_FAILED") return false;
+    return true;
+  });
+  const effectiveUsable = usable.length > 0 ? usable : modeFiltered.filter((p) => p.connected && p.enabled && p.canGenerate);
+  if (effectiveUsable.length === 0) {
     return { operatingMode, locked: false, candidates: [] };
   }
 
-  // Score by task fit, local preference, & latency bias
-  const scored = usable
+  // Score by task fit, verified health, local preference, & latency bias
+  const scored = effectiveUsable
     .map((p) => {
       let score = 0;
+      const d = diags.get(p.id);
+      if (d?.state === "INFERENCE_VERIFIED") score += 12;
       if (p.id === "gemini") score += 40;
       if (p.id === "openai") score += 34;
       if (p.id === "anthropic") score += 36;
@@ -1104,8 +1290,8 @@ export async function executeRoutedChat(params: {
             new Set([
               params.model || "gemini-4-hydrogen",
               "gemini-4-hydrogen",
+              "gemini-4-neon",
               "gemini-3.5-flash-lite",
-              "gemini-2.5-flash",
             ])
           );
           let lastGeminiErr: unknown;

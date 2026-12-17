@@ -280,10 +280,35 @@ export type LocalModelLifecycleState =
   | "READY"
   | "INFERENCE_VERIFIED"
   | "INFERENCE_TEST_PASSED"
+  | "CONNECTION_LOST"
+  | "RECOVERY_REQUIRED"
   | "ERROR"
   | "UNAVAILABLE"
   | "CORRUPTED"
   | "INCOMPATIBLE";
+
+export type ProviderConnectionState =
+  | "NOT_CONFIGURED"
+  | "CONFIGURATION_REQUIRED"
+  | "CONNECTING"
+  | "CONNECTED"
+  | "AUTHENTICATION_FAILED"
+  | "MODEL_MISSING"
+  | "RUNTIME_UNAVAILABLE"
+  | "INFERENCE_VERIFIED"
+  | "CONNECTION_LOST"
+  | "RECOVERY_REQUIRED";
+
+export interface ProviderConnectionDiagnostic {
+  provider: AiChatProviderId;
+  providerName: string;
+  state: ProviderConnectionState;
+  available: boolean;
+  model: string;
+  detail: string;
+  isLocal: boolean;
+  lastCheckedAt: number;
+}
 
 export interface LocalModelDownloadProgress {
   modelId: string;
@@ -363,11 +388,13 @@ export interface LocalLlmStorageReport {
   weightsDir: StorageDirectoryDiagnostics;
   runtimeDir: StorageDirectoryDiagnostics;
   ephemeralEnvironment: boolean;
+  cloudPlatformDetected?: string | null;
   persistenceNote: string;
 }
 
 export interface LocalLlmDiagnosticsReport {
   checkedAt: number;
+  manifestVersion?: string;
   schemaVersion: number;
   registryHealthy: boolean;
   registryRecoveredFromBackup: boolean;
@@ -591,12 +618,15 @@ export interface LibraryItem {
   sizeBytes: number;
   dataUrl?: string;
   textContent?: string;
+  storagePath?: string;
+  downloadUrl?: string;
   tags?: string[];
   collection?: string;
   source: "upload" | "camera" | "generated-image" | "project" | "screen";
   prompt?: string;
   projectId?: string;
   createdAt: number;
+  updatedAt?: number;
 }
 
 export interface ChatProjectFile {
