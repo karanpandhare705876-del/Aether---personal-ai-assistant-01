@@ -27,6 +27,7 @@ import {
   type RouterOperatingMode,
 } from "./modelRouter.ts";
 import { recordUserContextSnapshot } from "./proactiveEngine.ts";
+import { answerWithSelfAnsweringEngine } from "./selfAnsweringEngine.ts";
 import {
   executeLearningWorkflowForSubject,
   findLatestUserKnowledgeEntry,
@@ -43,6 +44,8 @@ import {
   clearDbBrainMemories,
   deleteDbBrainMemory,
   deleteDbConversation,
+  listAcquisitionModels,
+  listAcquisitionSources,
   listDbBrainMemories,
   listDbConversationsRaw,
   syncDbConversations,
@@ -1896,6 +1899,55 @@ export async function executeAetherBrainTurn(
     history: historyTurns,
   });
 
+  if (!hasStreamedAnyChunk && (!localUtility || localUtility.origin === "missing_llm_fallback")) {
+    const selfAns = await answerWithSelfAnsweringEngine({
+      query: effectiveStage6Prompt,
+      allowLocalLlm: false,
+      allowCloudLlm: false,
+      strictOffline: true,
+      recordGapIfUnfound: true,
+    });
+    if (selfAns.answered && selfAns.answer) {
+      const replyWithHonestNote = selfAns.methodUsed.startsWith("deterministic_math") ||
+        selfAns.methodUsed.startsWith("deterministic_units") ||
+        selfAns.methodUsed.startsWith("deterministic_db")
+        ? selfAns.answer
+        : `${selfAns.answer}\n\n_(Answered via local open-source dataset retrieval without an active Generative LLM — configure GEMINI_API_KEY, WebLLM, or Ollama for full synthesis.)_`;
+      params.onMeta?.({
+        providerMode: "offline-builtin",
+        activeProvider: "builtin",
+        activeProviderName: `AETHER Self-Answering Engine (${selfAns.methodUsed})`,
+        activeModel: plan.selectedModel || "aether-self-answering-v2",
+        runtime: selfAns.methodUsed.startsWith("deterministic") ? "Deterministic Engine" : "Open Knowledge RAG",
+        operatingMode: plan.operatingMode,
+        usedFallback: true,
+        fallbackReason: `Resolved via ${selfAns.methodUsed} without requiring cloud LLM.`,
+        inferenceStatus: selfAns.methodUsed.startsWith("deterministic") ? "deterministic" : "llm",
+        detectedLanguage: plan.detectedLanguage,
+        enginesUsed: [...new Set([...enginesWithBrain, "Self-Answering Engine"])],
+        reasoningMeta: plan.reasoningMeta,
+        interfaceCommand: outboundCmd,
+        brainMemoriesUsed: brainMemoriesCount,
+      });
+      params.onChunk?.(replyWithHonestNote);
+      return {
+        ok: true,
+        reply: replyWithHonestNote,
+        providerMode: "offline-builtin",
+        activeProvider: "builtin",
+        activeProviderName: `AETHER Self-Answering Engine (${selfAns.methodUsed})`,
+        activeModel: plan.selectedModel || "aether-self-answering-v2",
+        operatingMode: plan.operatingMode,
+        usedFallback: true,
+        fallbackReason: `Resolved via ${selfAns.methodUsed}.`,
+        inferenceStatus: selfAns.methodUsed.startsWith("deterministic") ? "deterministic" : "llm",
+        detectedLanguage: plan.detectedLanguage,
+        enginesUsed: [...new Set([...enginesWithBrain, "Self-Answering Engine"])],
+        webResults: liveResults,
+      };
+    }
+  }
+
   if (!hasStreamedAnyChunk && localUtility) {
     const isWeb = localUtility.origin === "web_grounded" || liveResults.length > 0;
     const isMissingLlm = localUtility.origin === "missing_llm_fallback";
@@ -1982,6 +2034,8 @@ export function getAetherBrainStatus() {
   const learningOverview = getUniversalLearningOverview();
   const localEndpoint = getManagedLocalLlmEndpoint();
   const localDiag = getLocalLlmDiagnostics();
+  const catalogSources = listAcquisitionSources({ limit: 200 });
+  const catalogModels = listAcquisitionModels();
   const categoryCounts: Record<BrainMemoryCategory, number> = {
     conversation: 0,
     preference: 0,
@@ -2003,11 +2057,17 @@ export function getAetherBrainStatus() {
       "Voice Mode",
       "OMNINET Web Research",
       "Universal Learning Engine",
+      "Open-Source AI Acquisition & Dataset Library",
     ],
     memoryCount: brainMemories.length,
     memoryCategories: categoryCounts,
     knowledgeCount: learningOverview.knowledgeCount,
     verifiedKnowledgeCount: learningOverview.verifiedKnowledgeCount,
+    acquiredDatasetsCount: learningOverview.openDatasetsCount,
+    acquiredDatasetRecordsCount: learningOverview.openDatasetRecordsCount,
+    acquiredDatasetCategories: learningOverview.openDatasetCategories,
+    catalogedSourcesCount: catalogSources.length,
+    catalogedModelsCount: catalogModels.length,
     domainsCount: learningOverview.domains.length,
     graphNodes: learningOverview.knowledgeGraph.nodeCount,
     graphEdges: learningOverview.knowledgeGraph.edgeCount,
@@ -2024,7 +2084,7 @@ export function getAetherBrainStatus() {
       lastInferenceLatencyMs: localDiag.lastInferenceLatencyMs,
     },
     honestConstraints: {
-      neuralWeightTraining: "Requires external GPU / ML infrastructure",
+      neuralWeightTraining: "Requires external GPU / ML infrastructure (SFT JSONL export ready without mutating base weights)",
       generativeFoundationLLM: localEndpoint.operational
         ? `Operational locally via ${localEndpoint.modelName || localEndpoint.modelId} (llama.cpp) + supports external API keys & Ollama`
         : "Supports local GGUF (llama.cpp), Browser WebLLM, Ollama, and external API keys (Gemini, OpenAI, Anthropic, DeepSeek, Groq)",

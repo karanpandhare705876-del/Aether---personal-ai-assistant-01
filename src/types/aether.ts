@@ -5,6 +5,7 @@ export type ChatbotWorkspaceTab =
   | "ide"
   | "intelligence"
   | "cognitive"
+  | "acquisition"
   | "images"
   | "library"
   | "projects"

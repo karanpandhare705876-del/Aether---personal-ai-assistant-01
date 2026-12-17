@@ -166,8 +166,70 @@ import {
   runIsolatedCodeSandbox,
   runTokenizerAndDatasetPrep,
   searchUniversalKnowledge,
+  searchUnifiedKnowledge,
   updateKnowledgeEntryById,
 } from "./server/universalLearning.ts";
+import {
+  type AcquisitionProviderId,
+  type TrainingDatasetCategory,
+  discoverMassOpenSourceResources,
+  discoverOpenSourceResources,
+  HF_DISCOVERY_DOMAINS,
+  listCatalogedDiscoverySources,
+  seedCuratedAcquisitionSources,
+} from "./server/acquisitionDiscovery.ts";
+import {
+  checkAndApplyDatasetUpdate,
+  estimateDatasetStorageFit,
+  exportDatasetFineTuneJsonl,
+  exportOpenDatasetsCatalogBackup,
+  getStorageQuotaMb,
+  getTrainingLibraryOverview,
+  ingestUploadedDatasetFile,
+  pauseDatasetDownload,
+  purgeDatasetPermanently,
+  queueAndDownloadDataset,
+  recoverAcquisitionQueueOnStartup,
+  restoreDeletedDataset,
+  resumeOrRetryDataset,
+  setStorageQuotaMb,
+  softDeleteDataset,
+} from "./server/datasetManager.ts";
+import {
+  approveAndDownloadCatalogModel,
+  discoverEcosystemModelsAcrossCategories,
+  discoverHuggingFaceModels,
+  listCatalogedPretrainedModels,
+  MODEL_ECOSYSTEM_CATEGORIES,
+  type ModelRoleCategory,
+  syncBundledAndWebLlmModelsIntoCatalog,
+} from "./server/openModelCatalog.ts";
+import {
+  deleteDatasetRecordById,
+  getOpenDatasetById,
+  listDatasetQualityStats,
+  listDatasetRecordsByDataset,
+  listEvaluationRuns,
+  listFineTuneRuns,
+  listKnowledgeGaps,
+  listModelVersions,
+  updateDatasetRecordById,
+} from "./server/database.ts";
+import { refreshSubjectCatalogSnapshot } from "./server/subjectCatalog.ts";
+import {
+  activateOrRollbackModelVersion,
+  inspectTrainingEnvironment,
+  prepareFineTuneRun,
+  startFineTuningRun,
+} from "./server/fineTuningPipeline.ts";
+import { answerWithSelfAnsweringEngine } from "./server/selfAnsweringEngine.ts";
+import {
+  getAutonomousAcquisitionStatus,
+  initializeAutonomousAcquisitionScheduler,
+  runAutonomousAcquisitionCycle,
+  updateAutonomousConfig,
+} from "./server/autonomousAcquisition.ts";
+import { runAutonomousEvaluationBenchmark } from "./server/evaluationEngine.ts";
 import {
   addCommunicationTrainingExample,
   type CommunicationLanguage,
@@ -622,6 +684,7 @@ async function createApp(): Promise<express.Express> {
       "/api/worker",
       "/api/goals",
       "/api/creation",
+      "/api/acquisition",
       "/api/system/repair",
       "/api/system/import-zip",
     ],
@@ -3683,6 +3746,554 @@ async function createApp(): Promise<express.Express> {
     }
   });
 
+  // --- Open-Source AI Knowledge, Dataset & Model Acquisition System ---
+  app.get("/api/acquisition/overview", (req, res) => {
+    const provider = typeof req.query.provider === "string" ? req.query.provider : undefined;
+    const category = typeof req.query.category === "string" ? req.query.category : undefined;
+    const formatFilter = typeof req.query.modelFormat === "string" ? req.query.modelFormat : undefined;
+    const sources = listCatalogedDiscoverySources({ provider, limit: 150 });
+    const library = getTrainingLibraryOverview();
+    const models = listCatalogedPretrainedModels(formatFilter);
+    const diagnostics = getLocalLlmDiagnostics();
+    const filteredDatasets =
+      category && category !== "all"
+        ? library.datasets.filter((d) => d.category === category)
+        : library.datasets;
+    res.json({
+      ok: true,
+      sources,
+      library: {
+        ...library,
+        datasets: filteredDatasets,
+      },
+      models,
+      hostHardware: {
+        totalRamMb: diagnostics.hardware.totalRamMb,
+        freeRamMb: diagnostics.hardware.freeRamMb,
+        freeDiskMb: diagnostics.hardware.diskFreeMb ?? 0,
+        runtimeAvailable: diagnostics.runtimeAvailable,
+        activeLocalModelId: diagnostics.activeModelId,
+        activeLocalModelName: diagnostics.activeModelName,
+      },
+      quotaMb: getStorageQuotaMb(),
+    });
+  });
+
+  app.get("/api/acquisition/sources", (req, res) => {
+    const provider = typeof req.query.provider === "string" ? req.query.provider : undefined;
+    const resourceType = typeof req.query.resourceType === "string" ? req.query.resourceType : undefined;
+    const query = typeof req.query.q === "string" ? req.query.q : undefined;
+    res.json({
+      ok: true,
+      sources: listCatalogedDiscoverySources({ provider, resourceType, query, limit: 150 }),
+    });
+  });
+
+  app.post("/api/acquisition/discover", async (req, res) => {
+    try {
+      const { query, providers, limitPerProvider } = req.body as {
+        query?: string;
+        providers?: AcquisitionProviderId[];
+        limitPerProvider?: number;
+      };
+      const outcome = await discoverOpenSourceResources({
+        query: query || "instruction",
+        providers,
+        limitPerProvider,
+      });
+      res.json({ ok: true, ...outcome });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Discovery failed." });
+    }
+  });
+
+  app.post("/api/acquisition/datasets/estimate", (req, res) => {
+    const { estimatedBytes } = req.body as { estimatedBytes?: number };
+    const estimate = estimateDatasetStorageFit(Number(estimatedBytes ?? 0));
+    res.json({ ok: true, ...estimate });
+  });
+
+  app.post("/api/acquisition/datasets/download", async (req, res) => {
+    try {
+      const body = req.body as {
+        sourceId?: string;
+        sourceIds?: string[];
+        title?: string;
+        sourceUrl?: string;
+        downloadUrl?: string;
+        format?: string;
+        category?: TrainingDatasetCategory;
+        license?: string;
+        expectedSha256?: string;
+        estimatedBytes?: number;
+        version?: string;
+        waitForCompletion?: boolean;
+      };
+      if (Array.isArray(body.sourceIds) && body.sourceIds.length > 0) {
+        const results = [];
+        for (const sid of body.sourceIds.slice(0, 12)) {
+          const item = await queueAndDownloadDataset({
+            sourceId: sid,
+            waitForCompletion: Boolean(body.waitForCompletion),
+          });
+          results.push(item);
+        }
+        res.json({ ok: true, batch: true, results });
+        return;
+      }
+      const outcome = await queueAndDownloadDataset({
+        sourceId: body.sourceId,
+        title: body.title,
+        sourceUrl: body.sourceUrl,
+        downloadUrl: body.downloadUrl,
+        format: body.format,
+        category: body.category,
+        license: body.license,
+        expectedSha256: body.expectedSha256,
+        estimatedBytes: body.estimatedBytes,
+        version: body.version,
+        waitForCompletion: Boolean(body.waitForCompletion),
+      });
+      res.json(outcome);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Dataset download failed." });
+    }
+  });
+
+  app.post("/api/acquisition/datasets/import", async (req, res) => {
+    try {
+      const { fileName, contentText, base64Data, category, license, sourceUrl } = req.body as {
+        fileName?: string;
+        contentText?: string;
+        base64Data?: string;
+        category?: TrainingDatasetCategory;
+        license?: string;
+        sourceUrl?: string;
+      };
+      const dataset = await ingestUploadedDatasetFile({
+        fileName: fileName || "custom-dataset.jsonl",
+        contentText,
+        base64Data,
+        category,
+        license,
+        sourceUrl,
+      });
+      res.json({ ok: true, dataset });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Import failed." });
+    }
+  });
+
+  app.post("/api/acquisition/datasets/:id/pause", (req, res) => {
+    try {
+      const result = pauseDatasetDownload(req.params.id);
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Pause failed." });
+    }
+  });
+
+  app.post("/api/acquisition/datasets/:id/resume", async (req, res) => {
+    try {
+      const { waitForCompletion } = (req.body ?? {}) as { waitForCompletion?: boolean };
+      const result = await resumeOrRetryDataset(req.params.id, Boolean(waitForCompletion));
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Resume failed." });
+    }
+  });
+
+  app.post("/api/acquisition/datasets/:id/retry", async (req, res) => {
+    try {
+      const { waitForCompletion } = (req.body ?? {}) as { waitForCompletion?: boolean };
+      const result = await resumeOrRetryDataset(req.params.id, Boolean(waitForCompletion));
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Retry failed." });
+    }
+  });
+
+  app.post("/api/acquisition/datasets/:id/check-update", async (req, res) => {
+    try {
+      const result = await checkAndApplyDatasetUpdate(req.params.id);
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Update check failed." });
+    }
+  });
+
+  app.post("/api/acquisition/datasets/:id/restore", (req, res) => {
+    try {
+      const dataset = restoreDeletedDataset(req.params.id);
+      res.json({ ok: true, dataset });
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : "Restore failed." });
+    }
+  });
+
+  app.delete("/api/acquisition/datasets/:id", (req, res) => {
+    try {
+      const permanent = req.query.permanent === "true";
+      if (permanent) {
+        const result = purgeDatasetPermanently(req.params.id);
+        res.json({ ok: true, permanent: true, ...result });
+      } else {
+        const dataset = softDeleteDataset(req.params.id);
+        res.json({ ok: true, permanent: false, dataset });
+      }
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : "Delete failed." });
+    }
+  });
+
+  app.get("/api/acquisition/datasets/:id/records", (req, res) => {
+    const dataset = getOpenDatasetById(req.params.id);
+    if (!dataset) {
+      res.status(404).json({ error: "Dataset not found." });
+      return;
+    }
+    const offset = Math.max(0, Number(req.query.offset ?? 0));
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit ?? 30)));
+    const records = listDatasetRecordsByDataset(req.params.id, offset, limit);
+    res.json({ ok: true, dataset, records, offset, limit });
+  });
+
+  app.get("/api/acquisition/datasets/:id/export.jsonl", (req, res) => {
+    try {
+      const out = exportDatasetFineTuneJsonl(req.params.id);
+      res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+      res.setHeader("Content-Disposition", `attachment; filename="${out.fileName}"`);
+      res.send(out.jsonl);
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : "Export failed." });
+    }
+  });
+
+  app.get("/api/acquisition/backup.json", (_req, res) => {
+    const payload = exportOpenDatasetsCatalogBackup();
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="aether-open-datasets-backup.json"`);
+    res.send(payload);
+  });
+
+  app.post("/api/acquisition/quota", (req, res) => {
+    const { quotaMb } = req.body as { quotaMb?: number };
+    const updated = setStorageQuotaMb(Number(quotaMb ?? 4096));
+    res.json({ ok: true, quotaMb: updated });
+  });
+
+  app.post("/api/acquisition/models/discover", async (req, res) => {
+    try {
+      const { query, format, limit } = req.body as {
+        query?: string;
+        format?: "all" | "GGUF" | "MLC-WebGPU" | "Safetensors";
+        limit?: number;
+      };
+      const outcome = await discoverHuggingFaceModels({ query, format, limit });
+      res.json({ ok: true, ...outcome });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Model discovery failed." });
+    }
+  });
+
+  app.post("/api/acquisition/models/download", async (req, res) => {
+    try {
+      const { catalogModelId, userApproved, autoActivate, waitForCompletion } = req.body as {
+        catalogModelId?: string;
+        userApproved?: boolean;
+        autoActivate?: boolean;
+        waitForCompletion?: boolean;
+      };
+      const outcome = await approveAndDownloadCatalogModel({
+        catalogModelId: catalogModelId || "",
+        userApproved: userApproved === true,
+        autoActivate,
+        waitForCompletion: Boolean(waitForCompletion),
+      });
+      if (!outcome.ok) {
+        res.status(400).json(outcome);
+        return;
+      }
+      res.json(outcome);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Model download failed." });
+    }
+  });
+
+  app.post("/api/acquisition/rag-query", async (req, res) => {
+    try {
+      const { query, limit, synthesizeOffline } = req.body as {
+        query?: string;
+        limit?: number;
+        synthesizeOffline?: boolean;
+      };
+      const q = (query || "").trim();
+      if (!q) {
+        res.status(400).json({ error: "Query is required." });
+        return;
+      }
+      const hits = searchUnifiedKnowledge(q, Math.min(10, Math.max(1, limit ?? 5)));
+      let synthesis: Record<string, unknown> | null = null;
+      if (synthesizeOffline) {
+        const turn = await executeAetherBrainTurn({
+          messages: [{ role: "user", content: q }],
+          forceOffline: true,
+          webSearch: false,
+          modelRouterPref: { mode: "auto", operatingMode: "offline" },
+        });
+        synthesis = {
+          ok: turn.ok,
+          reply: turn.reply,
+          activeProvider: turn.activeProvider,
+          activeModel: turn.activeModel,
+          runtime: turn.runtime,
+          inferenceStatus: turn.inferenceStatus,
+          error: turn.error,
+        };
+      }
+      res.json({ ok: true, query: q, ...hits, synthesis });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "RAG query failed." });
+    }
+  });
+
+  // --- Phase 2 Autonomous Knowledge Expansion, 19-Subject Catalog, Fine-Tuning & Evaluation ---
+  app.get("/api/acquisition/hf-domains", (_req, res) => {
+    res.json({ ok: true, domains: HF_DISCOVERY_DOMAINS });
+  });
+
+  app.post("/api/acquisition/discover-mass", async (req, res) => {
+    try {
+      const { domainIds, includeAllOtherProviders, limitPerDomain } = (req.body ?? {}) as {
+        domainIds?: string[];
+        includeAllOtherProviders?: boolean;
+        limitPerDomain?: number;
+      };
+      const outcome = await discoverMassOpenSourceResources({
+        domainIds,
+        includeAllOtherProviders,
+        limitPerDomain,
+      });
+      const subjects = refreshSubjectCatalogSnapshot();
+      res.json({ ok: true, ...outcome, subjects });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Mass discovery failed." });
+    }
+  });
+
+  app.get("/api/acquisition/subjects", (_req, res) => {
+    const subjects = refreshSubjectCatalogSnapshot();
+    const qualityStats = listDatasetQualityStats();
+    res.json({ ok: true, subjects, qualityStats });
+  });
+
+  app.post("/api/acquisition/datasets/records/:recordId/correct", (req, res) => {
+    const { title, instruction, outputText, qualityScore, quarantined, verified } = req.body as {
+      title?: string;
+      instruction?: string;
+      outputText?: string;
+      qualityScore?: number;
+      quarantined?: boolean;
+      verified?: boolean;
+    };
+    const updated = updateDatasetRecordById(req.params.recordId, {
+      title,
+      instruction,
+      outputText,
+      qualityScore,
+      quarantined,
+      verified,
+    });
+    if (!updated) {
+      res.status(404).json({ error: "Dataset record not found." });
+      return;
+    }
+    res.json({ ok: true, record: updated });
+  });
+
+  app.delete("/api/acquisition/datasets/records/:recordId", (req, res) => {
+    const deleted = deleteDatasetRecordById(req.params.recordId);
+    if (!deleted) {
+      res.status(404).json({ error: "Dataset record not found." });
+      return;
+    }
+    res.json({ ok: true, deleted: true });
+  });
+
+  app.get("/api/acquisition/models/categories", (_req, res) => {
+    res.json({ ok: true, categories: MODEL_ECOSYSTEM_CATEGORIES });
+  });
+
+  app.post("/api/acquisition/models/discover-ecosystem", async (req, res) => {
+    try {
+      const { roles } = (req.body ?? {}) as { roles?: ModelRoleCategory[] };
+      const out = await discoverEcosystemModelsAcrossCategories(roles);
+      res.json({ ok: true, ...out });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Ecosystem discovery failed." });
+    }
+  });
+
+  app.get("/api/acquisition/gaps", (_req, res) => {
+    res.json({ ok: true, gaps: listKnowledgeGaps(100) });
+  });
+
+  app.get("/api/acquisition/autonomous/status", (_req, res) => {
+    res.json({ ok: true, ...getAutonomousAcquisitionStatus() });
+  });
+
+  app.post("/api/acquisition/autonomous/config", (req, res) => {
+    const cfg = updateAutonomousConfig(req.body as Record<string, unknown>);
+    res.json({ ok: true, config: cfg, status: getAutonomousAcquisitionStatus() });
+  });
+
+  app.post("/api/acquisition/autonomous/run", async (req, res) => {
+    try {
+      const { gapId, queryText, autoSelectSubjectGap, userApprovedLarge } = (req.body ?? {}) as {
+        gapId?: string;
+        queryText?: string;
+        autoSelectSubjectGap?: boolean;
+        userApprovedLarge?: boolean;
+      };
+      const result = await runAutonomousAcquisitionCycle({
+        gapId,
+        queryText,
+        autoSelectSubjectGap,
+        userApprovedLarge,
+      });
+      res.json({ ...result, statusReport: getAutonomousAcquisitionStatus() });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Autonomous cycle failed." });
+    }
+  });
+
+  app.post("/api/acquisition/self-answer", async (req, res) => {
+    try {
+      const { query, allowLocalLlm, allowCloudLlm, strictOffline, recordGapIfUnfound } = req.body as {
+        query?: string;
+        allowLocalLlm?: boolean;
+        allowCloudLlm?: boolean;
+        strictOffline?: boolean;
+        recordGapIfUnfound?: boolean;
+      };
+      const out = await answerWithSelfAnsweringEngine({
+        query: query || "",
+        allowLocalLlm,
+        allowCloudLlm,
+        strictOffline,
+        recordGapIfUnfound,
+      });
+      res.json({ ok: true, ...out });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Self-answering failed." });
+    }
+  });
+
+  app.get("/api/acquisition/finetune/environment", (_req, res) => {
+    res.json({ ok: true, hardware: inspectTrainingEnvironment() });
+  });
+
+  app.get("/api/acquisition/finetune/runs", (_req, res) => {
+    res.json({
+      ok: true,
+      hardware: inspectTrainingEnvironment(),
+      runs: listFineTuneRuns(40),
+      versions: listModelVersions(),
+    });
+  });
+
+  app.post("/api/acquisition/finetune/prepare", (req, res) => {
+    try {
+      const body = req.body as {
+        name?: string;
+        baseModelId?: string;
+        baseModelRepo?: string;
+        method?: "LoRA" | "QLoRA";
+        datasetIds?: string[];
+        category?: string;
+        maxExamples?: number;
+        valRatio?: number;
+        epochs?: number;
+        learningRate?: number;
+        batchSize?: number;
+        loraR?: number;
+        loraAlpha?: number;
+        maxSeqLength?: number;
+      };
+      const out = prepareFineTuneRun({
+        name: body.name || "AETHER Open-Knowledge LoRA SFT",
+        baseModelId: body.baseModelId || "smollm2-135m-instruct-q4_k_m",
+        baseModelRepo: body.baseModelRepo || "HuggingFaceTB/SmolLM2-135M-Instruct",
+        method: body.method === "QLoRA" ? "QLoRA" : "LoRA",
+        datasetIds: body.datasetIds,
+        category: body.category,
+        maxExamples: body.maxExamples,
+        valRatio: body.valRatio,
+        epochs: body.epochs,
+        learningRate: body.learningRate,
+        batchSize: body.batchSize,
+        loraR: body.loraR,
+        loraAlpha: body.loraAlpha,
+        maxSeqLength: body.maxSeqLength,
+      });
+      res.json({ ok: true, ...out });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Fine-tune prep failed." });
+    }
+  });
+
+  app.post("/api/acquisition/finetune/runs/:id/start", async (req, res) => {
+    try {
+      const out = await startFineTuningRun(req.params.id);
+      res.json(out);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Fine-tuning start failed." });
+    }
+  });
+
+  app.get("/api/acquisition/versions", (req, res) => {
+    const baseModelId = typeof req.query.baseModelId === "string" ? req.query.baseModelId : undefined;
+    res.json({ ok: true, versions: listModelVersions(baseModelId) });
+  });
+
+  app.post("/api/acquisition/versions/activate", (req, res) => {
+    const { versionId, baseModelId } = (req.body ?? {}) as { versionId?: string; baseModelId?: string };
+    const out = activateOrRollbackModelVersion({ action: "activate", versionId, baseModelId });
+    res.status(out.ok ? 200 : 400).json(out);
+  });
+
+  app.post("/api/acquisition/versions/rollback", (req, res) => {
+    const { baseModelId } = (req.body ?? {}) as { baseModelId?: string };
+    const out = activateOrRollbackModelVersion({ action: "rollback", baseModelId });
+    res.status(out.ok ? 200 : 400).json(out);
+  });
+
+  app.get("/api/acquisition/evaluations", (_req, res) => {
+    const runs = listEvaluationRuns(20).map((r) => ({
+      ...r,
+      outcomesCount: r.totalQuestions,
+    }));
+    res.json({ ok: true, runs });
+  });
+
+  app.post("/api/acquisition/evaluate", async (req, res) => {
+    try {
+      const { mode, testLocalLlmSample, maxLocalLlmProbes } = (req.body ?? {}) as {
+        mode?: string;
+        testLocalLlmSample?: boolean;
+        maxLocalLlmProbes?: number;
+      };
+      const summary = await runAutonomousEvaluationBenchmark({
+        mode,
+        testLocalLlmSample,
+        maxLocalLlmProbes,
+      });
+      res.json({ ok: true, ...summary });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "Evaluation benchmark failed." });
+    }
+  });
+
   const dbBoot = initializeAetherDatabase();
   if (dbBoot.ok) {
     recordSystemDiagnostic({
@@ -3696,9 +4307,14 @@ async function createApp(): Promise<express.Express> {
     console.warn(`Database startup warning: ${dbBoot.error}`);
   }
   ensureDefaultIdeProject();
+  seedCuratedAcquisitionSources();
+  syncBundledAndWebLlmModelsIntoCatalog();
+  refreshSubjectCatalogSnapshot();
+  initializeAutonomousAcquisitionScheduler();
   startAutonomousScheduler();
   startProactiveScheduler();
   void bootstrapLocalLlmOnStartup();
+  void recoverAcquisitionQueueOnStartup();
 
   if (IS_PROD) {
     const distDir = path.resolve(process.cwd(), "dist");

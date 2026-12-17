@@ -4,6 +4,8 @@ export const VALID_CHATBOT_TABS: readonly ChatbotWorkspaceTab[] = [
   "chat",
   "ide",
   "intelligence",
+  "cognitive",
+  "acquisition",
   "images",
   "library",
   "projects",

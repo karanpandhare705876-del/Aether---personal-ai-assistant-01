@@ -123,6 +123,221 @@ export interface DbLearningJobRow {
   updatedAt: number;
 }
 
+export interface DbAcquisitionSourceRow {
+  id: string;
+  sourceProvider: string;
+  resourceType: "dataset" | "model" | "paper" | "documentation" | "book" | "repo" | "web_corpus";
+  externalId: string;
+  title: string;
+  category: string;
+  url: string;
+  downloadUrlsJson: string;
+  version: string;
+  license: string;
+  licenseVerified: boolean;
+  restrictions: string;
+  format: string;
+  runtime: string;
+  estimatedBytes: number;
+  checksum: string;
+  metadataJson: string;
+  discoveredAt: number;
+  updatedAt: number;
+}
+
+export interface DbOpenDatasetRow {
+  id: string;
+  sourceId: string;
+  sourceProvider: string;
+  externalId: string;
+  title: string;
+  category: string;
+  version: string;
+  license: string;
+  licenseRestrictions: string;
+  sourceUrl: string;
+  downloadUrl: string;
+  format: string;
+  storagePath: string;
+  rawBytes: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  extractedRecords: number;
+  duplicatesSkipped: number;
+  rejectedRecords: number;
+  checksumSha256: string;
+  expectedSha256: string;
+  checksumVerified: boolean;
+  etag: string;
+  resumeSupported: boolean;
+  status:
+    | "discovered"
+    | "queued"
+    | "downloading"
+    | "paused"
+    | "verifying"
+    | "ingesting"
+    | "ready"
+    | "failed"
+    | "deleted";
+  fineTuneJsonlPath: string;
+  duplicateOf: string | null;
+  errorMessage: string | null;
+  metadataJson: string;
+  deletedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DbDatasetRecordRow {
+  id: string;
+  datasetId: string;
+  recordIndex: number;
+  category: string;
+  title: string;
+  instruction: string;
+  inputText: string;
+  outputText: string;
+  contentText: string;
+  language: string;
+  qualityScore: number;
+  contentHash: string;
+  metadataJson: string;
+  vectorJson: string;
+  createdAt: number;
+}
+
+export interface DbAcquisitionModelRow {
+  id: string;
+  sourceProvider: string;
+  repoId: string;
+  name: string;
+  architecture: string;
+  parameterCount: string;
+  quantization: string;
+  format: "GGUF" | "MLC-WebGPU" | "Safetensors" | "ONNX" | "Other";
+  supportedRuntime: "llama.cpp" | "WebLLM-WebGPU" | "Transformers-Python" | "Catalog-Only";
+  license: string;
+  usageRestrictions: string;
+  downloadBytes: number;
+  minRamMb: number;
+  minStorageMb: number;
+  languagesJson: string;
+  capabilitiesJson: string;
+  isCompatibleHost: boolean;
+  compatibilityReason: string;
+  downloadUrl: string;
+  fileName: string;
+  sha256: string;
+  status: "discovered" | "registered" | "installed" | "incompatible" | "blocked";
+  localModelId: string | null;
+  metadataJson: string;
+  discoveredAt: number;
+  updatedAt: number;
+}
+
+export interface DbAcquisitionJobRow {
+  id: string;
+  jobType: "dataset_download" | "dataset_ingest" | "dataset_update" | "model_download";
+  targetId: string;
+  title: string;
+  status: "queued" | "running" | "paused" | "completed" | "failed" | "cancelled";
+  progressPercent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  recordsProcessed: number;
+  attempts: number;
+  maxAttempts: number;
+  errorMessage: string | null;
+  payloadJson: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DbKnowledgeSubjectRow {
+  id: string;
+  name: string;
+  description: string;
+  targetRecords: number;
+  datasetCount: number;
+  recordCount: number;
+  verifiedCount: number;
+  freshnessScore: number;
+  confidenceAvg: number;
+  contradictionsCount: number;
+  gapLevel: "covered" | "partial" | "critical_gap";
+  priorityRank: number;
+  keywordsJson: string;
+  updatedAt: number;
+}
+
+export interface DbKnowledgeGapRow {
+  id: string;
+  queryText: string;
+  subjectId: string;
+  category: string;
+  frequency: number;
+  status: "open" | "researching" | "resolved" | "failed" | "blocked";
+  discoveredSourcesJson: string;
+  resolvedDatasetId: string | null;
+  errorMessage: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DbFineTuneRunRow {
+  id: string;
+  name: string;
+  baseModelId: string;
+  baseModelRepo: string;
+  method: "LoRA" | "QLoRA";
+  configJson: string;
+  trainCount: number;
+  valCount: number;
+  trainPath: string;
+  valPath: string;
+  scriptPath: string;
+  outputDir: string;
+  status: "prepared" | "blocked_hardware_or_runtime" | "running" | "completed" | "failed" | "rolled_back";
+  hardwareReportJson: string;
+  metricsJson: string;
+  beforeEvalJson: string;
+  afterEvalJson: string;
+  resultingVersionId: string | null;
+  errorMessage: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DbModelVersionRow {
+  id: string;
+  baseModelId: string;
+  versionTag: string;
+  format: string;
+  storagePath: string;
+  runId: string | null;
+  active: boolean;
+  evalScore: number | null;
+  notes: string;
+  createdAt: number;
+}
+
+export interface DbEvaluationRunRow {
+  id: string;
+  mode: string;
+  totalQuestions: number;
+  retrievalAccuracy: number;
+  answerRelevance: number;
+  factualCorrectness: number;
+  sourceQuality: number;
+  calculationAccuracy: number;
+  offlineSuccessRate: number;
+  localLlmRate: number;
+  hallucinationRate: number;
+  resultsJson: string;
+  createdAt: number;
+}
+
 interface MigrationDefinition {
   version: number;
   name: string;
@@ -316,6 +531,242 @@ const MIGRATIONS: MigrationDefinition[] = [
         updated_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_learning_jobs_created ON learning_jobs(created_at DESC);
+    `,
+  },
+  {
+    version: 3,
+    name: "003_open_source_acquisition_system",
+    sql: `
+      CREATE TABLE IF NOT EXISTS acquisition_sources (
+        id TEXT PRIMARY KEY,
+        source_provider TEXT NOT NULL,
+        resource_type TEXT NOT NULL,
+        external_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        category TEXT NOT NULL,
+        url TEXT NOT NULL,
+        download_urls_json TEXT NOT NULL DEFAULT '[]',
+        version TEXT NOT NULL DEFAULT '1.0',
+        license TEXT NOT NULL DEFAULT 'unknown',
+        license_verified INTEGER NOT NULL DEFAULT 0,
+        restrictions TEXT NOT NULL DEFAULT '',
+        format TEXT NOT NULL DEFAULT 'unknown',
+        runtime TEXT NOT NULL DEFAULT 'dataset',
+        estimated_bytes INTEGER NOT NULL DEFAULT 0,
+        checksum TEXT NOT NULL DEFAULT '',
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        discovered_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_acq_sources_provider ON acquisition_sources(source_provider, resource_type, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS open_datasets (
+        id TEXT PRIMARY KEY,
+        source_id TEXT NOT NULL,
+        source_provider TEXT NOT NULL,
+        external_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        category TEXT NOT NULL,
+        version TEXT NOT NULL DEFAULT '1.0',
+        license TEXT NOT NULL DEFAULT 'unknown',
+        license_restrictions TEXT NOT NULL DEFAULT '',
+        source_url TEXT NOT NULL,
+        download_url TEXT NOT NULL,
+        format TEXT NOT NULL DEFAULT 'jsonl',
+        storage_path TEXT NOT NULL DEFAULT '',
+        raw_bytes INTEGER NOT NULL DEFAULT 0,
+        downloaded_bytes INTEGER NOT NULL DEFAULT 0,
+        total_bytes INTEGER NOT NULL DEFAULT 0,
+        extracted_records INTEGER NOT NULL DEFAULT 0,
+        duplicates_skipped INTEGER NOT NULL DEFAULT 0,
+        rejected_records INTEGER NOT NULL DEFAULT 0,
+        checksum_sha256 TEXT NOT NULL DEFAULT '',
+        expected_sha256 TEXT NOT NULL DEFAULT '',
+        checksum_verified INTEGER NOT NULL DEFAULT 0,
+        etag TEXT NOT NULL DEFAULT '',
+        resume_supported INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'discovered',
+        fine_tune_jsonl_path TEXT NOT NULL DEFAULT '',
+        duplicate_of TEXT,
+        error_message TEXT,
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        deleted_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_open_datasets_status ON open_datasets(status, category, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_open_datasets_hash ON open_datasets(checksum_sha256);
+
+      CREATE TABLE IF NOT EXISTS dataset_records (
+        id TEXT PRIMARY KEY,
+        dataset_id TEXT NOT NULL REFERENCES open_datasets(id) ON DELETE CASCADE,
+        record_index INTEGER NOT NULL,
+        category TEXT NOT NULL,
+        title TEXT NOT NULL,
+        instruction TEXT NOT NULL DEFAULT '',
+        input_text TEXT NOT NULL DEFAULT '',
+        output_text TEXT NOT NULL DEFAULT '',
+        content_text TEXT NOT NULL,
+        language TEXT NOT NULL DEFAULT 'en',
+        quality_score REAL NOT NULL DEFAULT 0.8,
+        content_hash TEXT NOT NULL,
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        vector_json TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_dataset_records_ds ON dataset_records(dataset_id, record_index ASC);
+      CREATE INDEX IF NOT EXISTS idx_dataset_records_hash ON dataset_records(content_hash);
+      CREATE INDEX IF NOT EXISTS idx_dataset_records_cat ON dataset_records(category, quality_score DESC);
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS dataset_records_fts USING fts5(
+        record_id UNINDEXED,
+        dataset_id UNINDEXED,
+        category UNINDEXED,
+        title,
+        content_text
+      );
+
+      CREATE TABLE IF NOT EXISTS acquisition_models (
+        id TEXT PRIMARY KEY,
+        source_provider TEXT NOT NULL,
+        repo_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        architecture TEXT NOT NULL,
+        parameter_count TEXT NOT NULL,
+        quantization TEXT NOT NULL,
+        format TEXT NOT NULL,
+        supported_runtime TEXT NOT NULL,
+        license TEXT NOT NULL,
+        usage_restrictions TEXT NOT NULL DEFAULT '',
+        download_bytes INTEGER NOT NULL DEFAULT 0,
+        min_ram_mb INTEGER NOT NULL DEFAULT 0,
+        min_storage_mb INTEGER NOT NULL DEFAULT 0,
+        languages_json TEXT NOT NULL DEFAULT '[]',
+        capabilities_json TEXT NOT NULL DEFAULT '[]',
+        is_compatible_host INTEGER NOT NULL DEFAULT 0,
+        compatibility_reason TEXT NOT NULL DEFAULT '',
+        download_url TEXT NOT NULL,
+        file_name TEXT NOT NULL,
+        sha256 TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'discovered',
+        local_model_id TEXT,
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        discovered_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_acq_models_format ON acquisition_models(format, supported_runtime, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS acquisition_jobs (
+        id TEXT PRIMARY KEY,
+        job_type TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'queued',
+        progress_percent INTEGER NOT NULL DEFAULT 0,
+        downloaded_bytes INTEGER NOT NULL DEFAULT 0,
+        total_bytes INTEGER NOT NULL DEFAULT 0,
+        records_processed INTEGER NOT NULL DEFAULT 0,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        max_attempts INTEGER NOT NULL DEFAULT 3,
+        error_message TEXT,
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_acq_jobs_status ON acquisition_jobs(status, created_at ASC);
+    `,
+  },
+  {
+    version: 4,
+    name: "004_autonomous_expansion_finetune_eval",
+    sql: `
+      CREATE TABLE IF NOT EXISTS knowledge_subjects (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        target_records INTEGER NOT NULL DEFAULT 250,
+        dataset_count INTEGER NOT NULL DEFAULT 0,
+        record_count INTEGER NOT NULL DEFAULT 0,
+        verified_count INTEGER NOT NULL DEFAULT 0,
+        freshness_score REAL NOT NULL DEFAULT 0,
+        confidence_avg REAL NOT NULL DEFAULT 0,
+        contradictions_count INTEGER NOT NULL DEFAULT 0,
+        gap_level TEXT NOT NULL DEFAULT 'critical_gap',
+        priority_rank INTEGER NOT NULL DEFAULT 10,
+        keywords_json TEXT NOT NULL DEFAULT '[]',
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS knowledge_gaps (
+        id TEXT PRIMARY KEY,
+        query_text TEXT NOT NULL,
+        subject_id TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'educational',
+        frequency INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'open',
+        discovered_sources_json TEXT NOT NULL DEFAULT '[]',
+        resolved_dataset_id TEXT,
+        error_message TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_knowledge_gaps_status ON knowledge_gaps(status, frequency DESC, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS fine_tune_runs (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        base_model_id TEXT NOT NULL,
+        base_model_repo TEXT NOT NULL,
+        method TEXT NOT NULL DEFAULT 'LoRA',
+        config_json TEXT NOT NULL DEFAULT '{}',
+        train_count INTEGER NOT NULL DEFAULT 0,
+        val_count INTEGER NOT NULL DEFAULT 0,
+        train_path TEXT NOT NULL DEFAULT '',
+        val_path TEXT NOT NULL DEFAULT '',
+        script_path TEXT NOT NULL DEFAULT '',
+        output_dir TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'prepared',
+        hardware_report_json TEXT NOT NULL DEFAULT '{}',
+        metrics_json TEXT NOT NULL DEFAULT '{}',
+        before_eval_json TEXT NOT NULL DEFAULT '{}',
+        after_eval_json TEXT NOT NULL DEFAULT '{}',
+        resulting_version_id TEXT,
+        error_message TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_finetune_runs_created ON fine_tune_runs(created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS model_versions (
+        id TEXT PRIMARY KEY,
+        base_model_id TEXT NOT NULL,
+        version_tag TEXT NOT NULL,
+        format TEXT NOT NULL DEFAULT 'GGUF',
+        storage_path TEXT NOT NULL DEFAULT '',
+        run_id TEXT,
+        active INTEGER NOT NULL DEFAULT 0,
+        eval_score REAL,
+        notes TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_model_versions_base ON model_versions(base_model_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS evaluation_runs (
+        id TEXT PRIMARY KEY,
+        mode TEXT NOT NULL,
+        total_questions INTEGER NOT NULL,
+        retrieval_accuracy REAL NOT NULL DEFAULT 0,
+        answer_relevance REAL NOT NULL DEFAULT 0,
+        factual_correctness REAL NOT NULL DEFAULT 0,
+        source_quality REAL NOT NULL DEFAULT 0,
+        calculation_accuracy REAL NOT NULL DEFAULT 0,
+        offline_success_rate REAL NOT NULL DEFAULT 0,
+        local_llm_rate REAL NOT NULL DEFAULT 0,
+        hallucination_rate REAL NOT NULL DEFAULT 0,
+        results_json TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_eval_runs_created ON evaluation_runs(created_at DESC);
     `,
   },
 ];
@@ -565,6 +1016,580 @@ export function listDbModelRegistryRecords(): DbModelRegistryRow[] {
     return [];
   }
 }
+
+// --- Expansion Helpers: Subjects, Knowledge Gaps, Fine-Tuning, Model Versions, Evaluations ---
+
+export function upsertKnowledgeSubjectsBatch(rows: DbKnowledgeSubjectRow[]): number {
+  if (rows.length === 0) return 0;
+  try {
+    const db = getAetherDatabase();
+    const stmt = db.prepare(
+      `INSERT INTO knowledge_subjects (
+        id, name, description, target_records, dataset_count, record_count,
+        verified_count, freshness_score, confidence_avg, contradictions_count,
+        gap_level, priority_rank, keywords_json, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        description = excluded.description,
+        target_records = excluded.target_records,
+        dataset_count = excluded.dataset_count,
+        record_count = excluded.record_count,
+        verified_count = excluded.verified_count,
+        freshness_score = excluded.freshness_score,
+        confidence_avg = excluded.confidence_avg,
+        contradictions_count = excluded.contradictions_count,
+        gap_level = excluded.gap_level,
+        priority_rank = excluded.priority_rank,
+        keywords_json = excluded.keywords_json,
+        updated_at = excluded.updated_at`
+    );
+    db.exec("BEGIN");
+    try {
+      for (const r of rows) {
+        stmt.run(
+          r.id,
+          r.name,
+          r.description,
+          r.targetRecords,
+          r.datasetCount,
+          r.recordCount,
+          r.verifiedCount,
+          r.freshnessScore,
+          r.confidenceAvg,
+          r.contradictionsCount,
+          r.gapLevel,
+          r.priorityRank,
+          r.keywordsJson,
+          r.updatedAt
+        );
+      }
+      db.exec("COMMIT");
+      return rows.length;
+    } catch (err) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // Ignore
+      }
+      throw err;
+    }
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return 0;
+  }
+}
+
+export function listKnowledgeSubjects(): DbKnowledgeSubjectRow[] {
+  try {
+    const db = getAetherDatabase();
+    const rows = db
+      .prepare("SELECT * FROM knowledge_subjects ORDER BY priority_rank ASC, record_count ASC")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      description: String(r.description || ""),
+      targetRecords: Number(r.target_records ?? 250),
+      datasetCount: Number(r.dataset_count ?? 0),
+      recordCount: Number(r.record_count ?? 0),
+      verifiedCount: Number(r.verified_count ?? 0),
+      freshnessScore: Number(r.freshness_score ?? 0),
+      confidenceAvg: Number(r.confidence_avg ?? 0),
+      contradictionsCount: Number(r.contradictions_count ?? 0),
+      gapLevel: String(r.gap_level || "critical_gap") as DbKnowledgeSubjectRow["gapLevel"],
+      priorityRank: Number(r.priority_rank ?? 10),
+      keywordsJson: String(r.keywords_json || "[]"),
+      updatedAt: Number(r.updated_at ?? 0),
+    }));
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return [];
+  }
+}
+
+export function upsertKnowledgeGap(row: DbKnowledgeGapRow): boolean {
+  try {
+    const db = getAetherDatabase();
+    db.prepare(
+      `INSERT INTO knowledge_gaps (
+        id, query_text, subject_id, category, frequency, status,
+        discovered_sources_json, resolved_dataset_id, error_message, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        subject_id = excluded.subject_id,
+        category = excluded.category,
+        frequency = excluded.frequency,
+        status = excluded.status,
+        discovered_sources_json = excluded.discovered_sources_json,
+        resolved_dataset_id = excluded.resolved_dataset_id,
+        error_message = excluded.error_message,
+        updated_at = excluded.updated_at`
+    ).run(
+      row.id,
+      row.queryText.slice(0, 500),
+      row.subjectId,
+      row.category,
+      row.frequency,
+      row.status,
+      row.discoveredSourcesJson,
+      row.resolvedDatasetId,
+      row.errorMessage ? row.errorMessage.slice(0, 500) : null,
+      row.createdAt,
+      row.updatedAt
+    );
+    return true;
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return false;
+  }
+}
+
+export function listKnowledgeGaps(limit = 80): DbKnowledgeGapRow[] {
+  try {
+    const db = getAetherDatabase();
+    const rows = db
+      .prepare("SELECT * FROM knowledge_gaps ORDER BY updated_at DESC LIMIT ?")
+      .all(Math.min(200, Math.max(1, limit))) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      queryText: String(r.query_text),
+      subjectId: String(r.subject_id),
+      category: String(r.category || "educational"),
+      frequency: Number(r.frequency ?? 1),
+      status: String(r.status || "open") as DbKnowledgeGapRow["status"],
+      discoveredSourcesJson: String(r.discovered_sources_json || "[]"),
+      resolvedDatasetId: r.resolved_dataset_id ? String(r.resolved_dataset_id) : null,
+      errorMessage: r.error_message ? String(r.error_message) : null,
+      createdAt: Number(r.created_at ?? 0),
+      updatedAt: Number(r.updated_at ?? 0),
+    }));
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return [];
+  }
+}
+
+export function upsertFineTuneRun(row: DbFineTuneRunRow): boolean {
+  try {
+    const db = getAetherDatabase();
+    db.prepare(
+      `INSERT INTO fine_tune_runs (
+        id, name, base_model_id, base_model_repo, method, config_json,
+        train_count, val_count, train_path, val_path, script_path, output_dir,
+        status, hardware_report_json, metrics_json, before_eval_json, after_eval_json,
+        resulting_version_id, error_message, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        status = excluded.status,
+        train_count = excluded.train_count,
+        val_count = excluded.val_count,
+        train_path = excluded.train_path,
+        val_path = excluded.val_path,
+        script_path = excluded.script_path,
+        output_dir = excluded.output_dir,
+        hardware_report_json = excluded.hardware_report_json,
+        metrics_json = excluded.metrics_json,
+        before_eval_json = excluded.before_eval_json,
+        after_eval_json = excluded.after_eval_json,
+        resulting_version_id = excluded.resulting_version_id,
+        error_message = excluded.error_message,
+        updated_at = excluded.updated_at`
+    ).run(
+      row.id,
+      row.name,
+      row.baseModelId,
+      row.baseModelRepo,
+      row.method,
+      row.configJson,
+      row.trainCount,
+      row.valCount,
+      row.trainPath,
+      row.valPath,
+      row.scriptPath,
+      row.outputDir,
+      row.status,
+      row.hardwareReportJson,
+      row.metricsJson,
+      row.beforeEvalJson,
+      row.afterEvalJson,
+      row.resultingVersionId,
+      row.errorMessage ? row.errorMessage.slice(0, 600) : null,
+      row.createdAt,
+      row.updatedAt
+    );
+    return true;
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return false;
+  }
+}
+
+export function listFineTuneRuns(limit = 40): DbFineTuneRunRow[] {
+  try {
+    const db = getAetherDatabase();
+    const rows = db
+      .prepare("SELECT * FROM fine_tune_runs ORDER BY created_at DESC LIMIT ?")
+      .all(Math.min(100, Math.max(1, limit))) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      baseModelId: String(r.base_model_id),
+      baseModelRepo: String(r.base_model_repo),
+      method: String(r.method || "LoRA") as DbFineTuneRunRow["method"],
+      configJson: String(r.config_json || "{}"),
+      trainCount: Number(r.train_count ?? 0),
+      valCount: Number(r.val_count ?? 0),
+      trainPath: String(r.train_path || ""),
+      valPath: String(r.val_path || ""),
+      scriptPath: String(r.script_path || ""),
+      outputDir: String(r.output_dir || ""),
+      status: String(r.status || "prepared") as DbFineTuneRunRow["status"],
+      hardwareReportJson: String(r.hardware_report_json || "{}"),
+      metricsJson: String(r.metrics_json || "{}"),
+      beforeEvalJson: String(r.before_eval_json || "{}"),
+      afterEvalJson: String(r.after_eval_json || "{}"),
+      resultingVersionId: r.resulting_version_id ? String(r.resulting_version_id) : null,
+      errorMessage: r.error_message ? String(r.error_message) : null,
+      createdAt: Number(r.created_at ?? 0),
+      updatedAt: Number(r.updated_at ?? 0),
+    }));
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return [];
+  }
+}
+
+export function upsertModelVersion(row: DbModelVersionRow): boolean {
+  try {
+    const db = getAetherDatabase();
+    if (row.active) {
+      db.prepare("UPDATE model_versions SET active = 0 WHERE base_model_id = ?").run(row.baseModelId);
+    }
+    db.prepare(
+      `INSERT INTO model_versions (
+        id, base_model_id, version_tag, format, storage_path, run_id, active, eval_score, notes, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        active = excluded.active,
+        eval_score = excluded.eval_score,
+        notes = excluded.notes`
+    ).run(
+      row.id,
+      row.baseModelId,
+      row.versionTag,
+      row.format,
+      row.storagePath,
+      row.runId,
+      row.active ? 1 : 0,
+      row.evalScore,
+      row.notes,
+      row.createdAt
+    );
+    return true;
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return false;
+  }
+}
+
+export function listModelVersions(baseModelId?: string): DbModelVersionRow[] {
+  try {
+    const db = getAetherDatabase();
+    const rows = (
+      baseModelId
+        ? db
+            .prepare("SELECT * FROM model_versions WHERE base_model_id = ? ORDER BY created_at DESC")
+            .all(baseModelId)
+        : db.prepare("SELECT * FROM model_versions ORDER BY created_at DESC LIMIT 80").all()
+    ) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      baseModelId: String(r.base_model_id),
+      versionTag: String(r.version_tag),
+      format: String(r.format),
+      storagePath: String(r.storage_path || ""),
+      runId: r.run_id ? String(r.run_id) : null,
+      active: Boolean(r.active),
+      evalScore: r.eval_score != null ? Number(r.eval_score) : null,
+      notes: String(r.notes || ""),
+      createdAt: Number(r.created_at ?? 0),
+    }));
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return [];
+  }
+}
+
+export function insertEvaluationRun(row: DbEvaluationRunRow): boolean {
+  try {
+    const db = getAetherDatabase();
+    db.prepare(
+      `INSERT INTO evaluation_runs (
+        id, mode, total_questions, retrieval_accuracy, answer_relevance,
+        factual_correctness, source_quality, calculation_accuracy,
+        offline_success_rate, local_llm_rate, hallucination_rate, results_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      row.id,
+      row.mode,
+      row.totalQuestions,
+      row.retrievalAccuracy,
+      row.answerRelevance,
+      row.factualCorrectness,
+      row.sourceQuality,
+      row.calculationAccuracy,
+      row.offlineSuccessRate,
+      row.localLlmRate,
+      row.hallucinationRate,
+      row.resultsJson,
+      row.createdAt
+    );
+    return true;
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return false;
+  }
+}
+
+export function listEvaluationRuns(limit = 20): DbEvaluationRunRow[] {
+  try {
+    const db = getAetherDatabase();
+    const rows = db
+      .prepare("SELECT * FROM evaluation_runs ORDER BY created_at DESC LIMIT ?")
+      .all(Math.min(50, Math.max(1, limit))) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      mode: String(r.mode),
+      totalQuestions: Number(r.total_questions ?? 0),
+      retrievalAccuracy: Number(r.retrieval_accuracy ?? 0),
+      answerRelevance: Number(r.answer_relevance ?? 0),
+      factualCorrectness: Number(r.factual_correctness ?? 0),
+      sourceQuality: Number(r.source_quality ?? 0),
+      calculationAccuracy: Number(r.calculation_accuracy ?? 0),
+      offlineSuccessRate: Number(r.offline_success_rate ?? 0),
+      localLlmRate: Number(r.local_llm_rate ?? 0),
+      hallucinationRate: Number(r.hallucination_rate ?? 0),
+      resultsJson: String(r.results_json || "[]"),
+      createdAt: Number(r.created_at ?? 0),
+    }));
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return [];
+  }
+}
+
+export function countDatasetRecordsSampled(limitPerCategory = 200): DbDatasetRecordRow[] {
+  try {
+    const db = getAetherDatabase();
+    const rows = db
+      .prepare(
+        `SELECT dr.* FROM dataset_records dr
+         JOIN open_datasets od ON od.id = dr.dataset_id
+         WHERE od.status = 'ready'
+         ORDER BY dr.quality_score DESC, dr.created_at DESC
+         LIMIT ?`
+      )
+      .all(limitPerCategory) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      datasetId: String(r.dataset_id),
+      recordIndex: Number(r.record_index ?? 0),
+      category: String(r.category),
+      title: String(r.title),
+      instruction: String(r.instruction || ""),
+      inputText: String(r.input_text || ""),
+      outputText: String(r.output_text || ""),
+      contentText: String(r.content_text),
+      language: String(r.language || "en"),
+      qualityScore: Number(r.quality_score ?? 0.8),
+      contentHash: String(r.content_hash),
+      metadataJson: String(r.metadata_json || "{}"),
+      vectorJson: String(r.vector_json || "[]"),
+      createdAt: Number(r.created_at ?? 0),
+    }));
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return [];
+  }
+}
+
+export function deleteDatasetRecordById(recordId: string): boolean {
+  try {
+    const db = getAetherDatabase();
+    db.exec("BEGIN");
+    try {
+      db.prepare("DELETE FROM dataset_records_fts WHERE record_id = ?").run(recordId);
+      const res = db.prepare("DELETE FROM dataset_records WHERE id = ?").run(recordId);
+      db.exec("COMMIT");
+      return Number(res.changes ?? 0) > 0;
+    } catch (err) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // Ignore
+      }
+      throw err;
+    }
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return false;
+  }
+}
+
+export function updateDatasetRecordById(
+  recordId: string,
+  patch: {
+    title?: string;
+    instruction?: string;
+    outputText?: string;
+    qualityScore?: number;
+    quarantined?: boolean;
+    verified?: boolean;
+  }
+): DbDatasetRecordRow | null {
+  try {
+    const db = getAetherDatabase();
+    const existing = db
+      .prepare("SELECT * FROM dataset_records WHERE id = ?")
+      .get(recordId) as Record<string, unknown> | undefined;
+    if (!existing) return null;
+
+    const title = patch.title !== undefined ? patch.title : String(existing.title);
+    const instruction =
+      patch.instruction !== undefined ? patch.instruction : String(existing.instruction || "");
+    const outputText =
+      patch.outputText !== undefined ? patch.outputText : String(existing.output_text || "");
+    const inputText = String(existing.input_text || "");
+    const contentText = [
+      instruction ? `Instruction/Question: ${instruction}` : "",
+      inputText ? `Context: ${inputText}` : "",
+      outputText ? `Answer/Output: ${outputText}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n")
+      .trim() || String(existing.content_text);
+
+    let meta: Record<string, unknown> = {};
+    try {
+      meta = JSON.parse(String(existing.metadata_json || "{}")) as Record<string, unknown>;
+    } catch {
+      meta = {};
+    }
+    if (patch.quarantined !== undefined) meta.quarantined = patch.quarantined;
+    if (patch.verified !== undefined) meta.verified = patch.verified;
+    meta.correctedAt = Date.now();
+
+    const qualityScore =
+      patch.qualityScore !== undefined
+        ? Math.max(0, Math.min(1, patch.qualityScore))
+        : patch.quarantined
+        ? 0.05
+        : Number(existing.quality_score ?? 0.8);
+
+    db.exec("BEGIN");
+    try {
+      db.prepare(
+        `UPDATE dataset_records
+         SET title = ?, instruction = ?, output_text = ?, content_text = ?,
+             quality_score = ?, metadata_json = ?
+         WHERE id = ?`
+      ).run(
+        title,
+        instruction,
+        outputText,
+        contentText,
+        qualityScore,
+        JSON.stringify(meta),
+        recordId
+      );
+      db.prepare("DELETE FROM dataset_records_fts WHERE record_id = ?").run(recordId);
+      db.prepare(
+        `INSERT INTO dataset_records_fts (record_id, dataset_id, category, title, content_text)
+         VALUES (?, ?, ?, ?, ?)`
+      ).run(recordId, String(existing.dataset_id), String(existing.category), title, contentText);
+      db.exec("COMMIT");
+    } catch (err) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // Ignore
+      }
+      throw err;
+    }
+
+    const updated = db
+      .prepare("SELECT * FROM dataset_records WHERE id = ?")
+      .get(recordId) as Record<string, unknown>;
+    return {
+      id: String(updated.id),
+      datasetId: String(updated.dataset_id),
+      recordIndex: Number(updated.record_index ?? 0),
+      category: String(updated.category),
+      title: String(updated.title),
+      instruction: String(updated.instruction || ""),
+      inputText: String(updated.input_text || ""),
+      outputText: String(updated.output_text || ""),
+      contentText: String(updated.content_text),
+      language: String(updated.language || "en"),
+      qualityScore: Number(updated.quality_score ?? 0.8),
+      contentHash: String(updated.content_hash),
+      metadataJson: String(updated.metadata_json || "{}"),
+      vectorJson: String(updated.vector_json || "[]"),
+      createdAt: Number(updated.created_at ?? 0),
+    };
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return null;
+  }
+}
+
+export function listDatasetQualityStats(): {
+  totalRecords: number;
+  highQualityRecords: number;
+  lowQualityOrQuarantined: number;
+  byCategory: Array<{ category: string; count: number; avgQuality: number }>;
+} {
+  try {
+    const db = getAetherDatabase();
+    const totals = db
+      .prepare(
+        `SELECT COUNT(*) AS total,
+                SUM(CASE WHEN quality_score >= 0.7 THEN 1 ELSE 0 END) AS high_q,
+                SUM(CASE WHEN quality_score < 0.4 THEN 1 ELSE 0 END) AS low_q
+         FROM dataset_records dr
+         JOIN open_datasets od ON od.id = dr.dataset_id
+         WHERE od.status != 'deleted'`
+      )
+      .get() as { total?: number; high_q?: number; low_q?: number } | undefined;
+
+    const cats = db
+      .prepare(
+        `SELECT dr.category AS category, COUNT(*) AS cnt, AVG(dr.quality_score) AS avg_q
+         FROM dataset_records dr
+         JOIN open_datasets od ON od.id = dr.dataset_id
+         WHERE od.status != 'deleted'
+         GROUP BY dr.category`
+      )
+      .all() as Array<{ category?: string; cnt?: number; avg_q?: number }>;
+
+    return {
+      totalRecords: Number(totals?.total ?? 0),
+      highQualityRecords: Number(totals?.high_q ?? 0),
+      lowQualityOrQuarantined: Number(totals?.low_q ?? 0),
+      byCategory: cats.map((c) => ({
+        category: String(c.category || "general"),
+        count: Number(c.cnt ?? 0),
+        avgQuality: Number(Number(c.avg_q ?? 0).toFixed(3)),
+      })),
+    };
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return { totalRecords: 0, highQualityRecords: 0, lowQualityOrQuarantined: 0, byCategory: [] };
+  }
+}
+
+
 
 export function deleteDbModelRegistryRecord(modelId: string): boolean {
   try {
@@ -1306,6 +2331,16 @@ export function getDatabaseStatusSnapshot(): DatabaseStatusSnapshot {
       "learning_jobs",
       "task_records",
       "system_diagnostics",
+      "acquisition_sources",
+      "open_datasets",
+      "dataset_records",
+      "acquisition_models",
+      "acquisition_jobs",
+      "knowledge_subjects",
+      "knowledge_gaps",
+      "fine_tune_runs",
+      "model_versions",
+      "evaluation_runs",
     ];
     const tableCounts: Record<string, number> = {};
     for (const tbl of tables) {
@@ -1347,5 +2382,783 @@ export function getDatabaseStatusSnapshot(): DatabaseStatusSnapshot {
       lastError: lastDbError,
       checkedAt: Date.now(),
     };
+  }
+}
+
+// --- Open-Source AI Acquisition System Persistence Helpers ---
+
+export function upsertAcquisitionSourcesBatch(rows: DbAcquisitionSourceRow[]): number {
+  if (rows.length === 0) return 0;
+  try {
+    const db = getAetherDatabase();
+    const stmt = db.prepare(
+      `INSERT INTO acquisition_sources (
+        id, source_provider, resource_type, external_id, title, category, url,
+        download_urls_json, version, license, license_verified, restrictions,
+        format, runtime, estimated_bytes, checksum, metadata_json, discovered_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        title = excluded.title,
+        category = excluded.category,
+        url = excluded.url,
+        download_urls_json = excluded.download_urls_json,
+        version = excluded.version,
+        license = excluded.license,
+        license_verified = excluded.license_verified,
+        restrictions = excluded.restrictions,
+        format = excluded.format,
+        runtime = excluded.runtime,
+        estimated_bytes = excluded.estimated_bytes,
+        checksum = excluded.checksum,
+        metadata_json = excluded.metadata_json,
+        updated_at = excluded.updated_at`
+    );
+    db.exec("BEGIN");
+    try {
+      for (const r of rows) {
+        stmt.run(
+          r.id,
+          r.sourceProvider,
+          r.resourceType,
+          r.externalId,
+          r.title,
+          r.category,
+          r.url,
+          r.downloadUrlsJson,
+          r.version,
+          r.license,
+          r.licenseVerified ? 1 : 0,
+          r.restrictions,
+          r.format,
+          r.runtime,
+          r.estimatedBytes,
+          r.checksum,
+          r.metadataJson,
+          r.discoveredAt,
+          r.updatedAt
+        );
+      }
+      db.exec("COMMIT");
+      return rows.length;
+    } catch (err) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // Ignore rollback failure
+      }
+      throw err;
+    }
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return 0;
+  }
+}
+
+export function listAcquisitionSources(filter?: {
+  provider?: string;
+  resourceType?: string;
+  query?: string;
+  limit?: number;
+}): DbAcquisitionSourceRow[] {
+  try {
+    const db = getAetherDatabase();
+    const clauses: string[] = [];
+    const args: Array<string | number> = [];
+    if (filter?.provider && filter.provider !== "all") {
+      clauses.push("source_provider = ?");
+      args.push(filter.provider);
+    }
+    if (filter?.resourceType && filter.resourceType !== "all") {
+      clauses.push("resource_type = ?");
+      args.push(filter.resourceType);
+    }
+    if (filter?.query?.trim()) {
+      clauses.push("(LOWER(title) LIKE ? OR LOWER(external_id) LIKE ? OR LOWER(category) LIKE ?)");
+      const like = `%${filter.query.trim().toLowerCase()}%`;
+      args.push(like, like, like);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const limit = Math.min(200, Math.max(1, filter?.limit ?? 80));
+    const rows = db
+      .prepare(`SELECT * FROM acquisition_sources ${where} ORDER BY updated_at DESC LIMIT ?`)
+      .all(...args, limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      sourceProvider: String(r.source_provider),
+      resourceType: String(r.resource_type) as DbAcquisitionSourceRow["resourceType"],
+      externalId: String(r.external_id),
+      title: String(r.title),
+      category: String(r.category),
+      url: String(r.url),
+      downloadUrlsJson: String(r.download_urls_json || "[]"),
+      version: String(r.version || "1.0"),
+      license: String(r.license || "unknown"),
+      licenseVerified: Boolean(r.license_verified),
+      restrictions: String(r.restrictions || ""),
+      format: String(r.format || "unknown"),
+      runtime: String(r.runtime || "dataset"),
+      estimatedBytes: Number(r.estimated_bytes ?? 0),
+      checksum: String(r.checksum || ""),
+      metadataJson: String(r.metadata_json || "{}"),
+      discoveredAt: Number(r.discovered_at ?? 0),
+      updatedAt: Number(r.updated_at ?? 0),
+    }));
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return [];
+  }
+}
+
+export function getAcquisitionSourceById(id: string): DbAcquisitionSourceRow | null {
+  try {
+    const db = getAetherDatabase();
+    const r = db.prepare("SELECT * FROM acquisition_sources WHERE id = ?").get(id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!r) return null;
+    return {
+      id: String(r.id),
+      sourceProvider: String(r.source_provider),
+      resourceType: String(r.resource_type) as DbAcquisitionSourceRow["resourceType"],
+      externalId: String(r.external_id),
+      title: String(r.title),
+      category: String(r.category),
+      url: String(r.url),
+      downloadUrlsJson: String(r.download_urls_json || "[]"),
+      version: String(r.version || "1.0"),
+      license: String(r.license || "unknown"),
+      licenseVerified: Boolean(r.license_verified),
+      restrictions: String(r.restrictions || ""),
+      format: String(r.format || "unknown"),
+      runtime: String(r.runtime || "dataset"),
+      estimatedBytes: Number(r.estimated_bytes ?? 0),
+      checksum: String(r.checksum || ""),
+      metadataJson: String(r.metadata_json || "{}"),
+      discoveredAt: Number(r.discovered_at ?? 0),
+      updatedAt: Number(r.updated_at ?? 0),
+    };
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return null;
+  }
+}
+
+function mapOpenDatasetRow(r: Record<string, unknown>): DbOpenDatasetRow {
+  return {
+    id: String(r.id),
+    sourceId: String(r.source_id),
+    sourceProvider: String(r.source_provider),
+    externalId: String(r.external_id),
+    title: String(r.title),
+    category: String(r.category),
+    version: String(r.version || "1.0"),
+    license: String(r.license || "unknown"),
+    licenseRestrictions: String(r.license_restrictions || ""),
+    sourceUrl: String(r.source_url),
+    downloadUrl: String(r.download_url),
+    format: String(r.format || "jsonl"),
+    storagePath: String(r.storage_path || ""),
+    rawBytes: Number(r.raw_bytes ?? 0),
+    downloadedBytes: Number(r.downloaded_bytes ?? 0),
+    totalBytes: Number(r.total_bytes ?? 0),
+    extractedRecords: Number(r.extracted_records ?? 0),
+    duplicatesSkipped: Number(r.duplicates_skipped ?? 0),
+    rejectedRecords: Number(r.rejected_records ?? 0),
+    checksumSha256: String(r.checksum_sha256 || ""),
+    expectedSha256: String(r.expected_sha256 || ""),
+    checksumVerified: Boolean(r.checksum_verified),
+    etag: String(r.etag || ""),
+    resumeSupported: Boolean(r.resume_supported),
+    status: String(r.status) as DbOpenDatasetRow["status"],
+    fineTuneJsonlPath: String(r.fine_tune_jsonl_path || ""),
+    duplicateOf: r.duplicate_of ? String(r.duplicate_of) : null,
+    errorMessage: r.error_message ? String(r.error_message) : null,
+    metadataJson: String(r.metadata_json || "{}"),
+    deletedAt: r.deleted_at != null ? Number(r.deleted_at) : null,
+    createdAt: Number(r.created_at ?? 0),
+    updatedAt: Number(r.updated_at ?? 0),
+  };
+}
+
+export function upsertOpenDataset(row: DbOpenDatasetRow): boolean {
+  try {
+    const db = getAetherDatabase();
+    db.prepare(
+      `INSERT INTO open_datasets (
+        id, source_id, source_provider, external_id, title, category, version,
+        license, license_restrictions, source_url, download_url, format, storage_path,
+        raw_bytes, downloaded_bytes, total_bytes, extracted_records, duplicates_skipped,
+        rejected_records, checksum_sha256, expected_sha256, checksum_verified, etag,
+        resume_supported, status, fine_tune_jsonl_path, duplicate_of, error_message,
+        metadata_json, deleted_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        title = excluded.title,
+        category = excluded.category,
+        version = excluded.version,
+        license = excluded.license,
+        license_restrictions = excluded.license_restrictions,
+        source_url = excluded.source_url,
+        download_url = excluded.download_url,
+        format = excluded.format,
+        storage_path = excluded.storage_path,
+        raw_bytes = excluded.raw_bytes,
+        downloaded_bytes = excluded.downloaded_bytes,
+        total_bytes = excluded.total_bytes,
+        extracted_records = excluded.extracted_records,
+        duplicates_skipped = excluded.duplicates_skipped,
+        rejected_records = excluded.rejected_records,
+        checksum_sha256 = excluded.checksum_sha256,
+        expected_sha256 = excluded.expected_sha256,
+        checksum_verified = excluded.checksum_verified,
+        etag = excluded.etag,
+        resume_supported = excluded.resume_supported,
+        status = excluded.status,
+        fine_tune_jsonl_path = excluded.fine_tune_jsonl_path,
+        duplicate_of = excluded.duplicate_of,
+        error_message = excluded.error_message,
+        metadata_json = excluded.metadata_json,
+        deleted_at = excluded.deleted_at,
+        updated_at = excluded.updated_at`
+    ).run(
+      row.id,
+      row.sourceId,
+      row.sourceProvider,
+      row.externalId,
+      row.title,
+      row.category,
+      row.version,
+      row.license,
+      row.licenseRestrictions,
+      row.sourceUrl,
+      row.downloadUrl,
+      row.format,
+      row.storagePath,
+      row.rawBytes,
+      row.downloadedBytes,
+      row.totalBytes,
+      row.extractedRecords,
+      row.duplicatesSkipped,
+      row.rejectedRecords,
+      row.checksumSha256,
+      row.expectedSha256,
+      row.checksumVerified ? 1 : 0,
+      row.etag,
+      row.resumeSupported ? 1 : 0,
+      row.status,
+      row.fineTuneJsonlPath,
+      row.duplicateOf,
+      row.errorMessage,
+      row.metadataJson,
+      row.deletedAt,
+      row.createdAt,
+      row.updatedAt
+    );
+    return true;
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return false;
+  }
+}
+
+export function getOpenDatasetById(id: string): DbOpenDatasetRow | null {
+  try {
+    const db = getAetherDatabase();
+    const r = db.prepare("SELECT * FROM open_datasets WHERE id = ?").get(id) as
+      | Record<string, unknown>
+      | undefined;
+    return r ? mapOpenDatasetRow(r) : null;
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return null;
+  }
+}
+
+export function findOpenDatasetByChecksum(sha256: string, excludeId?: string): DbOpenDatasetRow | null {
+  if (!sha256) return null;
+  try {
+    const db = getAetherDatabase();
+    const r = excludeId
+      ? (db
+          .prepare(
+            "SELECT * FROM open_datasets WHERE checksum_sha256 = ? AND id != ? AND status != 'deleted' LIMIT 1"
+          )
+          .get(sha256, excludeId) as Record<string, unknown> | undefined)
+      : (db
+          .prepare("SELECT * FROM open_datasets WHERE checksum_sha256 = ? AND status != 'deleted' LIMIT 1")
+          .get(sha256) as Record<string, unknown> | undefined);
+    return r ? mapOpenDatasetRow(r) : null;
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return null;
+  }
+}
+
+export function listOpenDatasets(options?: {
+  includeDeleted?: boolean;
+  category?: string;
+  limit?: number;
+}): DbOpenDatasetRow[] {
+  try {
+    const db = getAetherDatabase();
+    const clauses: string[] = [];
+    const args: Array<string | number> = [];
+    if (!options?.includeDeleted) {
+      clauses.push("status != 'deleted'");
+    }
+    if (options?.category && options.category !== "all") {
+      clauses.push("category = ?");
+      args.push(options.category);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const limit = Math.min(200, Math.max(1, options?.limit ?? 100));
+    const rows = db
+      .prepare(`SELECT * FROM open_datasets ${where} ORDER BY updated_at DESC LIMIT ?`)
+      .all(...args, limit) as Array<Record<string, unknown>>;
+    return rows.map(mapOpenDatasetRow);
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return [];
+  }
+}
+
+export function permanentlyDeleteOpenDataset(id: string): boolean {
+  try {
+    const db = getAetherDatabase();
+    db.exec("BEGIN");
+    try {
+      db.prepare("DELETE FROM dataset_records_fts WHERE dataset_id = ?").run(id);
+      db.prepare("DELETE FROM dataset_records WHERE dataset_id = ?").run(id);
+      const res = db.prepare("DELETE FROM open_datasets WHERE id = ?").run(id);
+      db.exec("COMMIT");
+      return Number(res.changes ?? 0) > 0;
+    } catch (err) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // Ignore rollback failure
+      }
+      throw err;
+    }
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return false;
+  }
+}
+
+export function clearDatasetRecordsForDataset(datasetId: string): void {
+  try {
+    const db = getAetherDatabase();
+    db.exec("BEGIN");
+    try {
+      db.prepare("DELETE FROM dataset_records_fts WHERE dataset_id = ?").run(datasetId);
+      db.prepare("DELETE FROM dataset_records WHERE dataset_id = ?").run(datasetId);
+      db.exec("COMMIT");
+    } catch (err) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // Ignore
+      }
+      throw err;
+    }
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+  }
+}
+
+export function insertDatasetRecordsBatch(rows: DbDatasetRecordRow[]): {
+  inserted: number;
+  duplicatesSkipped: number;
+} {
+  if (rows.length === 0) return { inserted: 0, duplicatesSkipped: 0 };
+  try {
+    const db = getAetherDatabase();
+    const checkDup = db.prepare("SELECT id FROM dataset_records WHERE content_hash = ? LIMIT 1");
+    const insertRec = db.prepare(
+      `INSERT INTO dataset_records (
+        id, dataset_id, record_index, category, title, instruction, input_text,
+        output_text, content_text, language, quality_score, content_hash,
+        metadata_json, vector_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    const insertFts = db.prepare(
+      `INSERT INTO dataset_records_fts (record_id, dataset_id, category, title, content_text)
+       VALUES (?, ?, ?, ?, ?)`
+    );
+
+    let inserted = 0;
+    let duplicatesSkipped = 0;
+    db.exec("BEGIN");
+    try {
+      for (const r of rows) {
+        const existing = checkDup.get(r.contentHash) as { id?: string } | undefined;
+        if (existing?.id) {
+          duplicatesSkipped++;
+          continue;
+        }
+        insertRec.run(
+          r.id,
+          r.datasetId,
+          r.recordIndex,
+          r.category,
+          r.title,
+          r.instruction,
+          r.inputText,
+          r.outputText,
+          r.contentText,
+          r.language,
+          r.qualityScore,
+          r.contentHash,
+          r.metadataJson,
+          r.vectorJson,
+          r.createdAt
+        );
+        insertFts.run(r.id, r.datasetId, r.category, r.title, r.contentText);
+        inserted++;
+      }
+      db.exec("COMMIT");
+      return { inserted, duplicatesSkipped };
+    } catch (err) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // Ignore rollback failure
+      }
+      throw err;
+    }
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return { inserted: 0, duplicatesSkipped: 0 };
+  }
+}
+
+export function listDatasetRecordsByDataset(
+  datasetId: string,
+  offset = 0,
+  limit = 50
+): DbDatasetRecordRow[] {
+  try {
+    const db = getAetherDatabase();
+    const safeLimit = Math.min(200, Math.max(1, limit));
+    const safeOffset = Math.max(0, offset);
+    const rows = db
+      .prepare(
+        "SELECT * FROM dataset_records WHERE dataset_id = ? ORDER BY record_index ASC LIMIT ? OFFSET ?"
+      )
+      .all(datasetId, safeLimit, safeOffset) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      datasetId: String(r.dataset_id),
+      recordIndex: Number(r.record_index ?? 0),
+      category: String(r.category),
+      title: String(r.title),
+      instruction: String(r.instruction || ""),
+      inputText: String(r.input_text || ""),
+      outputText: String(r.output_text || ""),
+      contentText: String(r.content_text),
+      language: String(r.language || "en"),
+      qualityScore: Number(r.quality_score ?? 0.8),
+      contentHash: String(r.content_hash),
+      metadataJson: String(r.metadata_json || "{}"),
+      vectorJson: String(r.vector_json || "[]"),
+      createdAt: Number(r.created_at ?? 0),
+    }));
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return [];
+  }
+}
+
+export function searchDatasetRecordsFts(
+  tokens: string[],
+  limit = 20
+): Array<DbDatasetRecordRow & { datasetTitle: string; datasetLicense: string; datasetUrl: string }> {
+  const cleanTokens = tokens
+    .map((t) => t.replace(/[^a-zA-Z0-9_\u0900-\u097F-]/g, "").trim())
+    .filter((t) => t.length >= 2)
+    .slice(0, 8);
+  if (cleanTokens.length === 0) return [];
+  try {
+    const db = getAetherDatabase();
+    const ftsQuery = cleanTokens.map((t) => `"${t}"`).join(" OR ");
+    const safeLimit = Math.min(40, Math.max(1, limit));
+    const rows = db
+      .prepare(
+        `SELECT dr.*, od.title AS dataset_title, od.license AS dataset_license, od.source_url AS dataset_url
+         FROM dataset_records_fts fts
+         JOIN dataset_records dr ON dr.id = fts.record_id
+         JOIN open_datasets od ON od.id = dr.dataset_id
+         WHERE dataset_records_fts MATCH ? AND od.status != 'deleted'
+         ORDER BY bm25(dataset_records_fts) ASC
+         LIMIT ?`
+      )
+      .all(ftsQuery, safeLimit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      datasetId: String(r.dataset_id),
+      recordIndex: Number(r.record_index ?? 0),
+      category: String(r.category),
+      title: String(r.title),
+      instruction: String(r.instruction || ""),
+      inputText: String(r.input_text || ""),
+      outputText: String(r.output_text || ""),
+      contentText: String(r.content_text),
+      language: String(r.language || "en"),
+      qualityScore: Number(r.quality_score ?? 0.8),
+      contentHash: String(r.content_hash),
+      metadataJson: String(r.metadata_json || "{}"),
+      vectorJson: String(r.vector_json || "[]"),
+      createdAt: Number(r.created_at ?? 0),
+      datasetTitle: String(r.dataset_title || "Open Dataset"),
+      datasetLicense: String(r.dataset_license || "unknown"),
+      datasetUrl: String(r.dataset_url || ""),
+    }));
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return [];
+  }
+}
+
+export function upsertAcquisitionModelsBatch(rows: DbAcquisitionModelRow[]): number {
+  if (rows.length === 0) return 0;
+  try {
+    const db = getAetherDatabase();
+    const stmt = db.prepare(
+      `INSERT INTO acquisition_models (
+        id, source_provider, repo_id, name, architecture, parameter_count, quantization,
+        format, supported_runtime, license, usage_restrictions, download_bytes, min_ram_mb,
+        min_storage_mb, languages_json, capabilities_json, is_compatible_host,
+        compatibility_reason, download_url, file_name, sha256, status, local_model_id,
+        metadata_json, discovered_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        architecture = excluded.architecture,
+        parameter_count = excluded.parameter_count,
+        quantization = excluded.quantization,
+        format = excluded.format,
+        supported_runtime = excluded.supported_runtime,
+        license = excluded.license,
+        usage_restrictions = excluded.usage_restrictions,
+        download_bytes = excluded.download_bytes,
+        min_ram_mb = excluded.min_ram_mb,
+        min_storage_mb = excluded.min_storage_mb,
+        languages_json = excluded.languages_json,
+        capabilities_json = excluded.capabilities_json,
+        is_compatible_host = excluded.is_compatible_host,
+        compatibility_reason = excluded.compatibility_reason,
+        download_url = excluded.download_url,
+        file_name = excluded.file_name,
+        sha256 = CASE WHEN excluded.sha256 != '' THEN excluded.sha256 ELSE acquisition_models.sha256 END,
+        status = excluded.status,
+        local_model_id = COALESCE(excluded.local_model_id, acquisition_models.local_model_id),
+        metadata_json = excluded.metadata_json,
+        updated_at = excluded.updated_at`
+    );
+    db.exec("BEGIN");
+    try {
+      for (const r of rows) {
+        stmt.run(
+          r.id,
+          r.sourceProvider,
+          r.repoId,
+          r.name,
+          r.architecture,
+          r.parameterCount,
+          r.quantization,
+          r.format,
+          r.supportedRuntime,
+          r.license,
+          r.usageRestrictions,
+          r.downloadBytes,
+          r.minRamMb,
+          r.minStorageMb,
+          r.languagesJson,
+          r.capabilitiesJson,
+          r.isCompatibleHost ? 1 : 0,
+          r.compatibilityReason,
+          r.downloadUrl,
+          r.fileName,
+          r.sha256,
+          r.status,
+          r.localModelId,
+          r.metadataJson,
+          r.discoveredAt,
+          r.updatedAt
+        );
+      }
+      db.exec("COMMIT");
+      return rows.length;
+    } catch (err) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // Ignore
+      }
+      throw err;
+    }
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return 0;
+  }
+}
+
+export function listAcquisitionModels(formatFilter?: string): DbAcquisitionModelRow[] {
+  try {
+    const db = getAetherDatabase();
+    const hasFilter = formatFilter && formatFilter !== "all";
+    const rows = (
+      hasFilter
+        ? db
+            .prepare("SELECT * FROM acquisition_models WHERE format = ? ORDER BY updated_at DESC LIMIT 150")
+            .all(formatFilter)
+        : db.prepare("SELECT * FROM acquisition_models ORDER BY updated_at DESC LIMIT 150").all()
+    ) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      sourceProvider: String(r.source_provider),
+      repoId: String(r.repo_id),
+      name: String(r.name),
+      architecture: String(r.architecture),
+      parameterCount: String(r.parameter_count),
+      quantization: String(r.quantization),
+      format: String(r.format) as DbAcquisitionModelRow["format"],
+      supportedRuntime: String(r.supported_runtime) as DbAcquisitionModelRow["supportedRuntime"],
+      license: String(r.license),
+      usageRestrictions: String(r.usage_restrictions || ""),
+      downloadBytes: Number(r.download_bytes ?? 0),
+      minRamMb: Number(r.min_ram_mb ?? 0),
+      minStorageMb: Number(r.min_storage_mb ?? 0),
+      languagesJson: String(r.languages_json || "[]"),
+      capabilitiesJson: String(r.capabilities_json || "[]"),
+      isCompatibleHost: Boolean(r.is_compatible_host),
+      compatibilityReason: String(r.compatibility_reason || ""),
+      downloadUrl: String(r.download_url),
+      fileName: String(r.file_name),
+      sha256: String(r.sha256 || ""),
+      status: String(r.status) as DbAcquisitionModelRow["status"],
+      localModelId: r.local_model_id ? String(r.local_model_id) : null,
+      metadataJson: String(r.metadata_json || "{}"),
+      discoveredAt: Number(r.discovered_at ?? 0),
+      updatedAt: Number(r.updated_at ?? 0),
+    }));
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return [];
+  }
+}
+
+export function getAcquisitionModelById(id: string): DbAcquisitionModelRow | null {
+  try {
+    const db = getAetherDatabase();
+    const r = db.prepare("SELECT * FROM acquisition_models WHERE id = ?").get(id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!r) return null;
+    return {
+      id: String(r.id),
+      sourceProvider: String(r.source_provider),
+      repoId: String(r.repo_id),
+      name: String(r.name),
+      architecture: String(r.architecture),
+      parameterCount: String(r.parameter_count),
+      quantization: String(r.quantization),
+      format: String(r.format) as DbAcquisitionModelRow["format"],
+      supportedRuntime: String(r.supported_runtime) as DbAcquisitionModelRow["supportedRuntime"],
+      license: String(r.license),
+      usageRestrictions: String(r.usage_restrictions || ""),
+      downloadBytes: Number(r.download_bytes ?? 0),
+      minRamMb: Number(r.min_ram_mb ?? 0),
+      minStorageMb: Number(r.min_storage_mb ?? 0),
+      languagesJson: String(r.languages_json || "[]"),
+      capabilitiesJson: String(r.capabilities_json || "[]"),
+      isCompatibleHost: Boolean(r.is_compatible_host),
+      compatibilityReason: String(r.compatibility_reason || ""),
+      downloadUrl: String(r.download_url),
+      fileName: String(r.file_name),
+      sha256: String(r.sha256 || ""),
+      status: String(r.status) as DbAcquisitionModelRow["status"],
+      localModelId: r.local_model_id ? String(r.local_model_id) : null,
+      metadataJson: String(r.metadata_json || "{}"),
+      discoveredAt: Number(r.discovered_at ?? 0),
+      updatedAt: Number(r.updated_at ?? 0),
+    };
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return null;
+  }
+}
+
+export function upsertAcquisitionJob(job: DbAcquisitionJobRow): boolean {
+  try {
+    const db = getAetherDatabase();
+    db.prepare(
+      `INSERT INTO acquisition_jobs (
+        id, job_type, target_id, title, status, progress_percent, downloaded_bytes,
+        total_bytes, records_processed, attempts, max_attempts, error_message,
+        payload_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        status = excluded.status,
+        progress_percent = excluded.progress_percent,
+        downloaded_bytes = excluded.downloaded_bytes,
+        total_bytes = excluded.total_bytes,
+        records_processed = excluded.records_processed,
+        attempts = excluded.attempts,
+        error_message = excluded.error_message,
+        payload_json = excluded.payload_json,
+        updated_at = excluded.updated_at`
+    ).run(
+      job.id,
+      job.jobType,
+      job.targetId,
+      job.title.slice(0, 260),
+      job.status,
+      job.progressPercent,
+      job.downloadedBytes,
+      job.totalBytes,
+      job.recordsProcessed,
+      job.attempts,
+      job.maxAttempts,
+      job.errorMessage ? job.errorMessage.slice(0, 500) : null,
+      job.payloadJson,
+      job.createdAt,
+      job.updatedAt
+    );
+    return true;
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return false;
+  }
+}
+
+export function listAcquisitionJobs(limit = 60): DbAcquisitionJobRow[] {
+  try {
+    const db = getAetherDatabase();
+    const safeLimit = Math.min(200, Math.max(1, limit));
+    const rows = db
+      .prepare("SELECT * FROM acquisition_jobs ORDER BY created_at DESC LIMIT ?")
+      .all(safeLimit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      jobType: String(r.job_type) as DbAcquisitionJobRow["jobType"],
+      targetId: String(r.target_id),
+      title: String(r.title),
+      status: String(r.status) as DbAcquisitionJobRow["status"],
+      progressPercent: Number(r.progress_percent ?? 0),
+      downloadedBytes: Number(r.downloaded_bytes ?? 0),
+      totalBytes: Number(r.total_bytes ?? 0),
+      recordsProcessed: Number(r.records_processed ?? 0),
+      attempts: Number(r.attempts ?? 0),
+      maxAttempts: Number(r.max_attempts ?? 3),
+      errorMessage: r.error_message ? String(r.error_message) : null,
+      payloadJson: String(r.payload_json || "{}"),
+      createdAt: Number(r.created_at ?? 0),
+      updatedAt: Number(r.updated_at ?? 0),
+    }));
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return [];
   }
 }

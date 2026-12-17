@@ -359,6 +359,16 @@ if (LOADED_MANIFEST.models !== DEFAULT_LOCAL_MODEL_CATALOG) {
   LOCAL_MODEL_CATALOG.splice(0, LOCAL_MODEL_CATALOG.length, ...LOADED_MANIFEST.models);
 }
 
+export function registerDynamicLocalModelEntry(entry: LocalModelCatalogEntry): LocalModelCatalogEntry {
+  const idx = LOCAL_MODEL_CATALOG.findIndex((m) => m.id === entry.id);
+  if (idx >= 0) {
+    LOCAL_MODEL_CATALOG[idx] = entry;
+  } else {
+    LOCAL_MODEL_CATALOG.push(entry);
+  }
+  return entry;
+}
+
 const CURRENT_SCHEMA_VERSION = 2;
 const LLAMA_CPP_RELEASE_VERSION = LOADED_MANIFEST.releaseVersion;
 const LLAMA_CPP_LINUX_X64_ARCHIVE_URL = LOADED_MANIFEST.archiveUrl;

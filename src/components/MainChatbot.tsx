@@ -66,6 +66,7 @@ import {
   Maximize2,
   Minimize2,
   Cloud,
+  Download,
 } from "lucide-react";
 import type { FirebaseUser } from "../firebase";
 import type { HybridSyncStatus } from "../utils/hybridSync";
@@ -138,6 +139,9 @@ const MasterIdeView = lazy(() =>
 );
 const CognitiveOsView = lazy(() =>
   import("./CognitiveOsView").then((m) => ({ default: m.CognitiveOsView }))
+);
+const AcquisitionManagerView = lazy(() =>
+  import("./AcquisitionManagerView").then((m) => ({ default: m.AcquisitionManagerView }))
 );
 
 interface MainChatbotProps {
@@ -2254,6 +2258,8 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                   ? "Intelligence Lab"
                   : workspaceTab === "cognitive"
                   ? "Cognitive OS & Agents"
+                  : workspaceTab === "acquisition"
+                  ? "Open AI Acquisition"
                   : workspaceTab === "images"
                   ? "Images & Creation Studio"
                   : workspaceTab === "library"
@@ -2478,6 +2484,18 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
           </Suspense>
         )}
 
+        {workspaceTab === "acquisition" && (
+          <Suspense fallback={<TabLoader />}>
+            <AcquisitionManagerView
+              onSendPromptToChat={(promptText) => {
+                setWorkspaceTab("chat");
+                setInput(promptText);
+              }}
+              onOpenModelsTab={() => setWorkspaceTab("models")}
+            />
+          </Suspense>
+        )}
+
         {workspaceTab === "more" && (
           <div
             data-testid="more-options-view"
@@ -2487,6 +2505,12 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {(
                   [
+                    {
+                      id: "acquisition" as const,
+                      label: "Open AI Acquisition",
+                      desc: "Discover & ingest open-source datasets, pretrained GGUF/WebLLM models, and offline RAG indexes.",
+                      icon: Download,
+                    },
                     {
                       id: "cognitive" as const,
                       label: "Cognitive OS & Agents",

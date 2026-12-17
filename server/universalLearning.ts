@@ -10,8 +10,11 @@ import {
   listAllDbKnowledgeChunks,
   listDbKnowledgeEntries,
   listDbLearningJobs,
+  listOpenDatasets,
+  searchDatasetRecordsFts,
   upsertDbKnowledgeEntryWithChunks,
   upsertDbLearningJob,
+  type DbDatasetRecordRow,
   type DbKnowledgeChunkRow,
   type DbKnowledgeEntryRow,
   type DbLearningJobRow,
@@ -2401,19 +2404,119 @@ export function searchUniversalKnowledge(
     .slice(0, limit);
 }
 
+export interface DatasetKnowledgeHit {
+  record: DbDatasetRecordRow;
+  datasetTitle: string;
+  datasetLicense: string;
+  datasetUrl: string;
+  score: number;
+  matchedTerms: string[];
+}
+
+export function searchAcquiredDatasetsRag(
+  query: string,
+  limit = 5
+): DatasetKnowledgeHit[] {
+  const normTokens = normalizeTextTokens(query);
+  const fallbackTokens = query
+    .toLowerCase()
+    .split(/[^a-z0-9\u0900-\u097f_]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2);
+  const searchTokens = [...new Set([...normTokens, ...fallbackTokens])].slice(0, 10);
+  if (searchTokens.length === 0) return [];
+
+  const candidates = searchDatasetRecordsFts(searchTokens, Math.max(limit * 4, 24));
+  if (candidates.length === 0) return [];
+
+  const qHashVec = computeOfflineHashVector(query);
+  const scored: DatasetKnowledgeHit[] = [];
+
+  for (const row of candidates) {
+    const combinedText = `${row.title} ${row.category} ${row.instruction} ${row.inputText} ${row.outputText} ${row.contentText}`;
+    const docTokens = new Set([
+      ...normalizeTextTokens(combinedText),
+      ...combinedText
+        .toLowerCase()
+        .split(/[^a-z0-9\u0900-\u097f_]+/)
+        .filter((t) => t.length >= 2),
+    ]);
+    const matchedTerms = searchTokens.filter((t) => docTokens.has(t));
+    const overlap = matchedTerms.length / searchTokens.length;
+
+    let vecSim = 0;
+    try {
+      const vec = JSON.parse(row.vectorJson) as unknown;
+      if (Array.isArray(vec) && vec.length === qHashVec.length) {
+        vecSim = cosineVec(qHashVec, vec as number[]);
+      }
+    } catch {
+      vecSim = 0;
+    }
+
+    const titleLower = `${row.title} ${row.datasetTitle}`.toLowerCase();
+    const titleBoost = searchTokens.some((t) => titleLower.includes(t)) ? 0.14 : 0;
+    const qualityBoost = Math.min(0.08, Math.max(0, row.qualityScore * 0.08));
+    const score = Number(Math.min(1, overlap * 0.62 + vecSim * 0.34 + titleBoost + qualityBoost).toFixed(4));
+
+    if (matchedTerms.length > 0 || vecSim >= 0.25) {
+      scored.push({
+        record: row,
+        datasetTitle: row.datasetTitle,
+        datasetLicense: row.datasetLicense,
+        datasetUrl: row.datasetUrl,
+        score,
+        matchedTerms,
+      });
+    }
+  }
+
+  return scored
+    .sort((a, b) => b.score - a.score || b.record.qualityScore - a.record.qualityScore)
+    .slice(0, limit);
+}
+
+export function searchUnifiedKnowledge(query: string, limit = 6): {
+  savedKnowledgeHits: KnowledgeSearchHit[];
+  datasetHits: DatasetKnowledgeHit[];
+} {
+  return {
+    savedKnowledgeHits: searchUniversalKnowledge(query, limit),
+    datasetHits: searchAcquiredDatasetsRag(query, limit),
+  };
+}
+
 export function buildKnowledgeContextForPrompt(prompt: string): string {
-  const hits = searchUniversalKnowledge(prompt, 4).filter((h) => h.score >= 0.08);
-  if (hits.length === 0) return "";
-  return [
-    "[Saved Knowledge Base Matches — Cite exact [Saved Knowledge: <title>] tags; do not invent sources]",
-    ...hits.map((h, idx) => {
-      const excerpt = h.matchedChunk?.content
-        ? h.matchedChunk.content.slice(0, 750)
-        : h.entry.content.slice(0, 750);
-      const secLabel = h.matchedChunk ? `Section ${h.matchedChunk.chunkIndex + 1}` : `v${h.entry.version}`;
-      return `${idx + 1}. [Saved Knowledge: ${h.entry.title} (${secLabel})] (${h.entry.domain} · ${h.entry.verified ? "Verified" : "User-Saved"})\n   Content: ${excerpt}\n   Citation: ${h.entry.citation}${h.entry.sourceUrl ? ` (${h.entry.sourceUrl})` : ""}`;
-    }),
-  ].join("\n");
+  const savedHits = searchUniversalKnowledge(prompt, 3).filter((h) => h.score >= 0.08);
+  const datasetHits = searchAcquiredDatasetsRag(prompt, 4).filter((h) => h.score >= 0.08);
+  if (savedHits.length === 0 && datasetHits.length === 0) return "";
+
+  const sections: string[] = [];
+  if (savedHits.length > 0) {
+    sections.push(
+      "[Saved Knowledge Base Matches — Cite exact [Saved Knowledge: <title>] tags; do not invent sources]",
+      ...savedHits.map((h, idx) => {
+        const excerpt = h.matchedChunk?.content
+          ? h.matchedChunk.content.slice(0, 700)
+          : h.entry.content.slice(0, 700);
+        const secLabel = h.matchedChunk ? `Section ${h.matchedChunk.chunkIndex + 1}` : `v${h.entry.version}`;
+        return `${idx + 1}. [Saved Knowledge: ${h.entry.title} (${secLabel})] (${h.entry.domain} · ${h.entry.verified ? "Verified" : "User-Saved"})\n   Content: ${excerpt}\n   Citation: ${h.entry.citation}${h.entry.sourceUrl ? ` (${h.entry.sourceUrl})` : ""}`;
+      })
+    );
+  }
+
+  if (datasetHits.length > 0) {
+    sections.push(
+      "[Acquired Open-Source Dataset RAG Matches — Grounded offline SQLite FTS5 + Vector index]",
+      ...datasetHits.map((d, idx) => {
+        const body = d.record.outputText || d.record.contentText;
+        const qLine = d.record.instruction ? `Prompt: ${d.record.instruction.slice(0, 220)} | ` : "";
+        return `${idx + 1}. [Open Dataset: ${d.datasetTitle} | Category: ${d.record.category} | License: ${d.datasetLicense}]\n   ${qLine}Content: ${body.slice(0, 620)}\n   Source URL: ${d.datasetUrl || "Local verified dataset"}`;
+      })
+    );
+  }
+
+  return sections.join("\n");
 }
 
 // Dynamic Skill & Subject Expansion without rebuilding the system
@@ -3244,10 +3347,16 @@ export function getUniversalLearningOverview() {
   const graph = buildKnowledgeGraph();
   const entries = listUniversalKnowledge();
   const totalChunks = entries.reduce((sum, e) => sum + (e.chunkCount ?? 1), 0);
+  const acquiredDatasets = listOpenDatasets({ includeDeleted: false, limit: 200 });
+  const openDatasetRecordsCount = acquiredDatasets.reduce((sum, d) => sum + (d.extractedRecords || 0), 0);
+  const openDatasetCategories = [...new Set(acquiredDatasets.map((d) => d.category))];
   return {
     knowledgeCount: knowledgeEntries.length,
     verifiedKnowledgeCount: knowledgeEntries.filter((e) => e.verified).length,
     totalChunks,
+    openDatasetsCount: acquiredDatasets.length,
+    openDatasetRecordsCount,
+    openDatasetCategories,
     contradictions: detectKnowledgeContradictions(),
     domains: listUniversalDomains(),
     knowledgeEntries: entries.slice(0, 80),

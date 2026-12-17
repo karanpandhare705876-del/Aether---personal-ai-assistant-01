@@ -1,0 +1,1676 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import readline from "node:readline";
+import { Readable } from "node:stream";
+import zlib from "node:zlib";
+import { asyncBufferFromFile, parquetMetadataAsync, parquetReadObjects } from "hyparquet";
+import JSZip from "jszip";
+import {
+  classifyDatasetCategory,
+  type DiscoveredResource,
+  evaluateLicensePolicy,
+  fromDbSourceRow,
+  type TrainingDatasetCategory,
+} from "./acquisitionDiscovery.ts";
+import {
+  clearDatasetRecordsForDataset,
+  type DbAcquisitionJobRow,
+  type DbDatasetRecordRow,
+  type DbOpenDatasetRow,
+  findOpenDatasetByChecksum,
+  getAcquisitionSourceById,
+  getAppSetting,
+  getOpenDatasetById,
+  insertDatasetRecordsBatch,
+  listAcquisitionJobs,
+  listDatasetRecordsByDataset,
+  listOpenDatasets,
+  permanentlyDeleteOpenDataset,
+  setAppSetting,
+  upsertAcquisitionJob,
+  upsertOpenDataset,
+} from "./database.ts";
+import { detectPromptInjection, recordSecurityAudit, redactSensitiveTokens } from "./safetyGuardian.ts";
+import { validatePublicHttpUrl } from "./webSearch.ts";
+
+const BATCH_SIZE = 200;
+const PARQUET_BATCH_SIZE = 250;
+const MAX_SINGLE_FILE_BYTES = 250 * 1024 * 1024; // 250 MB safety limit per downloaded dataset file
+const MAX_ZIP_UNCOMPRESSED_BYTES = 128 * 1024 * 1024;
+const MAX_RECORDS_PER_DATASET = 50_000;
+
+export interface StorageBreakdownReport {
+  categories: {
+    datasetsRawBytes: number;
+    datasetsFinetuneBytes: number;
+    datasetsTrashBytes: number;
+    knowledgeFilesBytes: number;
+    modelWeightsBytes: number;
+    conversationsAndDbBytes: number;
+  };
+  totalManagedBytes: number;
+  configuredQuotaMb: number;
+  diskFreeMb: number | null;
+  diskTotalMb: number | null;
+  directories: {
+    datasetsRaw: string;
+    datasetsExtracted: string;
+    datasetsFinetune: string;
+    datasetsTrash: string;
+    datasetsQuarantine: string;
+    knowledgeFiles: string;
+    modelWeights: string;
+    databasePath: string;
+  };
+}
+
+export interface DownloadProgressSnapshot {
+  datasetId: string;
+  active: boolean;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  speedMbps: number;
+  resumed: boolean;
+  stage: "downloading" | "verifying" | "extracting" | "paused" | "completed" | "failed";
+}
+
+function getDataDir(): string {
+  return process.env.AETHER_DATA_DIR?.trim()
+    ? path.resolve(process.env.AETHER_DATA_DIR.trim())
+    : path.resolve(process.cwd(), ".aether-data");
+}
+
+function getModelsWeightsDir(): string {
+  const modelsBase = process.env.AETHER_MODELS_DIR?.trim()
+    ? path.resolve(process.env.AETHER_MODELS_DIR.trim())
+    : path.resolve(process.cwd(), ".aether-models");
+  return path.join(modelsBase, "weights");
+}
+
+export function getAcquisitionDirs() {
+  const dataDir = getDataDir();
+  const root = path.join(dataDir, "datasets");
+  const raw = path.join(root, "raw");
+  const extracted = path.join(root, "extracted");
+  const finetune = path.join(root, "finetune");
+  const trash = path.join(root, "trash");
+  const quarantine = path.join(root, "quarantine");
+  const backups = path.join(root, "backups");
+  for (const dir of [raw, extracted, finetune, trash, quarantine, backups]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  return { root, raw, extracted, finetune, trash, quarantine, backups };
+}
+
+function computeDirBytes(dirPath: string): number {
+  if (!fs.existsSync(dirPath)) return 0;
+  let total = 0;
+  const stack = [dirPath];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(cur, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      const full = path.join(cur, ent.name);
+      try {
+        if (ent.isDirectory()) stack.push(full);
+        else if (ent.isFile()) total += fs.statSync(full).size;
+      } catch {
+        // Ignore transient file access errors
+      }
+    }
+  }
+  return total;
+}
+
+export function getStorageQuotaMb(): number {
+  const saved = getAppSetting<number>("acquisition_storage_quota_mb");
+  if (typeof saved === "number" && Number.isFinite(saved) && saved >= 50) {
+    return Math.round(saved);
+  }
+  return 2048; // 2 GiB default managed dataset quota
+}
+
+export function setStorageQuotaMb(quotaMb: number): number {
+  const clamped = Math.max(50, Math.min(512_000, Math.round(quotaMb)));
+  setAppSetting("acquisition_storage_quota_mb", clamped);
+  return clamped;
+}
+
+export function getManagedStorageBreakdown(): StorageBreakdownReport {
+  const dataDir = getDataDir();
+  const dirs = getAcquisitionDirs();
+  const knowledgeFiles = path.join(dataDir, "knowledge-files");
+  const modelWeights = getModelsWeightsDir();
+  const dbPath = process.env.AETHER_DB_PATH?.trim()
+    ? path.resolve(process.env.AETHER_DB_PATH.trim())
+    : path.join(dataDir, "aether.db");
+
+  const datasetsRawBytes = computeDirBytes(dirs.raw) + computeDirBytes(dirs.extracted);
+  const datasetsFinetuneBytes = computeDirBytes(dirs.finetune);
+  const datasetsTrashBytes = computeDirBytes(dirs.trash);
+  const knowledgeFilesBytes = computeDirBytes(knowledgeFiles);
+  const modelWeightsBytes = computeDirBytes(modelWeights);
+  const conversationsJsonPath = path.join(dataDir, "conversations.json");
+  const conversationsAndDbBytes =
+    (fs.existsSync(dbPath) ? fs.statSync(dbPath).size : 0) +
+    (fs.existsSync(conversationsJsonPath) ? fs.statSync(conversationsJsonPath).size : 0);
+
+  let diskFreeMb: number | null = null;
+  let diskTotalMb: number | null = null;
+  try {
+    const stat = fs.statfsSync(dataDir);
+    const bsize = Number(stat.bsize || 4096);
+    diskFreeMb = Math.round((Number(stat.bavail) * bsize) / (1024 * 1024));
+    diskTotalMb = Math.round((Number(stat.blocks) * bsize) / (1024 * 1024));
+  } catch {
+    diskFreeMb = null;
+    diskTotalMb = null;
+  }
+
+  return {
+    categories: {
+      datasetsRawBytes,
+      datasetsFinetuneBytes,
+      datasetsTrashBytes,
+      knowledgeFilesBytes,
+      modelWeightsBytes,
+      conversationsAndDbBytes,
+    },
+    totalManagedBytes:
+      datasetsRawBytes +
+      datasetsFinetuneBytes +
+      datasetsTrashBytes +
+      knowledgeFilesBytes +
+      modelWeightsBytes +
+      conversationsAndDbBytes,
+    configuredQuotaMb: getStorageQuotaMb(),
+    diskFreeMb,
+    diskTotalMb,
+    directories: {
+      datasetsRaw: dirs.raw,
+      datasetsExtracted: dirs.extracted,
+      datasetsFinetune: dirs.finetune,
+      datasetsTrash: dirs.trash,
+      datasetsQuarantine: dirs.quarantine,
+      knowledgeFiles,
+      modelWeights,
+      databasePath: dbPath,
+    },
+  };
+}
+
+export function estimateDatasetStorageFit(estimatedBytes: number): {
+  withinQuota: boolean;
+  enoughDiskSpace: boolean;
+  estimatedBytes: number;
+  usedDatasetMb: number;
+  quotaMb: number;
+  diskFreeMb: number | null;
+  reason?: string;
+} {
+  const report = getManagedStorageBreakdown();
+  const usedBytes =
+    report.categories.datasetsRawBytes +
+    report.categories.datasetsFinetuneBytes +
+    report.categories.datasetsTrashBytes;
+  const usedDatasetMb = Number((usedBytes / (1024 * 1024)).toFixed(2));
+  const quotaBytes = report.configuredQuotaMb * 1024 * 1024;
+  const projectedBytes = usedBytes + Math.max(0, estimatedBytes);
+  const withinQuota = projectedBytes <= quotaBytes && estimatedBytes <= MAX_SINGLE_FILE_BYTES;
+  const neededMb = Math.ceil(estimatedBytes / (1024 * 1024)) + 32;
+  const enoughDiskSpace = report.diskFreeMb === null || report.diskFreeMb >= neededMb;
+
+  let reason: string | undefined;
+  if (estimatedBytes > MAX_SINGLE_FILE_BYTES) {
+    reason = `File (${Math.round(estimatedBytes / (1024 * 1024))} MB) exceeds single-file safety cap (${MAX_SINGLE_FILE_BYTES / (1024 * 1024)} MB).`;
+  } else if (projectedBytes > quotaBytes) {
+    reason = `Managed dataset quota exceeded (${usedDatasetMb} MB used + ${Math.ceil(estimatedBytes / (1024 * 1024))} MB > ${report.configuredQuotaMb} MB quota).`;
+  } else if (!enoughDiskSpace) {
+    reason = `Insufficient host disk space (${report.diskFreeMb} MB free, need >= ${neededMb} MB).`;
+  }
+
+  return {
+    withinQuota,
+    enoughDiskSpace,
+    estimatedBytes,
+    usedDatasetMb,
+    quotaMb: report.configuredQuotaMb,
+    diskFreeMb: report.diskFreeMb,
+    reason,
+  };
+}
+
+function computeOfflineHashVector(text: string, dims = 128): number[] {
+  const vec = new Array<number>(dims).fill(0);
+  const tokens = text
+    .toLowerCase()
+    .replace(/[^a-z0-9\u0900-\u097f\s]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 2)
+    .slice(0, 120);
+  for (const tok of tokens) {
+    let h = 2166136261;
+    for (let i = 0; i < tok.length; i++) {
+      h ^= tok.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    const idx = Math.abs(h) % dims;
+    vec[idx] += 1;
+  }
+  const norm = Math.sqrt(vec.reduce((acc, v) => acc + v * v, 0));
+  if (norm === 0) return vec;
+  return vec.map((v) => Number((v / norm).toFixed(4)));
+}
+
+function detectLanguageSimple(text: string): string {
+  if (/[\u0900-\u097F]/.test(text)) return "hi";
+  if (/[\u4E00-\u9FFF]/.test(text)) return "zh";
+  if (/[\u3040-\u30FF]/.test(text)) return "ja";
+  if (/[\u0600-\u06FF]/.test(text)) return "ar";
+  return "en";
+}
+
+function inspectSafetyBufferForMalware(buf: Buffer, fileName: string): { safe: boolean; reason?: string } {
+  const lower = fileName.toLowerCase();
+  if (/\.(exe|dll|so|dylib|bat|cmd|msi|appimage|deb|rpm|scr|vbs|ps1)$/i.test(lower)) {
+    return { safe: false, reason: `Unsafe executable extension rejected: ${fileName}` };
+  }
+  if (buf.byteLength >= 4) {
+    const b0 = buf[0];
+    const b1 = buf[1];
+    const b2 = buf[2];
+    const b3 = buf[3];
+    // MZ (Windows PE), ELF (\x7fELF), Mach-O
+    if (b0 === 0x4d && b1 === 0x5a && !lower.endsWith(".md") && !lower.endsWith(".txt")) {
+      return { safe: false, reason: "Detected Windows PE executable signature (MZ)." };
+    }
+    if (b0 === 0x7f && b1 === 0x45 && b2 === 0x4c && b3 === 0x46) {
+      return { safe: false, reason: "Detected Linux ELF binary signature." };
+    }
+    if (
+      (b0 === 0xfe && b1 === 0xed && b2 === 0xfa && (b3 === 0xce || b3 === 0xcf)) ||
+      (b0 === 0xcf && b1 === 0xfa && b2 === 0xed && b3 === 0xfe)
+    ) {
+      return { safe: false, reason: "Detected Mach-O executable binary signature." };
+    }
+  }
+  return { safe: true };
+}
+
+function computeFileSha256(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash("sha256");
+    const stream = fs.createReadStream(filePath);
+    stream.on("data", (chunk) => hash.update(chunk));
+    stream.on("end", () => resolve(hash.digest("hex")));
+    stream.on("error", reject);
+  });
+}
+
+function safeResolveInDir(baseDir: string, fileName: string): string {
+  const clean = path.basename(fileName).replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 140) || "dataset.bin";
+  const resolved = path.resolve(baseDir, clean);
+  if (!resolved.startsWith(baseDir + path.sep)) {
+    throw new Error(`Unsafe file path resolution blocked for "${fileName}".`);
+  }
+  return resolved;
+}
+
+function parseCsvLine(line: string): string[] {
+  const cells: string[] = [];
+  let current = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === "," && !inQuotes) {
+      cells.push(current);
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  cells.push(current);
+  return cells;
+}
+
+interface NormalizedExtractionCandidate {
+  title: string;
+  instruction: string;
+  inputText: string;
+  outputText: string;
+  contentText: string;
+  metadata?: Record<string, unknown>;
+}
+
+function normalizeStructuredObject(
+  obj: Record<string, unknown>,
+  fallbackTitle: string,
+  index: number
+): NormalizedExtractionCandidate | null {
+  const str = (keys: string[]) => {
+    for (const k of keys) {
+      const v = obj[k];
+      if (typeof v === "string" && v.trim()) return v.trim();
+      if (typeof v === "number" || typeof v === "boolean") return String(v);
+    }
+    return "";
+  };
+
+  let title = str(["title", "act", "subject", "topic", "task_id", "id", "name"]) || `${fallbackTitle} #${index + 1}`;
+  let instruction = str(["instruction", "prompt", "question", "query", "act", "text", "problem"]);
+  let inputText = str(["input", "context", "passage", "setup", "premise"]);
+  let outputText = str(["output", "answer", "response", "completion", "solution", "code", "extract"]);
+
+  // Handle nested SQuAD answers object { text: [...] }
+  if (!outputText && obj.answers && typeof obj.answers === "object") {
+    const ansObj = obj.answers as { text?: unknown };
+    if (Array.isArray(ansObj.text) && ansObj.text.length > 0) {
+      outputText = String(ansObj.text[0] || "").trim();
+    }
+  }
+
+  // Handle chat messages array
+  if (!instruction && Array.isArray(obj.messages)) {
+    const msgs = obj.messages as Array<{ role?: string; content?: string }>;
+    const userMsg = msgs.find((m) => m.role === "user")?.content?.trim();
+    const asstMsg = msgs.find((m) => m.role === "assistant")?.content?.trim();
+    if (userMsg) instruction = userMsg;
+    if (asstMsg) outputText = asstMsg;
+  }
+
+  // Common Crawl CDX record format
+  if (!instruction && typeof obj.url === "string" && typeof obj.timestamp === "string" && typeof obj.filename === "string") {
+    title = `Common Crawl Capture: ${obj.url}`;
+    instruction = `Retrieve web archive metadata for ${obj.url}`;
+    outputText = `URL: ${obj.url} | Capture Timestamp: ${obj.timestamp} | MIME: ${String(obj.mime || "unknown")} | HTTP Status: ${String(obj.status || "200")} | WARC Segment: ${obj.filename}`;
+  }
+
+  // OpenAlex inverted abstract reconstruction if present
+  if (!outputText && obj.abstract_inverted_index && typeof obj.abstract_inverted_index === "object") {
+    const pairs: Array<[number, string]> = [];
+    for (const [w, posArr] of Object.entries(obj.abstract_inverted_index as Record<string, number[]>)) {
+      if (Array.isArray(posArr)) {
+        for (const p of posArr) pairs.push([p, w]);
+      }
+    }
+    pairs.sort((a, b) => a[0] - b[0]);
+    outputText = pairs.map((p) => p[1]).join(" ").trim();
+  }
+
+  const parts = [
+    instruction ? `Instruction/Question: ${instruction}` : "",
+    inputText ? `Context: ${inputText}` : "",
+    outputText ? `Answer/Output: ${outputText}` : "",
+  ].filter(Boolean);
+
+  let contentText = parts.join("\n").trim();
+  if (!contentText) {
+    contentText = JSON.stringify(obj);
+  }
+  contentText = redactSensitiveTokens(contentText.replace(/\0/g, "").replace(/\s+/g, " ").trim());
+  if (contentText.length < 12) return null;
+
+  return {
+    title: title.slice(0, 160),
+    instruction: instruction.slice(0, 4000),
+    inputText: inputText.slice(0, 4000),
+    outputText: outputText.slice(0, 8000),
+    contentText: contentText.slice(0, 12000),
+    metadata: { index },
+  };
+}
+
+function buildRecordRow(
+  dataset: DbOpenDatasetRow,
+  index: number,
+  cand: NormalizedExtractionCandidate
+): DbDatasetRecordRow | null {
+  const inj = detectPromptInjection(cand.contentText.slice(0, 1200));
+  if (inj.detected && inj.risk === "high") {
+    return null;
+  }
+  const contentHash = crypto
+    .createHash("sha256")
+    .update(cand.contentText.toLowerCase())
+    .digest("hex");
+  const qualityScore = Number(
+    Math.min(
+      1,
+      0.55 +
+        (cand.outputText ? 0.2 : 0) +
+        (cand.instruction ? 0.1 : 0) +
+        Math.min(0.15, cand.contentText.length / 2000)
+    ).toFixed(3)
+  );
+  return {
+    id: `drec-${dataset.id.slice(-8)}-${index}-${contentHash.slice(0, 8)}`,
+    datasetId: dataset.id,
+    recordIndex: index,
+    category: dataset.category,
+    title: cand.title,
+    instruction: cand.instruction,
+    inputText: cand.inputText,
+    outputText: cand.outputText,
+    contentText: cand.contentText,
+    language: detectLanguageSimple(cand.contentText),
+    qualityScore,
+    contentHash,
+    metadataJson: JSON.stringify(cand.metadata ?? {}),
+    vectorJson: JSON.stringify(computeOfflineHashVector(`${cand.title} ${cand.contentText}`)),
+    createdAt: Date.now(),
+  };
+}
+
+const activeDownloads = new Map<string, { controller: AbortController; progress: DownloadProgressSnapshot }>();
+
+export function getActiveDatasetDownloadProgress(): DownloadProgressSnapshot[] {
+  return [...activeDownloads.values()].map((v) => v.progress);
+}
+
+async function checkAcquisitionUrlAllowed(rawUrl: string): Promise<{ allowed: boolean; reason?: string }> {
+  if (process.env.AETHER_ALLOW_TEST_LOCALHOST === "1") {
+    try {
+      const u = new URL(rawUrl);
+      if ((u.hostname === "127.0.0.1" || u.hostname === "localhost") && u.protocol === "http:") {
+        return { allowed: true };
+      }
+    } catch {
+      return { allowed: false, reason: "Invalid URL." };
+    }
+  }
+  return validatePublicHttpUrl(rawUrl);
+}
+
+async function streamExtractDatasetFile(
+  dataset: DbOpenDatasetRow,
+  filePath: string
+): Promise<{
+  extractedRecords: number;
+  duplicatesSkipped: number;
+  rejectedRecords: number;
+  fineTuneJsonlPath: string;
+}> {
+  const dirs = getAcquisitionDirs();
+  clearDatasetRecordsForDataset(dataset.id);
+  const fineTunePath = safeResolveInDir(dirs.finetune, `${dataset.id}.jsonl`);
+  const ftStream = fs.createWriteStream(fineTunePath, { encoding: "utf8", mode: 0o600 });
+
+  let extractedRecords = 0;
+  let duplicatesSkipped = 0;
+  let rejectedRecords = 0;
+  let batch: DbDatasetRecordRow[] = [];
+  let recordIdx = 0;
+
+  const flushBatch = () => {
+    if (batch.length === 0) return;
+    const res = insertDatasetRecordsBatch(batch);
+    extractedRecords += res.inserted;
+    duplicatesSkipped += res.duplicatesSkipped;
+    for (const row of batch) {
+      if (row.instruction || row.outputText || row.contentText.length >= 24) {
+        const sftLine = JSON.stringify({
+          messages: [
+            {
+              role: "system",
+              content: `Open-source dataset: ${dataset.title} (${dataset.category}) | License: ${dataset.license}`,
+            },
+            {
+              role: "user",
+              content: row.instruction || row.title,
+            },
+            {
+              role: "assistant",
+              content: row.outputText || row.contentText,
+            },
+          ],
+          metadata: {
+            datasetId: dataset.id,
+            sourceUrl: dataset.sourceUrl,
+            license: dataset.license,
+            version: dataset.version,
+          },
+        });
+        ftStream.write(`${sftLine}\n`);
+      }
+    }
+    batch = [];
+    upsertOpenDataset({
+      ...dataset,
+      status: "ingesting",
+      extractedRecords,
+      duplicatesSkipped,
+      rejectedRecords,
+      updatedAt: Date.now(),
+    });
+  };
+
+  const pushCandidate = (cand: NormalizedExtractionCandidate | null) => {
+    if (!cand) {
+      rejectedRecords++;
+      return;
+    }
+    if (recordIdx >= MAX_RECORDS_PER_DATASET) return;
+    const row = buildRecordRow(dataset, recordIdx++, cand);
+    if (!row) {
+      rejectedRecords++;
+      return;
+    }
+    batch.push(row);
+    if (batch.length >= BATCH_SIZE) {
+      flushBatch();
+    }
+  };
+
+  const fmt = dataset.format.toLowerCase();
+
+  try {
+    // 1. Malware header check on first 64 bytes
+    const fd = fs.openSync(filePath, "r");
+    const headBuf = Buffer.alloc(64);
+    const bytesRead = fs.readSync(fd, headBuf, 0, 64, 0);
+    fs.closeSync(fd);
+    const malwareCheck = inspectSafetyBufferForMalware(headBuf.subarray(0, bytesRead), filePath);
+    if (!malwareCheck.safe) {
+      const qPath = safeResolveInDir(dirs.quarantine, path.basename(filePath));
+      fs.renameSync(filePath, qPath);
+      recordSecurityAudit({
+        category: "action_gate",
+        severity: "high",
+        target: dataset.title,
+        decision: "blocked",
+        reason: malwareCheck.reason || "Unsafe binary quarantined.",
+      });
+      throw new Error(malwareCheck.reason || "Unsafe binary quarantined.");
+    }
+
+    if (fmt === "parquet") {
+      const asyncBuf = await asyncBufferFromFile(filePath);
+      const meta = await parquetMetadataAsync(asyncBuf);
+      const totalRows = Number(meta.num_rows ?? 0);
+      const cap = Math.min(totalRows, MAX_RECORDS_PER_DATASET);
+      for (let start = 0; start < cap; start += PARQUET_BATCH_SIZE) {
+        const end = Math.min(cap, start + PARQUET_BATCH_SIZE);
+        const rows = (await parquetReadObjects({
+          file: asyncBuf,
+          rowStart: start,
+          rowEnd: end,
+        })) as Array<Record<string, unknown>>;
+        for (const obj of rows) {
+          pushCandidate(normalizeStructuredObject(obj, dataset.title, recordIdx));
+        }
+        flushBatch();
+      }
+    } else if (fmt === "zip") {
+      const zipBuf = fs.readFileSync(filePath);
+      const zip = await JSZip.loadAsync(zipBuf);
+      let cumulativeBytes = 0;
+      const entries = Object.values(zip.files).slice(0, 200);
+      for (const entry of entries) {
+        if (entry.dir) continue;
+        const unsafeName = (
+          (entry as unknown as { unsafeOriginalName?: string }).unsafeOriginalName || entry.name
+        ).replace(/\\/g, "/");
+        const normName = entry.name.replace(/\\/g, "/");
+        if (
+          unsafeName.includes("..") ||
+          normName.includes("..") ||
+          unsafeName.includes("\0") ||
+          normName.includes("\0") ||
+          path.isAbsolute(unsafeName) ||
+          path.isAbsolute(normName)
+        ) {
+          rejectedRecords++;
+          recordSecurityAudit({
+            category: "action_gate",
+            severity: "high",
+            target: `${dataset.title}:${normName}`,
+            decision: "blocked",
+            reason: "Zip-slip path traversal archive entry rejected.",
+          });
+          continue;
+        }
+        const entryBuf = await entry.async("nodebuffer");
+        cumulativeBytes += entryBuf.byteLength;
+        if (cumulativeBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
+          throw new Error("ZIP archive exceeded 128 MB uncompressed safety limit (zip-bomb protection).");
+        }
+        const safeCheck = inspectSafetyBufferForMalware(entryBuf, normName);
+        if (!safeCheck.safe) {
+          rejectedRecords++;
+          continue;
+        }
+        if (!/\.(txt|md|json|jsonl|csv|tsv)$/i.test(normName)) continue;
+        const text = entryBuf.toString("utf8");
+        if (/\.jsonl$/i.test(normName)) {
+          for (const line of text.split(/\r?\n/)) {
+            if (!line.trim()) continue;
+            try {
+              const obj = JSON.parse(line) as Record<string, unknown>;
+              pushCandidate(normalizeStructuredObject(obj, path.basename(normName), recordIdx));
+            } catch {
+              rejectedRecords++;
+            }
+          }
+        } else if (/\.json$/i.test(normName)) {
+          try {
+            const parsed = JSON.parse(text) as unknown;
+            const list = Array.isArray(parsed) ? parsed : [parsed];
+            for (const item of list) {
+              if (item && typeof item === "object") {
+                pushCandidate(normalizeStructuredObject(item as Record<string, unknown>, path.basename(normName), recordIdx));
+              }
+            }
+          } catch {
+            rejectedRecords++;
+          }
+        } else if (/\.csv$/i.test(normName)) {
+          const lines = text.split(/\r?\n/).filter((l) => l.trim());
+          if (lines.length >= 2) {
+            const headers = parseCsvLine(lines[0]).map((h) => h.trim().toLowerCase());
+            for (let i = 1; i < lines.length; i++) {
+              const cells = parseCsvLine(lines[i]);
+              const obj: Record<string, unknown> = {};
+              headers.forEach((h, idx) => {
+                obj[h || `col_${idx}`] = cells[idx] ?? "";
+              });
+              pushCandidate(normalizeStructuredObject(obj, path.basename(normName), recordIdx));
+            }
+          }
+        } else {
+          for (let i = 0; i < text.length; i += 1800) {
+            const slice = text.slice(i, i + 1800).trim();
+            if (slice.length >= 20) {
+              pushCandidate({
+                title: `${path.basename(normName)} · Part ${Math.floor(i / 1800) + 1}`,
+                instruction: `Summarize key knowledge from ${path.basename(normName)}`,
+                inputText: "",
+                outputText: slice,
+                contentText: slice,
+              });
+            }
+          }
+        }
+      }
+      flushBatch();
+    } else if (fmt === "json") {
+      const rawJson = fs.readFileSync(filePath, "utf8");
+      const parsed = JSON.parse(rawJson) as unknown;
+      // Handle Wikipedia REST summary JSON, OpenAlex single work JSON, or standard JSON arrays
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (item && typeof item === "object") {
+            pushCandidate(normalizeStructuredObject(item as Record<string, unknown>, dataset.title, recordIdx));
+          }
+        }
+      } else if (parsed && typeof parsed === "object") {
+        const obj = parsed as Record<string, unknown>;
+        const queryObj = obj.query as Record<string, unknown> | undefined;
+        if (queryObj && queryObj.pages && typeof queryObj.pages === "object") {
+          for (const page of Object.values(queryObj.pages as Record<string, Record<string, unknown>>)) {
+            if (!page || typeof page !== "object") continue;
+            const pageTitle = String(page.title || dataset.title);
+            const extract = String(page.extract || "").trim();
+            const fullUrl = String(page.fullurl || dataset.sourceUrl);
+            if (extract.length >= 20) {
+              pushCandidate({
+                title: pageTitle,
+                instruction: `Explain ${pageTitle}`,
+                inputText: fullUrl,
+                outputText: extract,
+                contentText: `${pageTitle}\n${extract}\nSource: ${fullUrl}`,
+                metadata: { sourceUrl: fullUrl, pageId: page.pageid },
+              });
+            }
+          }
+        } else if (Array.isArray(obj.data)) {
+          for (const item of obj.data) {
+            if (item && typeof item === "object") {
+              pushCandidate(normalizeStructuredObject(item as Record<string, unknown>, dataset.title, recordIdx));
+            }
+          }
+        } else if (Array.isArray(obj.rows)) {
+          for (const item of obj.rows) {
+            if (item && typeof item === "object") {
+              pushCandidate(normalizeStructuredObject(item as Record<string, unknown>, dataset.title, recordIdx));
+            }
+          }
+        } else {
+          pushCandidate(normalizeStructuredObject(obj, dataset.title, recordIdx));
+        }
+      }
+      flushBatch();
+    } else if (fmt === "jsonl" || fmt === "gz") {
+      const baseStream =
+        fmt === "gz"
+          ? fs.createReadStream(filePath).pipe(zlib.createGunzip())
+          : fs.createReadStream(filePath, { encoding: "utf8" });
+      const rl = readline.createInterface({ input: baseStream, crlfDelay: Infinity });
+      for await (const line of rl) {
+        if (!line.trim()) continue;
+        try {
+          const parsed = JSON.parse(line) as unknown;
+          if (parsed && typeof parsed === "object") {
+            pushCandidate(normalizeStructuredObject(parsed as Record<string, unknown>, dataset.title, recordIdx));
+          }
+        } catch {
+          rejectedRecords++;
+        }
+        if (recordIdx >= MAX_RECORDS_PER_DATASET) break;
+      }
+      flushBatch();
+    } else if (fmt === "csv" || fmt === "tsv") {
+      const stream = fs.createReadStream(filePath, { encoding: "utf8" });
+      const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+      let headers: string[] | null = null;
+      const isTsv = fmt === "tsv";
+      let bufferLine = "";
+      for await (const rawLine of rl) {
+        if (!headers) {
+          if (!rawLine.trim()) continue;
+          headers = (isTsv ? rawLine.split("\t") : parseCsvLine(rawLine)).map((h) =>
+            h.trim().toLowerCase()
+          );
+          continue;
+        }
+        bufferLine = bufferLine ? `${bufferLine}\n${rawLine}` : rawLine;
+        const quoteCount = (bufferLine.match(/"/g) || []).length;
+        if (!isTsv && quoteCount % 2 === 1) continue; // Multi-line quoted CSV row
+        const line = bufferLine;
+        bufferLine = "";
+        if (!line.trim()) continue;
+        const cells = isTsv ? line.split("\t") : parseCsvLine(line);
+        const obj: Record<string, unknown> = {};
+        headers.forEach((h, idx) => {
+          obj[h || `col_${idx}`] = cells[idx] ?? "";
+        });
+        pushCandidate(normalizeStructuredObject(obj, dataset.title, recordIdx));
+        if (recordIdx >= MAX_RECORDS_PER_DATASET) break;
+      }
+      flushBatch();
+    } else {
+      // TXT / MD / arXiv Atom XML
+      const content = fs.readFileSync(filePath, "utf8");
+      if (content.includes("<entry>") && content.includes("<feed")) {
+        const entries = [...content.matchAll(/<entry>([\s\S]*?)<\/entry>/gi)];
+        for (const m of entries) {
+          const title = (m[1].match(/<title>([\s\S]*?)<\/title>/i)?.[1] || dataset.title)
+            .replace(/\s+/g, " ")
+            .trim();
+          const summary = (m[1].match(/<summary>([\s\S]*?)<\/summary>/i)?.[1] || "")
+            .replace(/\s+/g, " ")
+            .trim();
+          pushCandidate({
+            title,
+            instruction: `Explain the research paper: ${title}`,
+            inputText: "",
+            outputText: summary,
+            contentText: `${title}\n${summary}`,
+          });
+        }
+      } else {
+        // Stream chunk paragraphs in clean 1800-char segments
+        const clean = content.replace(/\r\n/g, "\n").trim();
+        const paragraphs = clean.split(/\n{2,}/);
+        let acc = "";
+        let partNum = 1;
+        for (const p of paragraphs) {
+          const trimmed = p.trim();
+          if (!trimmed) continue;
+          if (acc.length + trimmed.length > 1800 && acc.length >= 200) {
+            pushCandidate({
+              title: `${dataset.title} · Section ${partNum++}`,
+              instruction: `Summarize ${dataset.title} (Section ${partNum - 1})`,
+              inputText: "",
+              outputText: acc.trim(),
+              contentText: acc.trim(),
+            });
+            acc = trimmed;
+          } else {
+            acc = acc ? `${acc}\n\n${trimmed}` : trimmed;
+          }
+          if (recordIdx >= MAX_RECORDS_PER_DATASET) break;
+        }
+        if (acc.trim().length >= 20) {
+          pushCandidate({
+            title: `${dataset.title} · Section ${partNum}`,
+            instruction: `Summarize ${dataset.title} (Section ${partNum})`,
+            inputText: "",
+            outputText: acc.trim(),
+            contentText: acc.trim(),
+          });
+        }
+      }
+      flushBatch();
+    }
+
+    // Write provenance metadata companion file into extracted dir
+    const metaOut = safeResolveInDir(dirs.extracted, `${dataset.id}.meta.json`);
+    fs.writeFileSync(
+      metaOut,
+      JSON.stringify(
+        {
+          datasetId: dataset.id,
+          title: dataset.title,
+          category: dataset.category,
+          version: dataset.version,
+          license: dataset.license,
+          restrictions: dataset.licenseRestrictions,
+          sourceUrl: dataset.sourceUrl,
+          downloadUrl: dataset.downloadUrl,
+          checksumSha256: dataset.checksumSha256,
+          extractedRecords,
+          duplicatesSkipped,
+          rejectedRecords,
+          fineTunePreparedWithoutModifyingModelWeights: true,
+          extractedAt: Date.now(),
+        },
+        null,
+        2
+      ),
+      { encoding: "utf8", mode: 0o600 }
+    );
+  } finally {
+    await new Promise<void>((resolve) => ftStream.end(resolve));
+  }
+
+  return {
+    extractedRecords,
+    duplicatesSkipped,
+    rejectedRecords,
+    fineTuneJsonlPath: fineTunePath,
+  };
+}
+
+export async function queueAndDownloadDataset(params: {
+  sourceId?: string;
+  title?: string;
+  sourceUrl?: string;
+  downloadUrl?: string;
+  format?: string;
+  category?: TrainingDatasetCategory;
+  license?: string;
+  expectedSha256?: string;
+  estimatedBytes?: number;
+  version?: string;
+  waitForCompletion?: boolean;
+}): Promise<{
+  ok: boolean;
+  dataset: DbOpenDatasetRow;
+  job: DbAcquisitionJobRow;
+  duplicateOf?: string | null;
+  error?: string;
+}> {
+  let source: DiscoveredResource | null = null;
+  if (params.sourceId) {
+    const row = getAcquisitionSourceById(params.sourceId);
+    if (row) source = fromDbSourceRow(row);
+  }
+
+  let downloadUrl = (params.downloadUrl || source?.files[0]?.url || "").trim();
+  const sourceUrl = (params.sourceUrl || source?.url || downloadUrl).trim();
+  if (!downloadUrl) {
+    throw new Error("A permitted downloadable file URL is required.");
+  }
+  // If a deferred HF dataset points to its hub page instead of a file, resolve via datasets-server parquet API
+  if (
+    source?.sourceProvider === "huggingface_datasets" &&
+    /^https:\/\/huggingface\.co\/datasets\/[^/]+\/[^/]+\/?$/i.test(downloadUrl)
+  ) {
+    try {
+      const pqResp = await fetch(
+        `https://datasets-server.huggingface.co/parquet?dataset=${encodeURIComponent(source.externalId)}`,
+        {
+          headers: { Accept: "application/json", "User-Agent": "AETHER-Acquisition/2.0" },
+          signal: AbortSignal.timeout(8000),
+        }
+      );
+      if (pqResp.ok) {
+        const pqData = (await pqResp.json()) as { parquet_files?: Array<{ url?: string }> };
+        if (pqData.parquet_files?.[0]?.url) {
+          downloadUrl = pqData.parquet_files[0].url;
+        }
+      }
+    } catch {
+      // Keep original URL if lookup fails
+    }
+  }
+
+  const urlCheck = await checkAcquisitionUrlAllowed(downloadUrl);
+  if (!urlCheck.allowed) {
+    recordSecurityAudit({
+      category: "ssrf",
+      severity: "high",
+      target: downloadUrl,
+      decision: "blocked",
+      reason: urlCheck.reason || "Blocked untrusted dataset download URL.",
+    });
+    throw new Error(urlCheck.reason || "Download URL blocked by SSRF safety policy.");
+  }
+
+  const rawLicense = params.license || source?.license || "unknown";
+  const licDecision = evaluateLicensePolicy(rawLicense, {
+    gated: source?.gatedOrRestricted,
+  });
+  if (!licDecision.allowed) {
+    throw new Error(licDecision.blockReason || `Dataset license "${rawLicense}" is prohibited.`);
+  }
+
+  const estimatedBytes =
+    params.estimatedBytes ?? source?.files[0]?.sizeBytes ?? source?.estimatedBytes ?? 0;
+  const fit = estimateDatasetStorageFit(estimatedBytes);
+  if (!fit.withinQuota || !fit.enoughDiskSpace) {
+    throw new Error(fit.reason || "Storage limit exceeded.");
+  }
+
+  const title = (params.title || source?.title || path.basename(new URL(downloadUrl).pathname) || "Open Dataset").trim();
+  const format = (
+    params.format ||
+    source?.files[0]?.format ||
+    source?.format ||
+    path.extname(new URL(downloadUrl).pathname).replace(".", "") ||
+    "jsonl"
+  ).toLowerCase();
+  const category = params.category || source?.category || classifyDatasetCategory(title);
+  const dirs = getAcquisitionDirs();
+  const now = Date.now();
+  const dsId = `ds-${crypto.createHash("sha256").update(`${downloadUrl}:${now}`).digest("hex").slice(0, 12)}`;
+  const rawFileName =
+    source?.files[0]?.fileName || path.basename(new URL(downloadUrl).pathname) || `${dsId}.${format}`;
+  const storagePath = safeResolveInDir(dirs.raw, `${dsId}-${rawFileName}`);
+
+  const dataset: DbOpenDatasetRow = {
+    id: dsId,
+    sourceId: source?.id || dsId,
+    sourceProvider: source?.sourceProvider || "direct_url",
+    externalId: source?.externalId || dsId,
+    title: title.slice(0, 180),
+    category,
+    version: params.version || source?.version || "1.0",
+    license: licDecision.normalizedLicense,
+    licenseRestrictions: licDecision.restrictions,
+    sourceUrl,
+    downloadUrl,
+    format,
+    storagePath,
+    rawBytes: 0,
+    downloadedBytes: 0,
+    totalBytes: estimatedBytes,
+    extractedRecords: 0,
+    duplicatesSkipped: 0,
+    rejectedRecords: 0,
+    checksumSha256: "",
+    expectedSha256: (params.expectedSha256 || source?.files[0]?.sha256 || source?.checksum || "").toLowerCase(),
+    checksumVerified: false,
+    etag: "",
+    resumeSupported: false,
+    status: "queued",
+    fineTuneJsonlPath: "",
+    duplicateOf: null,
+    errorMessage: null,
+    metadataJson: JSON.stringify({
+      commercialAllowed: licDecision.commercialAllowed,
+      originalSourceTitle: source?.title,
+    }),
+    deletedAt: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  upsertOpenDataset(dataset);
+
+  const job: DbAcquisitionJobRow = {
+    id: `ajob-${dsId}`,
+    jobType: "dataset_download",
+    targetId: dsId,
+    title: dataset.title,
+    status: "queued",
+    progressPercent: 0,
+    downloadedBytes: 0,
+    totalBytes: estimatedBytes,
+    recordsProcessed: 0,
+    attempts: 0,
+    maxAttempts: 3,
+    errorMessage: null,
+    payloadJson: JSON.stringify({ datasetId: dsId }),
+    createdAt: now,
+    updatedAt: now,
+  };
+  upsertAcquisitionJob(job);
+
+  if (params.waitForCompletion) {
+    return executeDatasetDownloadAndIngest(dataset.id, job.id);
+  }
+  void executeDatasetDownloadAndIngest(dataset.id, job.id);
+  return { ok: true, dataset, job };
+}
+
+export async function executeDatasetDownloadAndIngest(
+  datasetId: string,
+  jobId?: string
+): Promise<{
+  ok: boolean;
+  dataset: DbOpenDatasetRow;
+  job: DbAcquisitionJobRow;
+  duplicateOf?: string | null;
+  error?: string;
+}> {
+  let dataset = getOpenDatasetById(datasetId);
+  if (!dataset) {
+    throw new Error(`Dataset '${datasetId}' not found.`);
+  }
+  if (activeDownloads.has(datasetId)) {
+    throw new Error(`Download already active for '${dataset.title}'.`);
+  }
+
+  const resolvedJobId = jobId || `ajob-${datasetId}`;
+  const existingJobs = listAcquisitionJobs(200).find((j) => j.id === resolvedJobId);
+  let job: DbAcquisitionJobRow = existingJobs ?? {
+    id: resolvedJobId,
+    jobType: "dataset_download",
+    targetId: datasetId,
+    title: dataset.title,
+    status: "running",
+    progressPercent: 0,
+    downloadedBytes: dataset.downloadedBytes,
+    totalBytes: dataset.totalBytes,
+    recordsProcessed: 0,
+    attempts: 0,
+    maxAttempts: 3,
+    errorMessage: null,
+    payloadJson: JSON.stringify({ datasetId }),
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+
+  const controller = new AbortController();
+  const partPath = `${dataset.storagePath}.part`;
+  const existingPartSize = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
+  const canResume = existingPartSize > 0;
+
+  const progress: DownloadProgressSnapshot = {
+    datasetId,
+    active: true,
+    downloadedBytes: existingPartSize,
+    totalBytes: dataset.totalBytes,
+    percent:
+      dataset.totalBytes > 0 ? Math.min(99, Math.round((existingPartSize / dataset.totalBytes) * 100)) : 0,
+    speedMbps: 0,
+    resumed: canResume,
+    stage: "downloading",
+  };
+  activeDownloads.set(datasetId, { controller, progress });
+
+  job = {
+    ...job,
+    status: "running",
+    attempts: job.attempts + 1,
+    errorMessage: null,
+    updatedAt: Date.now(),
+  };
+  upsertAcquisitionJob(job);
+
+  dataset = {
+    ...dataset,
+    status: "downloading",
+    errorMessage: null,
+    updatedAt: Date.now(),
+  };
+  upsertOpenDataset(dataset);
+
+  try {
+    const headers: Record<string, string> = {
+      "User-Agent": "AETHER-Acquisition/1.0",
+    };
+    if (canResume) {
+      headers.Range = `bytes=${existingPartSize}-`;
+    }
+    const resp = await fetch(dataset.downloadUrl, {
+      headers,
+      redirect: "follow",
+      signal: controller.signal,
+    });
+    if (!resp.ok || !resp.body) {
+      throw new Error(`HTTP ${resp.status} while downloading ${dataset.downloadUrl}`);
+    }
+
+    const isResumed = canResume && resp.status === 206;
+    if (!isResumed && existingPartSize > 0) {
+      fs.rmSync(partPath, { force: true });
+      progress.downloadedBytes = 0;
+      progress.resumed = false;
+    }
+
+    const acceptRanges = (resp.headers.get("accept-ranges") || "").toLowerCase();
+    const etag = resp.headers.get("etag") || dataset.etag || "";
+    const contentLen = Number(resp.headers.get("content-length") || 0);
+    const resolvedTotal = isResumed
+      ? progress.downloadedBytes + contentLen
+      : contentLen || dataset.totalBytes;
+
+    if (resolvedTotal > MAX_SINGLE_FILE_BYTES) {
+      controller.abort();
+      throw new Error(
+        `Remote dataset (${Math.round(resolvedTotal / (1024 * 1024))} MB) exceeds ${MAX_SINGLE_FILE_BYTES / (1024 * 1024)} MB safety limit.`
+      );
+    }
+
+    const writeStream = fs.createWriteStream(partPath, {
+      flags: isResumed ? "a" : "w",
+      mode: 0o600,
+    });
+    const reader = resp.body.getReader();
+    const startedAt = Date.now();
+    const startBytes = progress.downloadedBytes;
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+
+        if (progress.downloadedBytes + value.byteLength > MAX_SINGLE_FILE_BYTES) {
+          throw new Error("Stream exceeded single-file download safety limit.");
+        }
+
+        await new Promise<void>((resolve, reject) => {
+          const ok = writeStream.write(value, (err) => (err ? reject(err) : resolve()));
+          if (!ok) writeStream.once("drain", resolve);
+        });
+
+        progress.downloadedBytes += value.byteLength;
+        progress.totalBytes = Math.max(resolvedTotal, progress.downloadedBytes);
+        progress.percent =
+          progress.totalBytes > 0
+            ? Math.min(95, Math.round((progress.downloadedBytes / progress.totalBytes) * 100))
+            : 50;
+        const elapsed = Math.max(0.15, (Date.now() - startedAt) / 1000);
+        progress.speedMbps = Number(
+          (((progress.downloadedBytes - startBytes) * 8) / (elapsed * 1024 * 1024)).toFixed(2)
+        );
+      }
+    } finally {
+      await new Promise<void>((resolve) => writeStream.end(resolve));
+    }
+
+    const rawBytes = fs.statSync(partPath).size;
+    progress.stage = "verifying";
+    dataset = {
+      ...dataset,
+      status: "verifying",
+      rawBytes,
+      downloadedBytes: rawBytes,
+      totalBytes: rawBytes,
+      etag,
+      resumeSupported: acceptRanges.includes("bytes") || resp.status === 206,
+      updatedAt: Date.now(),
+    };
+    upsertOpenDataset(dataset);
+
+    const sha256 = await computeFileSha256(partPath);
+    if (dataset.expectedSha256 && sha256 !== dataset.expectedSha256) {
+      fs.rmSync(partPath, { force: true });
+      throw new Error(
+        `SHA-256 checksum mismatch (got ${sha256.slice(0, 14)}..., expected ${dataset.expectedSha256.slice(0, 14)}...).`
+      );
+    }
+
+    fs.renameSync(partPath, dataset.storagePath);
+    const dupMatch = findOpenDatasetByChecksum(sha256, dataset.id);
+
+    progress.stage = "extracting";
+    dataset = {
+      ...dataset,
+      checksumSha256: sha256,
+      checksumVerified: true,
+      duplicateOf: dupMatch ? dupMatch.id : null,
+      status: "ingesting",
+      updatedAt: Date.now(),
+    };
+    upsertOpenDataset(dataset);
+
+    const extracted = await streamExtractDatasetFile(dataset, dataset.storagePath);
+    dataset = {
+      ...dataset,
+      status: "ready",
+      extractedRecords: extracted.extractedRecords,
+      duplicatesSkipped: extracted.duplicatesSkipped,
+      rejectedRecords: extracted.rejectedRecords,
+      fineTuneJsonlPath: extracted.fineTuneJsonlPath,
+      updatedAt: Date.now(),
+    };
+    upsertOpenDataset(dataset);
+
+    progress.active = false;
+    progress.percent = 100;
+    progress.stage = "completed";
+
+    job = {
+      ...job,
+      status: "completed",
+      progressPercent: 100,
+      downloadedBytes: rawBytes,
+      totalBytes: rawBytes,
+      recordsProcessed: extracted.extractedRecords,
+      updatedAt: Date.now(),
+    };
+    upsertAcquisitionJob(job);
+
+    return {
+      ok: true,
+      dataset,
+      job,
+      duplicateOf: dataset.duplicateOf,
+    };
+  } catch (err) {
+    const aborted = controller.signal.aborted;
+    const msg = aborted
+      ? "Download paused by user (partial file kept for resume)."
+      : err instanceof Error
+      ? err.message
+      : "Dataset download/ingestion failed.";
+    progress.active = false;
+    progress.stage = aborted ? "paused" : "failed";
+
+    const partBytes = fs.existsSync(partPath) ? fs.statSync(partPath).size : dataset.downloadedBytes;
+    dataset = {
+      ...dataset,
+      status: aborted ? "paused" : "failed",
+      downloadedBytes: partBytes,
+      errorMessage: msg,
+      updatedAt: Date.now(),
+    };
+    upsertOpenDataset(dataset);
+
+    job = {
+      ...job,
+      status: aborted ? "paused" : "failed",
+      downloadedBytes: partBytes,
+      errorMessage: msg,
+      updatedAt: Date.now(),
+    };
+    upsertAcquisitionJob(job);
+
+    return { ok: false, dataset, job, error: msg };
+  } finally {
+    activeDownloads.delete(datasetId);
+  }
+}
+
+export function pauseDatasetDownload(datasetId: string): { paused: boolean; dataset: DbOpenDatasetRow | null } {
+  const active = activeDownloads.get(datasetId);
+  if (active) {
+    active.controller.abort();
+    return { paused: true, dataset: getOpenDatasetById(datasetId) };
+  }
+  const ds = getOpenDatasetById(datasetId);
+  if (ds && (ds.status === "queued" || ds.status === "downloading")) {
+    upsertOpenDataset({ ...ds, status: "paused", updatedAt: Date.now() });
+    return { paused: true, dataset: getOpenDatasetById(datasetId) };
+  }
+  return { paused: false, dataset: ds };
+}
+
+export async function resumeOrRetryDataset(
+  datasetId: string,
+  waitForCompletion = false
+): Promise<{
+  ok: boolean;
+  dataset: DbOpenDatasetRow;
+  job: DbAcquisitionJobRow;
+  error?: string;
+}> {
+  const ds = getOpenDatasetById(datasetId);
+  if (!ds) throw new Error(`Dataset '${datasetId}' not found.`);
+  if (waitForCompletion) {
+    return executeDatasetDownloadAndIngest(datasetId);
+  }
+  const existingJob = listAcquisitionJobs(200).find((j) => j.targetId === datasetId);
+  const job: DbAcquisitionJobRow = existingJob ?? {
+    id: `ajob-${datasetId}`,
+    jobType: "dataset_download",
+    targetId: datasetId,
+    title: ds.title,
+    status: "queued",
+    progressPercent: ds.totalBytes > 0 ? Math.round((ds.downloadedBytes / ds.totalBytes) * 100) : 0,
+    downloadedBytes: ds.downloadedBytes,
+    totalBytes: ds.totalBytes,
+    recordsProcessed: ds.extractedRecords,
+    attempts: 0,
+    maxAttempts: 3,
+    errorMessage: null,
+    payloadJson: JSON.stringify({ datasetId }),
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  upsertAcquisitionJob({ ...job, status: "queued", updatedAt: Date.now() });
+  void executeDatasetDownloadAndIngest(datasetId, job.id);
+  return { ok: true, dataset: ds, job };
+}
+
+export async function ingestUploadedDatasetFile(params: {
+  fileName: string;
+  contentText?: string;
+  base64Data?: string;
+  category?: TrainingDatasetCategory;
+  license?: string;
+  sourceUrl?: string;
+}): Promise<DbOpenDatasetRow> {
+  const cleanName = path.basename(params.fileName.trim() || "dataset.jsonl");
+  const buf = params.base64Data
+    ? Buffer.from(params.base64Data, "base64")
+    : Buffer.from(params.contentText ?? "", "utf8");
+  if (buf.byteLength === 0) {
+    throw new Error("Uploaded dataset payload cannot be empty.");
+  }
+
+  const safety = inspectSafetyBufferForMalware(buf, cleanName);
+  if (!safety.safe) {
+    throw new Error(safety.reason || "Unsafe uploaded file rejected.");
+  }
+
+  const lic = evaluateLicensePolicy(params.license || "CC0-1.0 / Public Domain");
+  if (!lic.allowed) {
+    throw new Error(lic.blockReason || "License restricted.");
+  }
+
+  const dirs = getAcquisitionDirs();
+  const sha256 = crypto.createHash("sha256").update(buf).digest("hex");
+  const dupMatch = findOpenDatasetByChecksum(sha256);
+  const now = Date.now();
+  const dsId = `ds-local-${sha256.slice(0, 12)}-${now.toString(36)}`;
+  const destPath = safeResolveInDir(dirs.raw, `${dsId}-${cleanName}`);
+  fs.writeFileSync(destPath, buf, { mode: 0o600 });
+
+  const format = path.extname(cleanName).replace(".", "").toLowerCase() || "jsonl";
+  let ds: DbOpenDatasetRow = {
+    id: dsId,
+    sourceId: dsId,
+    sourceProvider: "local_import",
+    externalId: cleanName,
+    title: cleanName,
+    category: params.category || classifyDatasetCategory(cleanName),
+    version: "local-1.0",
+    license: lic.normalizedLicense,
+    licenseRestrictions: lic.restrictions,
+    sourceUrl: params.sourceUrl || `local://${cleanName}`,
+    downloadUrl: `local://${cleanName}`,
+    format,
+    storagePath: destPath,
+    rawBytes: buf.byteLength,
+    downloadedBytes: buf.byteLength,
+    totalBytes: buf.byteLength,
+    extractedRecords: 0,
+    duplicatesSkipped: 0,
+    rejectedRecords: 0,
+    checksumSha256: sha256,
+    expectedSha256: sha256,
+    checksumVerified: true,
+    etag: "",
+    resumeSupported: false,
+    status: "ingesting",
+    fineTuneJsonlPath: "",
+    duplicateOf: dupMatch ? dupMatch.id : null,
+    errorMessage: null,
+    metadataJson: JSON.stringify({ commercialAllowed: lic.commercialAllowed }),
+    deletedAt: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  upsertOpenDataset(ds);
+
+  const extracted = await streamExtractDatasetFile(ds, destPath);
+  ds = {
+    ...ds,
+    status: "ready",
+    extractedRecords: extracted.extractedRecords,
+    duplicatesSkipped: extracted.duplicatesSkipped,
+    rejectedRecords: extracted.rejectedRecords,
+    fineTuneJsonlPath: extracted.fineTuneJsonlPath,
+    updatedAt: Date.now(),
+  };
+  upsertOpenDataset(ds);
+  return ds;
+}
+
+export function softDeleteDataset(datasetId: string): DbOpenDatasetRow {
+  const ds = getOpenDatasetById(datasetId);
+  if (!ds) throw new Error(`Dataset '${datasetId}' not found.`);
+  pauseDatasetDownload(datasetId);
+  const dirs = getAcquisitionDirs();
+  let newStoragePath = ds.storagePath;
+  if (ds.storagePath && fs.existsSync(ds.storagePath)) {
+    const trashTarget = safeResolveInDir(dirs.trash, path.basename(ds.storagePath));
+    fs.renameSync(ds.storagePath, trashTarget);
+    newStoragePath = trashTarget;
+  }
+  const updated: DbOpenDatasetRow = {
+    ...ds,
+    storagePath: newStoragePath,
+    status: "deleted",
+    deletedAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  upsertOpenDataset(updated);
+  return updated;
+}
+
+export function restoreDeletedDataset(datasetId: string): DbOpenDatasetRow {
+  const ds = getOpenDatasetById(datasetId);
+  if (!ds) throw new Error(`Dataset '${datasetId}' not found.`);
+  const dirs = getAcquisitionDirs();
+  let restoredPath = ds.storagePath;
+  if (ds.storagePath && fs.existsSync(ds.storagePath)) {
+    const rawTarget = safeResolveInDir(dirs.raw, path.basename(ds.storagePath));
+    fs.renameSync(ds.storagePath, rawTarget);
+    restoredPath = rawTarget;
+  }
+  const restoredStatus: DbOpenDatasetRow["status"] =
+    ds.extractedRecords > 0 ? "ready" : ds.downloadedBytes > 0 ? "paused" : "discovered";
+  const updated: DbOpenDatasetRow = {
+    ...ds,
+    storagePath: restoredPath,
+    status: restoredStatus,
+    deletedAt: null,
+    updatedAt: Date.now(),
+  };
+  upsertOpenDataset(updated);
+  return updated;
+}
+
+export function purgeDatasetPermanently(datasetId: string): { deleted: boolean; freedBytes: number } {
+  const ds = getOpenDatasetById(datasetId);
+  if (!ds) return { deleted: false, freedBytes: 0 };
+  pauseDatasetDownload(datasetId);
+  let freedBytes = 0;
+  const dirs = getAcquisitionDirs();
+  const candidates = [
+    ds.storagePath,
+    ds.storagePath ? `${ds.storagePath}.part` : "",
+    ds.fineTuneJsonlPath,
+    path.join(dirs.extracted, `${ds.id}.meta.json`),
+  ].filter(Boolean);
+  for (const p of candidates) {
+    const resolved = path.resolve(p);
+    if (resolved.startsWith(dirs.root + path.sep) && fs.existsSync(resolved)) {
+      try {
+        freedBytes += fs.statSync(resolved).size;
+        fs.rmSync(resolved, { force: true });
+      } catch {
+        // Ignore removal error
+      }
+    }
+  }
+  const deleted = permanentlyDeleteOpenDataset(datasetId);
+  return { deleted, freedBytes };
+}
+
+export async function checkAndApplyDatasetUpdate(datasetId: string): Promise<{
+  updated: boolean;
+  reason: string;
+  dataset: DbOpenDatasetRow;
+}> {
+  const ds = getOpenDatasetById(datasetId);
+  if (!ds) throw new Error(`Dataset '${datasetId}' not found.`);
+  if (!ds.downloadUrl.startsWith("http")) {
+    return { updated: false, reason: "Local import has no remote upstream URL.", dataset: ds };
+  }
+  const headResp = await fetch(ds.downloadUrl, {
+    method: "HEAD",
+    redirect: "follow",
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!headResp.ok) {
+    return { updated: false, reason: `Remote HEAD returned HTTP ${headResp.status}.`, dataset: ds };
+  }
+  const remoteEtag = headResp.headers.get("etag") || "";
+  const remoteLen = Number(headResp.headers.get("content-length") || 0);
+  const changed =
+    (remoteEtag && ds.etag && remoteEtag !== ds.etag) ||
+    (remoteLen > 0 && ds.rawBytes > 0 && remoteLen !== ds.rawBytes);
+  if (!changed) {
+    return {
+      updated: false,
+      reason: "Dataset matches remote ETag and byte size; already up to date.",
+      dataset: ds,
+    };
+  }
+  if (ds.storagePath && fs.existsSync(ds.storagePath)) {
+    fs.rmSync(ds.storagePath, { force: true });
+  }
+  const res = await resumeOrRetryDataset(datasetId, true);
+  return {
+    updated: res.ok,
+    reason: res.ok ? "Upstream dataset updated and re-ingested cleanly." : res.error || "Update failed.",
+    dataset: res.dataset,
+  };
+}
+
+export function exportDatasetFineTuneJsonl(datasetId: string): {
+  fileName: string;
+  jsonl: string;
+} {
+  const ds = getOpenDatasetById(datasetId);
+  if (!ds) throw new Error(`Dataset '${datasetId}' not found.`);
+  if (ds.fineTuneJsonlPath && fs.existsSync(ds.fineTuneJsonlPath)) {
+    return {
+      fileName: `${ds.id}-finetune.jsonl`,
+      jsonl: fs.readFileSync(ds.fineTuneJsonlPath, "utf8"),
+    };
+  }
+  const records = listDatasetRecordsByDataset(datasetId, 0, 200);
+  const jsonl = records
+    .map((r) =>
+      JSON.stringify({
+        messages: [
+          { role: "system", content: `Dataset: ${ds.title} | License: ${ds.license}` },
+          { role: "user", content: r.instruction || r.title },
+          { role: "assistant", content: r.outputText || r.contentText },
+        ],
+      })
+    )
+    .join("\n");
+  return { fileName: `${ds.id}-finetune.jsonl`, jsonl };
+}
+
+export function exportOpenDatasetsCatalogBackup(): string {
+  const datasets = listOpenDatasets({ includeDeleted: true, limit: 200 }).map((d) => ({
+    ...d,
+    sampleRecords: listDatasetRecordsByDataset(d.id, 0, 25),
+  }));
+  return JSON.stringify(
+    {
+      schema: "aether-open-datasets-backup-v1",
+      exportedAt: Date.now(),
+      weightsModified: false,
+      datasets,
+    },
+    null,
+    2
+  );
+}
+
+export async function recoverAcquisitionQueueOnStartup(): Promise<{
+  interruptedDatasetsMarkedPaused: number;
+  autoResumed: number;
+}> {
+  const all = listOpenDatasets({ includeDeleted: true, limit: 200 });
+  let interruptedDatasetsMarkedPaused = 0;
+  for (const ds of all) {
+    if (ds.status === "downloading" || ds.status === "verifying" || ds.status === "ingesting") {
+      upsertOpenDataset({
+        ...ds,
+        status: "paused",
+        errorMessage: "Interrupted by server restart — ready to resume from partial file.",
+        updatedAt: Date.now(),
+      });
+      interruptedDatasetsMarkedPaused++;
+    }
+  }
+  const jobs = listAcquisitionJobs(100);
+  let autoResumed = 0;
+  for (const j of jobs) {
+    if (j.status === "running") {
+      upsertAcquisitionJob({
+        ...j,
+        status: "paused",
+        errorMessage: "Interrupted by restart; click Resume to continue.",
+        updatedAt: Date.now(),
+      });
+    } else if (j.status === "queued" && j.attempts < j.maxAttempts) {
+      autoResumed++;
+      void resumeOrRetryDataset(j.targetId, false).catch(() => {});
+    }
+  }
+  return { interruptedDatasetsMarkedPaused, autoResumed };
+}
+
+export function getTrainingLibraryOverview() {
+  const datasets = listOpenDatasets({ includeDeleted: false, limit: 200 });
+  const deleted = listOpenDatasets({ includeDeleted: true, limit: 200 }).filter(
+    (d) => d.status === "deleted"
+  );
+  const categories: Record<string, { datasets: number; records: number; bytes: number }> = {
+    qa: { datasets: 0, records: 0, bytes: 0 },
+    instruction: { datasets: 0, records: 0, bytes: 0 },
+    educational: { datasets: 0, records: 0, bytes: 0 },
+    reasoning_math: { datasets: 0, records: 0, bytes: 0 },
+    programming: { datasets: 0, records: 0, bytes: 0 },
+    multilingual: { datasets: 0, records: 0, bytes: 0 },
+    scientific_research: { datasets: 0, records: 0, bytes: 0 },
+    web_docs: { datasets: 0, records: 0, bytes: 0 },
+  };
+  let totalRecords = 0;
+  let totalBytes = 0;
+  for (const ds of datasets) {
+    const cat = categories[ds.category] ?? categories.web_docs;
+    cat.datasets++;
+    cat.records += ds.extractedRecords;
+    cat.bytes += ds.rawBytes;
+    totalRecords += ds.extractedRecords;
+    totalBytes += ds.rawBytes;
+  }
+  return {
+    datasets,
+    deletedDatasets: deleted,
+    categories,
+    totalDatasets: datasets.length,
+    totalRecords,
+    totalBytes,
+    activeDownloads: getActiveDatasetDownloadProgress(),
+    jobs: listAcquisitionJobs(50),
+    storage: getManagedStorageBreakdown(),
+  };
+}

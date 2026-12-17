@@ -1,0 +1,1671 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  ArchiveRestore,
+  CheckCircle2,
+  Cpu,
+  Database,
+  Download,
+  ExternalLink,
+  FileCode2,
+  FileUp,
+  FolderArchive,
+  HardDrive,
+  Layers,
+  Loader2,
+  Pause,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react";
+import { authFetch } from "../utils/apiClient";
+
+type AcquisitionSubTab = "discover" | "datasets" | "models" | "storage";
+
+interface DiscoveredFileEntry {
+  url: string;
+  fileName: string;
+  format: string;
+  sizeBytes: number;
+  sha256?: string;
+}
+
+interface DiscoveredResource {
+  id: string;
+  sourceProvider: string;
+  resourceType: string;
+  externalId: string;
+  title: string;
+  description: string;
+  category: string;
+  url: string;
+  files: DiscoveredFileEntry[];
+  version: string;
+  license: string;
+  licenseVerified: boolean;
+  commercialAllowed: boolean;
+  restrictions: string;
+  format: string;
+  runtime: string;
+  estimatedBytes: number;
+  checksum: string;
+  gatedOrRestricted: boolean;
+  tags: string[];
+  discoveredAt: number;
+}
+
+interface OpenDatasetRow {
+  id: string;
+  sourceId: string;
+  sourceProvider: string;
+  externalId: string;
+  title: string;
+  category: string;
+  version: string;
+  license: string;
+  licenseRestrictions: string;
+  sourceUrl: string;
+  downloadUrl: string;
+  format: string;
+  rawBytes: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  extractedRecords: number;
+  duplicatesSkipped: number;
+  rejectedRecords: number;
+  checksumSha256: string;
+  checksumVerified: boolean;
+  resumeSupported: boolean;
+  status: string;
+  fineTuneJsonlPath: string;
+  duplicateOf: string | null;
+  errorMessage: string | null;
+  deletedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+interface DatasetRecordRow {
+  id: string;
+  datasetId: string;
+  recordIndex: number;
+  category: string;
+  title: string;
+  instruction: string;
+  inputText: string;
+  outputText: string;
+  contentText: string;
+  language: string;
+  qualityScore: number;
+}
+
+interface CatalogedModel {
+  id: string;
+  sourceProvider: string;
+  repoId: string;
+  name: string;
+  architecture: string;
+  parameterCount: string;
+  quantization: string;
+  format: "GGUF" | "MLC-WebGPU" | "Safetensors" | "ONNX" | "Other";
+  supportedRuntime: string;
+  license: string;
+  usageRestrictions: string;
+  downloadBytes: number;
+  minRamMb: number;
+  minStorageMb: number;
+  languages: string[];
+  capabilities: string[];
+  isCompatibleHost: boolean;
+  compatibilityReason: string;
+  downloadUrl: string;
+  fileName: string;
+  sha256: string;
+  status: string;
+  localModelId: string | null;
+}
+
+interface DownloadProgressItem {
+  datasetId: string;
+  title: string;
+  active: boolean;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  speedMbps: number;
+  resumed: boolean;
+  stage: string;
+}
+
+interface AcquisitionJobRow {
+  id: string;
+  jobType: string;
+  targetId: string;
+  title: string;
+  status: string;
+  progressPercent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  recordsProcessed: number;
+  attempts: number;
+  errorMessage: string | null;
+  updatedAt: number;
+}
+
+interface StorageBreakdown {
+  categories: {
+    datasetsRawBytes: number;
+    datasetsFinetuneBytes: number;
+    datasetsTrashBytes: number;
+    knowledgeFilesBytes: number;
+    modelWeightsBytes: number;
+    conversationsAndDbBytes: number;
+  };
+  totalManagedBytes: number;
+  configuredQuotaMb: number;
+  diskFreeMb: number;
+  diskTotalMb: number;
+}
+
+interface OverviewPayload {
+  ok: boolean;
+  sources: DiscoveredResource[];
+  library: {
+    datasets: OpenDatasetRow[];
+    deletedDatasets: OpenDatasetRow[];
+    categories: Record<string, { datasets: number; records: number; bytes: number }>;
+    totalDatasets: number;
+    totalRecords: number;
+    totalBytes: number;
+    activeDownloads: DownloadProgressItem[];
+    jobs: AcquisitionJobRow[];
+    storage: StorageBreakdown;
+  };
+  models: CatalogedModel[];
+  hostHardware: {
+    totalRamMb: number;
+    freeRamMb: number;
+    freeDiskMb: number;
+    runtimeAvailable: boolean;
+    activeLocalModelId: string | null;
+    activeLocalModelName: string | null;
+  };
+  quotaMb: number;
+}
+
+interface RagQueryResponse {
+  ok: boolean;
+  query: string;
+  savedKnowledgeHits: Array<{ entry: { id: string; title: string; domain: string }; score: number }>;
+  datasetHits: Array<{
+    record: DatasetRecordRow;
+    datasetTitle: string;
+    datasetLicense: string;
+    datasetUrl: string;
+    score: number;
+  }>;
+  synthesis?: {
+    ok: boolean;
+    reply?: string;
+    activeProvider?: string;
+    activeModel?: string;
+    runtime?: string;
+    error?: string;
+  } | null;
+}
+
+const PROVIDERS = [
+  { id: "all", label: "All Sources" },
+  { id: "huggingface_datasets", label: "Hugging Face" },
+  { id: "github", label: "GitHub" },
+  { id: "wikimedia", label: "Wikimedia" },
+  { id: "common_crawl", label: "Common Crawl" },
+  { id: "openalex", label: "OpenAlex" },
+  { id: "arxiv", label: "arXiv" },
+  { id: "gutenberg", label: "Gutenberg" },
+  { id: "official_docs", label: "Official Docs" },
+];
+
+const CATEGORIES = [
+  { id: "all", label: "All Categories" },
+  { id: "qa", label: "Q&A" },
+  { id: "instruction", label: "Instruction" },
+  { id: "educational", label: "Educational" },
+  { id: "reasoning_math", label: "Reasoning & Math" },
+  { id: "programming", label: "Programming" },
+  { id: "multilingual", label: "Multilingual" },
+  { id: "scientific_research", label: "Scientific Research" },
+  { id: "web_docs", label: "Web & Docs" },
+];
+
+function fmtBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${bytes} B`;
+}
+
+function fmtNum(n: number): string {
+  return Number.isFinite(n) ? n.toLocaleString() : "0";
+}
+
+interface AcquisitionManagerViewProps {
+  onSendPromptToChat?: (promptText: string) => void;
+  onOpenModelsTab?: () => void;
+}
+
+export const AcquisitionManagerView: React.FC<AcquisitionManagerViewProps> = ({
+  onSendPromptToChat,
+  onOpenModelsTab,
+}) => {
+  const [subTab, setSubTab] = useState<AcquisitionSubTab>("discover");
+  const [overview, setOverview] = useState<OverviewPayload | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+
+  // Discover state
+  const [discoverQuery, setDiscoverQuery] = useState("instruction math coding");
+  const [providerFilter, setProviderFilter] = useState("all");
+  const [selectedSourceIds, setSelectedSourceIds] = useState<Set<string>>(new Set());
+  const [customUrl, setCustomUrl] = useState("");
+  const [customTitle, setCustomTitle] = useState("");
+  const [customLicense, setCustomLicense] = useState("MIT");
+  const [customCategory, setCustomCategory] = useState("instruction");
+
+  // Datasets state
+  const [categoryFilter, setCategoryFilter] = useState("all");
+  const [showTrash, setShowTrash] = useState(false);
+  const [inspectingDataset, setInspectingDataset] = useState<{
+    dataset: OpenDatasetRow;
+    records: DatasetRecordRow[];
+  } | null>(null);
+  const [ragQuery, setRagQuery] = useState("");
+  const [ragResult, setRagResult] = useState<RagQueryResponse | null>(null);
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Models state
+  const [modelSearchQuery, setModelSearchQuery] = useState("qwen");
+  const [modelFormatFilter, setModelFormatFilter] = useState<"all" | "GGUF" | "MLC-WebGPU" | "Safetensors">("all");
+  const [pendingApprovalModel, setPendingApprovalModel] = useState<CatalogedModel | null>(null);
+
+  // Quota state
+  const [quotaInputMb, setQuotaInputMb] = useState("4096");
+
+  const loadOverview = useCallback(async () => {
+    try {
+      const resp = await authFetch("/api/acquisition/overview");
+      const data = (await resp.json()) as OverviewPayload & { error?: string };
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || "Failed to load acquisition system state.");
+      }
+      setOverview(data);
+      setQuotaInputMb(String(data.quotaMb || 4096));
+    } catch (err) {
+      setNotice({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Failed to load acquisition overview.",
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadOverview();
+  }, [loadOverview]);
+
+  useEffect(() => {
+    const hasActive = (overview?.library.activeDownloads.length ?? 0) > 0;
+    if (!hasActive) return;
+    const timer = window.setInterval(() => {
+      void loadOverview();
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [overview?.library.activeDownloads.length, loadOverview]);
+
+  const filteredSources = useMemo(() => {
+    const list = overview?.sources ?? [];
+    if (providerFilter === "all") return list;
+    return list.filter((s) => s.sourceProvider === providerFilter);
+  }, [overview?.sources, providerFilter]);
+
+  const filteredDatasets = useMemo(() => {
+    const list = showTrash
+      ? overview?.library.deletedDatasets ?? []
+      : overview?.library.datasets ?? [];
+    if (categoryFilter === "all") return list;
+    return list.filter((d) => d.category === categoryFilter);
+  }, [overview?.library.datasets, overview?.library.deletedDatasets, categoryFilter, showTrash]);
+
+  const filteredModels = useMemo(() => {
+    const list = overview?.models ?? [];
+    if (modelFormatFilter === "all") return list;
+    return list.filter((m) => m.format === modelFormatFilter);
+  }, [overview?.models, modelFormatFilter]);
+
+  const handleDiscoverResources = async () => {
+    setBusyAction("discover");
+    setNotice(null);
+    try {
+      const resp = await authFetch("/api/acquisition/discover", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          query: discoverQuery.trim() || "instruction",
+          providers: providerFilter === "all" ? undefined : [providerFilter],
+          limitPerProvider: 4,
+        }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        resources?: DiscoveredResource[];
+        persistedCount?: number;
+        providerErrors?: Record<string, string>;
+        error?: string;
+      };
+      if (!resp.ok || !data.ok) throw new Error(data.error || "Discovery failed.");
+      const errCount = Object.keys(data.providerErrors || {}).length;
+      setNotice({
+        kind: "ok",
+        text: `Discovered ${data.resources?.length ?? 0} permitted resources (${data.persistedCount ?? 0} cataloged)${errCount > 0 ? ` · ${errCount} provider timeout(s) skipped` : ""}.`,
+      });
+      await loadOverview();
+    } catch (err) {
+      setNotice({ kind: "error", text: err instanceof Error ? err.message : "Discovery failed." });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const toggleSourceSelect = (id: string) => {
+    setSelectedSourceIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleDownloadSource = async (source: DiscoveredResource) => {
+    setBusyAction(`dl:${source.id}`);
+    setNotice(null);
+    try {
+      const estResp = await authFetch("/api/acquisition/datasets/estimate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ estimatedBytes: source.estimatedBytes }),
+      });
+      const est = (await estResp.json()) as { withinQuota?: boolean; enoughDiskSpace?: boolean; reason?: string };
+      if (!est.withinQuota || !est.enoughDiskSpace) {
+        throw new Error(est.reason || "Storage limit reached.");
+      }
+
+      const resp = await authFetch("/api/acquisition/datasets/download", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sourceId: source.id, waitForCompletion: true }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; dataset?: OpenDatasetRow; error?: string };
+      if (!resp.ok || !data.ok) throw new Error(data.error || "Dataset download failed.");
+      setNotice({
+        kind: "ok",
+        text: `Acquired "${data.dataset?.title}" (${fmtNum(data.dataset?.extractedRecords ?? 0)} records, ${fmtBytes(data.dataset?.rawBytes ?? 0)}) · SHA-256 verified.`,
+      });
+      setSubTab("datasets");
+      await loadOverview();
+    } catch (err) {
+      setNotice({ kind: "error", text: err instanceof Error ? err.message : "Download failed." });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleBatchDownload = async () => {
+    const ids = [...selectedSourceIds];
+    if (ids.length === 0) return;
+    setBusyAction("batch-dl");
+    setNotice(null);
+    try {
+      const resp = await authFetch("/api/acquisition/datasets/download", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sourceIds: ids, waitForCompletion: false }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; results?: unknown[]; error?: string };
+      if (!resp.ok || !data.ok) throw new Error(data.error || "Batch queue failed.");
+      setSelectedSourceIds(new Set());
+      setNotice({
+        kind: "ok",
+        text: `Queued ${ids.length} datasets for background streaming download & ingestion.`,
+      });
+      setSubTab("datasets");
+      await loadOverview();
+    } catch (err) {
+      setNotice({ kind: "error", text: err instanceof Error ? err.message : "Batch download failed." });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleCustomUrlDownload = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!customUrl.trim()) return;
+    setBusyAction("custom-url");
+    setNotice(null);
+    try {
+      const resp = await authFetch("/api/acquisition/datasets/download", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          downloadUrl: customUrl.trim(),
+          title: customTitle.trim() || undefined,
+          license: customLicense.trim() || "MIT",
+          category: customCategory,
+          waitForCompletion: true,
+        }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; dataset?: OpenDatasetRow; error?: string };
+      if (!resp.ok || !data.ok) throw new Error(data.error || "Custom URL download failed.");
+      setCustomUrl("");
+      setCustomTitle("");
+      setNotice({
+        kind: "ok",
+        text: `Acquired "${data.dataset?.title}" (${fmtNum(data.dataset?.extractedRecords ?? 0)} records).`,
+      });
+      await loadOverview();
+    } catch (err) {
+      setNotice({ kind: "error", text: err instanceof Error ? err.message : "Custom download failed." });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDatasetAction = async (
+    id: string,
+    action: "pause" | "resume" | "retry" | "check-update" | "restore" | "delete" | "purge"
+  ) => {
+    setBusyAction(`ds:${action}:${id}`);
+    setNotice(null);
+    try {
+      const url =
+        action === "delete"
+          ? `/api/acquisition/datasets/${encodeURIComponent(id)}`
+          : action === "purge"
+          ? `/api/acquisition/datasets/${encodeURIComponent(id)}?permanent=true`
+          : `/api/acquisition/datasets/${encodeURIComponent(id)}/${action}`;
+      const method = action === "delete" || action === "purge" ? "DELETE" : "POST";
+      const resp = await authFetch(url, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body:
+          action === "resume" || action === "retry"
+            ? JSON.stringify({ waitForCompletion: true })
+            : undefined,
+      });
+      const data = (await resp.json()) as { ok?: boolean; reason?: string; error?: string };
+      if (!resp.ok || !data.ok) throw new Error(data.error || `Dataset ${action} failed.`);
+      setNotice({
+        kind: "ok",
+        text: data.reason || `Action "${action}" completed cleanly.`,
+      });
+      await loadOverview();
+    } catch (err) {
+      setNotice({ kind: "error", text: err instanceof Error ? err.message : "Action failed." });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleInspectRecords = async (dataset: OpenDatasetRow) => {
+    setBusyAction(`inspect:${dataset.id}`);
+    try {
+      const resp = await authFetch(`/api/acquisition/datasets/${encodeURIComponent(dataset.id)}/records?limit=25`);
+      const data = (await resp.json()) as { ok?: boolean; records?: DatasetRecordRow[]; error?: string };
+      if (!resp.ok || !data.ok) throw new Error(data.error || "Failed to load records.");
+      setInspectingDataset({ dataset, records: data.records || [] });
+    } catch (err) {
+      setNotice({ kind: "error", text: err instanceof Error ? err.message : "Failed to load records." });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleLocalFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setBusyAction("upload");
+    setNotice(null);
+    try {
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let bin = "";
+      for (let i = 0; i < bytes.byteLength; i++) {
+        bin += String.fromCharCode(bytes[i]);
+      }
+      const base64Data = btoa(bin);
+      const resp = await authFetch("/api/acquisition/datasets/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fileName: file.name,
+          base64Data,
+          category: categoryFilter === "all" ? undefined : categoryFilter,
+          license: "CC-BY-4.0 / User-Imported",
+        }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; dataset?: OpenDatasetRow; error?: string };
+      if (!resp.ok || !data.ok) throw new Error(data.error || "Import failed.");
+      setNotice({
+        kind: "ok",
+        text: `Imported "${data.dataset?.title}" (${fmtNum(data.dataset?.extractedRecords ?? 0)} records, ${fmtNum(data.dataset?.duplicatesSkipped ?? 0)} duplicates skipped).`,
+      });
+      await loadOverview();
+    } catch (err) {
+      setNotice({ kind: "error", text: err instanceof Error ? err.message : "File import failed." });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRagSearch = async (synthesizeOffline: boolean) => {
+    if (!ragQuery.trim()) return;
+    setBusyAction(synthesizeOffline ? "rag-llm" : "rag-search");
+    setNotice(null);
+    try {
+      const resp = await authFetch("/api/acquisition/rag-query", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          query: ragQuery.trim(),
+          limit: 5,
+          synthesizeOffline,
+        }),
+      });
+      const data = (await resp.json()) as RagQueryResponse & { error?: string };
+      if (!resp.ok || !data.ok) throw new Error(data.error || "RAG query failed.");
+      setRagResult(data);
+    } catch (err) {
+      setNotice({ kind: "error", text: err instanceof Error ? err.message : "RAG query failed." });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDiscoverModels = async () => {
+    setBusyAction("discover-models");
+    setNotice(null);
+    try {
+      const resp = await authFetch("/api/acquisition/models/discover", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          query: modelSearchQuery.trim(),
+          format: modelFormatFilter,
+          limit: 6,
+        }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; models?: CatalogedModel[]; error?: string };
+      if (!resp.ok || !data.ok) throw new Error(data.error || "Model discovery failed.");
+      setNotice({
+        kind: "ok",
+        text: `Cataloged ${data.models?.length ?? 0} pretrained open-source models (${modelFormatFilter}).`,
+      });
+      await loadOverview();
+    } catch (err) {
+      setNotice({ kind: "error", text: err instanceof Error ? err.message : "Model discovery failed." });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleConfirmDownloadModel = async () => {
+    if (!pendingApprovalModel) return;
+    const model = pendingApprovalModel;
+    setPendingApprovalModel(null);
+    setBusyAction(`dl-model:${model.id}`);
+    setNotice(null);
+    try {
+      const resp = await authFetch("/api/acquisition/models/download", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          catalogModelId: model.id,
+          userApproved: true,
+          autoActivate: true,
+          waitForCompletion: false,
+        }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; modelId?: string; error?: string };
+      if (!resp.ok || !data.ok) throw new Error(data.error || "Model download failed.");
+      setNotice({
+        kind: "ok",
+        text: `Approved & started GGUF weight download for "${model.name}" (${model.quantization}) -> ${model.supportedRuntime}. Monitor progress in AI Models & Router.`,
+      });
+      await loadOverview();
+    } catch (err) {
+      setNotice({ kind: "error", text: err instanceof Error ? err.message : "Model download failed." });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSaveQuota = async () => {
+    const val = Number(quotaInputMb);
+    if (!Number.isFinite(val) || val < 256) return;
+    setBusyAction("quota");
+    try {
+      const resp = await authFetch("/api/acquisition/quota", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ quotaMb: val }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; quotaMb?: number; error?: string };
+      if (!resp.ok || !data.ok) throw new Error(data.error || "Failed to update quota.");
+      setNotice({ kind: "ok", text: `Updated acquisition storage quota to ${data.quotaMb} MB.` });
+      await loadOverview();
+    } catch (err) {
+      setNotice({ kind: "error", text: err instanceof Error ? err.message : "Quota update failed." });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const storage = overview?.library.storage;
+  const hw = overview?.hostHardware;
+
+  return (
+    <div className="flex flex-1 flex-col overflow-y-auto bg-black text-neutral-100 p-4 sm:p-6">
+      <div className="mx-auto w-full max-w-6xl space-y-4">
+        {/* Top Metrics Strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="rounded-xl border border-neutral-800 bg-[#0d0d0f] p-3.5">
+            <div className="text-[11px] uppercase tracking-wider text-neutral-500">Cataloged Sources</div>
+            <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-white">
+              {fmtNum(overview?.sources.length ?? 0)}
+            </div>
+            <div className="mt-0.5 text-[11px] text-neutral-500">HF · GitHub · arXiv · Wiki · CC</div>
+          </div>
+          <div className="rounded-xl border border-neutral-800 bg-[#0d0d0f] p-3.5">
+            <div className="text-[11px] uppercase tracking-wider text-neutral-500">Acquired Datasets</div>
+            <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-white">
+              {fmtNum(overview?.library.totalDatasets ?? 0)}
+            </div>
+            <div className="mt-0.5 font-mono text-[11px] tabular-nums text-emerald-400">
+              {fmtNum(overview?.library.totalRecords ?? 0)} indexed records
+            </div>
+          </div>
+          <div className="rounded-xl border border-neutral-800 bg-[#0d0d0f] p-3.5">
+            <div className="text-[11px] uppercase tracking-wider text-neutral-500">Pretrained Models</div>
+            <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-white">
+              {fmtNum(overview?.models.length ?? 0)}
+            </div>
+            <div className="mt-0.5 font-mono text-[11px] tabular-nums text-sky-400">
+              {hw ? `${hw.freeRamMb} MB free RAM` : "Inspecting host..."}
+            </div>
+          </div>
+          <div className="rounded-xl border border-neutral-800 bg-[#0d0d0f] p-3.5">
+            <div className="text-[11px] uppercase tracking-wider text-neutral-500">Managed Storage</div>
+            <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-white">
+              {fmtBytes(storage?.totalManagedBytes ?? 0)}
+            </div>
+            <div className="mt-0.5 font-mono text-[11px] tabular-nums text-neutral-400">
+              Quota {overview?.quotaMb ?? 4096} MB · Disk {hw ? `${Math.round(hw.freeDiskMb / 1024)} GB` : "--"} free
+            </div>
+          </div>
+        </div>
+
+        {/* Sub-navigation Tabs */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-800 pb-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: "discover", label: "Discover Repositories", icon: Search },
+                { id: "datasets", label: "Open Training Datasets", icon: Database },
+                { id: "models", label: "Pretrained Model Library", icon: Cpu },
+                { id: "storage", label: "Queue, Storage & Backups", icon: HardDrive },
+              ] as const
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const active = subTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setSubTab(tab.id)}
+                  className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                    active
+                      ? "border-sky-500/60 bg-sky-500/15 text-white"
+                      : "border-neutral-800 bg-[#0d0d0f] text-neutral-400 hover:border-neutral-700 hover:text-neutral-200"
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5 text-sky-400" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadOverview()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-800 bg-[#0d0d0f] px-2.5 py-1.5 text-xs text-neutral-300 hover:border-neutral-600 hover:text-white cursor-pointer"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            <span>Refresh</span>
+          </button>
+        </div>
+
+        {notice && (
+          <div
+            className={`flex items-start justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+              notice.kind === "ok"
+                ? "border-emerald-500/40 bg-emerald-950/25 text-emerald-200"
+                : "border-rose-500/40 bg-rose-950/25 text-rose-200"
+            }`}
+          >
+            <div className="flex items-start gap-2">
+              {notice.kind === "ok" ? (
+                <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
+              ) : (
+                <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+              )}
+              <span>{notice.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              className="text-neutral-400 hover:text-white cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* TAB 1: DISCOVER REPOSITORIES */}
+        {subTab === "discover" && (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-neutral-800 bg-[#0d0d0f] p-4 space-y-3">
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={discoverQuery}
+                  onChange={(e) => setDiscoverQuery(e.target.value)}
+                  placeholder="Search open datasets, repos, papers (e.g. gsm8k, python, wikipedia, transformer)..."
+                  className="flex-1 rounded-lg border border-neutral-800 bg-black px-3 py-2 text-xs text-white placeholder:text-neutral-500 focus:border-sky-500 focus:outline-none"
+                />
+                <select
+                  value={providerFilter}
+                  onChange={(e) => setProviderFilter(e.target.value)}
+                  className="rounded-lg border border-neutral-800 bg-black px-3 py-2 text-xs text-neutral-200 focus:border-sky-500 focus:outline-none"
+                >
+                  {PROVIDERS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={busyAction === "discover"}
+                  onClick={() => void handleDiscoverResources()}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-500/60 bg-sky-500/15 px-3.5 py-2 text-xs font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-50 cursor-pointer"
+                >
+                  {busyAction === "discover" ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Search className="h-3.5 w-3.5" />
+                  )}
+                  <span>Live Discover</span>
+                </button>
+              </div>
+
+              {selectedSourceIds.size > 0 && (
+                <div className="flex items-center justify-between rounded-lg border border-sky-500/35 bg-sky-950/20 px-3 py-2 text-xs">
+                  <span className="font-mono tabular-nums text-sky-200">
+                    {selectedSourceIds.size} source(s) selected for batch acquisition
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSourceIds(new Set())}
+                      className="text-neutral-400 hover:text-white cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyAction === "batch-dl"}
+                      onClick={() => void handleBatchDownload()}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/60 bg-sky-500/20 px-3 py-1 font-medium text-white hover:bg-sky-500/30 cursor-pointer"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>Download Selected</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="divide-y divide-neutral-800/80 border border-neutral-800 rounded-lg overflow-hidden bg-black">
+                {filteredSources.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-neutral-500">
+                    No cataloged resources match this filter. Click Live Discover above.
+                  </div>
+                ) : (
+                  filteredSources.map((src) => {
+                    const checked = selectedSourceIds.has(src.id);
+                    const isDownloadingThis = busyAction === `dl:${src.id}`;
+                    const hasDownloadFile = src.files.length > 0 && Boolean(src.files[0]?.url);
+                    return (
+                      <div
+                        key={src.id}
+                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 hover:bg-neutral-950/60"
+                      >
+                        <div className="flex items-start gap-3 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={!hasDownloadFile}
+                            onChange={() => toggleSourceSelect(src.id)}
+                            className="mt-1 h-4 w-4 rounded border-neutral-700 bg-black text-sky-500 cursor-pointer"
+                          />
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-semibold text-white">{src.title}</span>
+                              <span className="rounded border border-neutral-700 bg-neutral-900 px-1.5 py-0.5 font-mono text-[10px] text-neutral-300">
+                                {src.sourceProvider}
+                              </span>
+                              <span className="rounded border border-neutral-800 bg-black px-1.5 py-0.5 font-mono text-[10px] text-sky-300">
+                                {src.category}
+                              </span>
+                              <span
+                                className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${
+                                  src.licenseVerified
+                                    ? "border-emerald-500/40 bg-emerald-950/20 text-emerald-300"
+                                    : "border-amber-500/40 bg-amber-950/20 text-amber-300"
+                                }`}
+                              >
+                                {src.license}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-neutral-400 line-clamp-2">{src.description || src.externalId}</p>
+                            <div className="flex flex-wrap items-center gap-3 font-mono text-[10px] tabular-nums text-neutral-500">
+                              <span>Format: {src.format}</span>
+                              <span>Est: {src.estimatedBytes > 0 ? fmtBytes(src.estimatedBytes) : "Streaming"}</span>
+                              <span>v{src.version}</span>
+                              {src.restrictions && <span className="text-neutral-400">{src.restrictions}</span>}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0 pl-7 sm:pl-0">
+                          <a
+                            href={src.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 rounded-lg border border-neutral-800 bg-[#0d0d0f] px-2.5 py-1.5 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                            <span>Source</span>
+                          </a>
+                          {hasDownloadFile ? (
+                            <button
+                              type="button"
+                              disabled={Boolean(busyAction)}
+                              onClick={() => void handleDownloadSource(src)}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/50 bg-sky-500/15 px-3 py-1.5 text-[11px] font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-50 cursor-pointer"
+                            >
+                              {isDownloadingThis ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <Download className="h-3 w-3" />
+                              )}
+                              <span>Acquire</span>
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-neutral-500 px-2">Catalog only</span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            {/* Direct Permitted URL Download Form */}
+            <form
+              onSubmit={(e) => void handleCustomUrlDownload(e)}
+              className="rounded-xl border border-neutral-800 bg-[#0d0d0f] p-4 space-y-2.5"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-white">Direct Permitted Dataset URL</span>
+                <span className="text-[11px] text-neutral-500">Supports JSON, JSONL, CSV, TSV, TXT, MD, Parquet, GZ, ZIP</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                <input
+                  type="url"
+                  required
+                  value={customUrl}
+                  onChange={(e) => setCustomUrl(e.target.value)}
+                  placeholder="https://huggingface.co/datasets/.../file.parquet"
+                  className="sm:col-span-2 rounded-lg border border-neutral-800 bg-black px-3 py-2 text-xs text-white placeholder:text-neutral-600"
+                />
+                <input
+                  type="text"
+                  value={customTitle}
+                  onChange={(e) => setCustomTitle(e.target.value)}
+                  placeholder="Dataset title (optional)"
+                  className="rounded-lg border border-neutral-800 bg-black px-3 py-2 text-xs text-white placeholder:text-neutral-600"
+                />
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={customLicense}
+                    onChange={(e) => setCustomLicense(e.target.value)}
+                    placeholder="License (MIT, CC0)"
+                    className="w-24 rounded-lg border border-neutral-800 bg-black px-2.5 py-2 text-xs text-white"
+                  />
+                  <select
+                    value={customCategory}
+                    onChange={(e) => setCustomCategory(e.target.value)}
+                    className="flex-1 rounded-lg border border-neutral-800 bg-black px-2 py-2 text-xs text-white"
+                  >
+                    {CATEGORIES.filter((c) => c.id !== "all").map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={busyAction === "custom-url"}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-700 bg-black px-3 py-1.5 text-xs text-neutral-200 hover:border-sky-500/60 hover:text-white cursor-pointer"
+                >
+                  {busyAction === "custom-url" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+                  <span>Fetch, Verify & Ingest</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* TAB 2: OPEN TRAINING DATASETS */}
+        {subTab === "datasets" && (
+          <div className="space-y-4">
+            {/* Local RAG + Offline LLM Query Verification Box */}
+            <div className="rounded-xl border border-neutral-800 bg-[#0d0d0f] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-semibold text-white">Central Brain Offline RAG & Dataset Verification</h3>
+                  <p className="text-[11px] text-neutral-400">
+                    Queries ingested SQLite FTS5 + offline vector index and optionally runs local LLM synthesis without cloud APIs.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    ref={uploadInputRef}
+                    type="file"
+                    accept=".json,.jsonl,.csv,.tsv,.txt,.md,.parquet,.gz,.zip"
+                    onChange={(e) => void handleLocalFileUpload(e)}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    disabled={busyAction === "upload"}
+                    onClick={() => uploadInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-700 bg-black px-3 py-1.5 text-xs text-neutral-200 hover:border-neutral-500 cursor-pointer"
+                  >
+                    <FileUp className="h-3.5 w-3.5 text-sky-400" />
+                    <span>Import File</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={ragQuery}
+                  onChange={(e) => setRagQuery(e.target.value)}
+                  placeholder="Query acquired open-source dataset knowledge (offline FTS5 + vector RAG)..."
+                  className="flex-1 rounded-lg border border-neutral-800 bg-black px-3 py-2 text-xs text-white placeholder:text-neutral-600 focus:border-sky-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={Boolean(busyAction) || !ragQuery.trim()}
+                  onClick={() => void handleRagSearch(false)}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-neutral-700 bg-black px-3 py-2 text-xs text-neutral-200 hover:border-sky-500/60 disabled:opacity-50 cursor-pointer"
+                >
+                  {busyAction === "rag-search" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
+                  <span>Search Index</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(busyAction) || !ragQuery.trim()}
+                  onClick={() => void handleRagSearch(true)}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-500/60 bg-sky-500/15 px-3 py-2 text-xs font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-50 cursor-pointer"
+                >
+                  {busyAction === "rag-llm" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                  <span>Ask Local Brain (No Cloud)</span>
+                </button>
+              </div>
+
+              {ragResult && (
+                <div className="rounded-lg border border-neutral-800 bg-black p-3 space-y-2 text-xs">
+                  {ragResult.synthesis && (
+                    <div className="border-b border-neutral-800 pb-2 space-y-1">
+                      <div className="flex items-center justify-between text-[11px] text-neutral-400">
+                        <span>
+                          Offline Local Synthesis ({ragResult.synthesis.activeModel || ragResult.synthesis.activeProvider})
+                        </span>
+                        <span className="font-mono text-[10px] text-emerald-400">
+                          {ragResult.synthesis.runtime || "Offline"}
+                        </span>
+                      </div>
+                      <p className="text-neutral-200 whitespace-pre-wrap leading-relaxed">
+                        {ragResult.synthesis.reply || ragResult.synthesis.error}
+                      </p>
+                    </div>
+                  )}
+                  <div className="text-[11px] font-medium text-neutral-400">
+                    Dataset RAG Matches ({ragResult.datasetHits.length}) · Saved Knowledge Matches ({ragResult.savedKnowledgeHits.length})
+                  </div>
+                  {ragResult.datasetHits.length === 0 ? (
+                    <div className="text-[11px] text-neutral-500">No dataset records matched this query yet.</div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {ragResult.datasetHits.map((hit) => (
+                        <div key={hit.record.id} className="rounded border border-neutral-800/80 bg-[#0d0d0f] p-2">
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="font-medium text-sky-300">{hit.datasetTitle}</span>
+                            <span className="font-mono tabular-nums text-[10px] text-neutral-400">
+                              score {hit.score} · {hit.datasetLicense}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-[11px] text-neutral-300 line-clamp-3">
+                            {hit.record.contentText}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Category Filter & Trash Toggle */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {CATEGORIES.map((c) => {
+                  const count =
+                    c.id === "all"
+                      ? overview?.library.totalDatasets ?? 0
+                      : overview?.library.categories?.[c.id]?.datasets ?? 0;
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => setCategoryFilter(c.id)}
+                      className={`rounded-lg border px-2.5 py-1 text-[11px] cursor-pointer ${
+                        categoryFilter === c.id
+                          ? "border-sky-500/60 bg-sky-500/15 text-white"
+                          : "border-neutral-800 bg-[#0d0d0f] text-neutral-400 hover:text-neutral-200"
+                      }`}
+                    >
+                      {c.label} <span className="font-mono tabular-nums text-neutral-500">({count})</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowTrash((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] cursor-pointer ${
+                  showTrash
+                    ? "border-amber-500/50 bg-amber-950/25 text-amber-200"
+                    : "border-neutral-800 bg-[#0d0d0f] text-neutral-400 hover:text-white"
+                }`}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Trash ({overview?.library.deletedDatasets.length ?? 0})</span>
+              </button>
+            </div>
+
+            {/* Dataset Cards */}
+            <div className="space-y-2.5">
+              {filteredDatasets.length === 0 ? (
+                <div className="rounded-xl border border-neutral-800 bg-[#0d0d0f] p-8 text-center text-xs text-neutral-500">
+                  {showTrash
+                    ? "Trash is empty."
+                    : "No datasets acquired in this category yet. Use Discover Repositories or Import File."}
+                </div>
+              ) : (
+                filteredDatasets.map((ds) => {
+                  const pct =
+                    ds.totalBytes > 0 ? Math.min(100, Math.round((ds.downloadedBytes / ds.totalBytes) * 100)) : ds.status === "ready" ? 100 : 0;
+                  return (
+                    <div
+                      key={ds.id}
+                      className="rounded-xl border border-neutral-800 bg-[#0d0d0f] p-4 space-y-2.5"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-semibold text-white">{ds.title}</span>
+                            <span
+                              className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${
+                                ds.status === "ready"
+                                  ? "border-emerald-500/40 bg-emerald-950/25 text-emerald-300"
+                                  : ds.status === "error"
+                                  ? "border-rose-500/40 bg-rose-950/25 text-rose-300"
+                                  : "border-amber-500/40 bg-amber-950/25 text-amber-300"
+                              }`}
+                            >
+                              {ds.status}
+                            </span>
+                            <span className="rounded border border-neutral-800 bg-black px-1.5 py-0.5 font-mono text-[10px] text-sky-300">
+                              {ds.category}
+                            </span>
+                            <span className="rounded border border-neutral-800 bg-black px-1.5 py-0.5 font-mono text-[10px] text-neutral-300">
+                              {ds.format.toUpperCase()}
+                            </span>
+                            {ds.duplicateOf && (
+                              <span className="rounded border border-amber-500/40 bg-amber-950/20 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
+                                Duplicate of {ds.duplicateOf}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] tabular-nums text-neutral-400">
+                            <span>Size: {fmtBytes(ds.rawBytes || ds.downloadedBytes)}</span>
+                            <span>Records: {fmtNum(ds.extractedRecords)}</span>
+                            <span>Skipped Dups: {fmtNum(ds.duplicatesSkipped)}</span>
+                            <span>License: {ds.license}</span>
+                            {ds.checksumSha256 && (
+                              <span title={ds.checksumSha256}>
+                                SHA-256: {ds.checksumSha256.slice(0, 12)}... {ds.checksumVerified ? "✓" : ""}
+                              </span>
+                            )}
+                          </div>
+                          {ds.errorMessage && (
+                            <p className="text-[11px] text-rose-300">{ds.errorMessage}</p>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          {!showTrash ? (
+                            <>
+                              {(ds.status === "downloading" || ds.status === "queued") && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDatasetAction(ds.id, "pause")}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-neutral-700 bg-black px-2.5 py-1 text-[11px] text-neutral-200 hover:border-amber-500/60 cursor-pointer"
+                                >
+                                  <Pause className="h-3 w-3" />
+                                  <span>Pause</span>
+                                </button>
+                              )}
+                              {(ds.status === "paused" || ds.status === "error") && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDatasetAction(ds.id, "resume")}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-sky-500/50 bg-sky-500/15 px-2.5 py-1 text-[11px] text-sky-200 hover:bg-sky-500/25 cursor-pointer"
+                                >
+                                  <Play className="h-3 w-3" />
+                                  <span>{ds.status === "paused" ? "Resume" : "Retry"}</span>
+                                </button>
+                              )}
+                              {ds.status === "ready" && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleInspectRecords(ds)}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-neutral-700 bg-black px-2.5 py-1 text-[11px] text-neutral-200 hover:border-neutral-500 cursor-pointer"
+                                  >
+                                    <Layers className="h-3 w-3" />
+                                    <span>Records</span>
+                                  </button>
+                                  <a
+                                    href={`/api/acquisition/datasets/${encodeURIComponent(ds.id)}/export.jsonl`}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-neutral-700 bg-black px-2.5 py-1 text-[11px] text-emerald-300 hover:border-emerald-500/50"
+                                  >
+                                    <FileCode2 className="h-3 w-3" />
+                                    <span>SFT JSONL</span>
+                                  </a>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleDatasetAction(ds.id, "check-update")}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-neutral-800 bg-black px-2 py-1 text-[11px] text-neutral-400 hover:text-white cursor-pointer"
+                                  >
+                                    <RefreshCw className="h-3 w-3" />
+                                  </button>
+                                </>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => void handleDatasetAction(ds.id, "delete")}
+                                className="inline-flex items-center gap-1 rounded-lg border border-neutral-800 bg-black px-2 py-1 text-[11px] text-neutral-400 hover:border-rose-500/50 hover:text-rose-300 cursor-pointer"
+                                title="Move to trash"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void handleDatasetAction(ds.id, "restore")}
+                                className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/50 bg-emerald-950/25 px-2.5 py-1 text-[11px] text-emerald-200 cursor-pointer"
+                              >
+                                <ArchiveRestore className="h-3 w-3" />
+                                <span>Restore</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDatasetAction(ds.id, "purge")}
+                                className="inline-flex items-center gap-1 rounded-lg border border-rose-500/50 bg-rose-950/25 px-2.5 py-1 text-[11px] text-rose-200 cursor-pointer"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                <span>Purge</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      {(ds.status === "downloading" || ds.status === "verifying" || ds.status === "ingesting") && (
+                        <div className="h-1.5 w-full rounded-full bg-neutral-900 overflow-hidden">
+                          <div
+                            className="h-full bg-sky-500 transition-all"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 3: PRETRAINED MODEL LIBRARY */}
+        {subTab === "models" && (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-neutral-800 bg-[#0d0d0f] p-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-semibold text-white">Open-Source Pretrained Model Catalog</h3>
+                  <p className="text-[11px] text-neutral-400">
+                    Strict format separation: Server GGUF weights run on llama.cpp; MLC-WebGPU models run client-side in WebLLM; Safetensors are catalog-only without Python runtime.
+                  </p>
+                </div>
+                {onOpenModelsTab && (
+                  <button
+                    type="button"
+                    onClick={onOpenModelsTab}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-700 bg-black px-3 py-1.5 text-xs text-neutral-200 hover:border-sky-500/50 cursor-pointer shrink-0"
+                  >
+                    <Cpu className="h-3.5 w-3.5 text-sky-400" />
+                    <span>Open Model Router</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={modelSearchQuery}
+                  onChange={(e) => setModelSearchQuery(e.target.value)}
+                  placeholder="Discover Hugging Face models (e.g. qwen, smollm, gemma, llama)..."
+                  className="flex-1 rounded-lg border border-neutral-800 bg-black px-3 py-2 text-xs text-white placeholder:text-neutral-600 focus:border-sky-500 focus:outline-none"
+                />
+                <select
+                  value={modelFormatFilter}
+                  onChange={(e) => setModelFormatFilter(e.target.value as typeof modelFormatFilter)}
+                  className="rounded-lg border border-neutral-800 bg-black px-3 py-2 text-xs text-neutral-200"
+                >
+                  <option value="all">All Formats</option>
+                  <option value="GGUF">GGUF (llama.cpp)</option>
+                  <option value="MLC-WebGPU">MLC-WebGPU (Browser)</option>
+                  <option value="Safetensors">Safetensors</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={busyAction === "discover-models"}
+                  onClick={() => void handleDiscoverModels()}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-500/60 bg-sky-500/15 px-3.5 py-2 text-xs font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-50 cursor-pointer"
+                >
+                  {busyAction === "discover-models" ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Search className="h-3.5 w-3.5" />
+                  )}
+                  <span>Discover HF Models</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {filteredModels.map((m) => (
+                <div
+                  key={m.id}
+                  className="rounded-xl border border-neutral-800 bg-[#0d0d0f] p-4 flex flex-col justify-between gap-3"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="text-sm font-semibold text-white">{m.name}</div>
+                        <div className="font-mono text-[11px] text-neutral-400">
+                          {m.architecture} · {m.parameterCount} · {m.quantization}
+                        </div>
+                      </div>
+                      <span
+                        className={`rounded border px-1.5 py-0.5 font-mono text-[10px] shrink-0 ${
+                          m.format === "GGUF"
+                            ? "border-sky-500/45 bg-sky-950/30 text-sky-300"
+                            : m.format === "MLC-WebGPU"
+                            ? "border-violet-500/45 bg-violet-950/30 text-violet-300"
+                            : "border-neutral-700 bg-black text-neutral-300"
+                        }`}
+                      >
+                        {m.format} -&gt; {m.supportedRuntime}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 rounded-lg border border-neutral-800 bg-black p-2.5 font-mono text-[11px] tabular-nums">
+                      <div>
+                        <span className="text-neutral-500">Size: </span>
+                        <span className="text-neutral-200">{m.downloadBytes > 0 ? fmtBytes(m.downloadBytes) : "Unknown"}</span>
+                      </div>
+                      <div>
+                        <span className="text-neutral-500">Min RAM: </span>
+                        <span className="text-neutral-200">{m.minRamMb} MB</span>
+                      </div>
+                      <div>
+                        <span className="text-neutral-500">License: </span>
+                        <span className="text-emerald-300">{m.license}</span>
+                      </div>
+                      <div>
+                        <span className="text-neutral-500">Status: </span>
+                        <span className="text-neutral-200">{m.status}</span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-start gap-1.5 text-[11px]">
+                      {m.isCompatibleHost ? (
+                        <ShieldCheck className="h-3.5 w-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                      ) : (
+                        <ShieldAlert className="h-3.5 w-3.5 text-amber-400 shrink-0 mt-0.5" />
+                      )}
+                      <span className={m.isCompatibleHost ? "text-emerald-300" : "text-amber-300"}>
+                        {m.compatibilityReason}
+                      </span>
+                    </div>
+
+                    <div className="text-[11px] text-neutral-500">
+                      Capabilities: {m.capabilities.join(", ")} · Languages: {m.languages.join(", ")}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-neutral-800">
+                    <span className="text-[10px] text-neutral-500 truncate">{m.usageRestrictions}</span>
+                    {m.format === "GGUF" && m.sha256 ? (
+                      <button
+                        type="button"
+                        disabled={Boolean(busyAction)}
+                        onClick={() => setPendingApprovalModel(m)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/50 bg-sky-500/15 px-3 py-1.5 text-[11px] font-medium text-sky-200 hover:bg-sky-500/25 shrink-0 cursor-pointer"
+                      >
+                        <Download className="h-3 w-3" />
+                        <span>{m.status === "installed" ? "Verify / Reload" : "Download GGUF"}</span>
+                      </button>
+                    ) : m.format === "MLC-WebGPU" && onOpenModelsTab ? (
+                      <button
+                        type="button"
+                        onClick={onOpenModelsTab}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-700 bg-black px-3 py-1.5 text-[11px] text-neutral-200 hover:border-neutral-500 shrink-0 cursor-pointer"
+                      >
+                        <span>Load in WebLLM</span>
+                      </button>
+                    ) : (
+                      <a
+                        href={`https://huggingface.co/${m.repoId}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 rounded-lg border border-neutral-800 bg-black px-2.5 py-1 text-[11px] text-neutral-400 hover:text-white shrink-0"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        <span>Model Card</span>
+                      </a>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 4: QUEUE, STORAGE & BACKUPS */}
+        {subTab === "storage" && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="rounded-xl border border-neutral-800 bg-[#0d0d0f] p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-semibold text-white">Separated Managed Storage Breakdown</h3>
+                  <span className="font-mono text-[11px] text-neutral-400">
+                    Total {fmtBytes(storage?.totalManagedBytes ?? 0)}
+                  </span>
+                </div>
+                <div className="space-y-2 font-mono text-xs tabular-nums">
+                  {[
+                    { label: "Raw Datasets (.aether-data/datasets/raw)", bytes: storage?.categories?.datasetsRawBytes ?? 0 },
+                    { label: "Prepared SFT JSONL (No weight changes)", bytes: storage?.categories?.datasetsFinetuneBytes ?? 0 },
+                    { label: "Knowledge Files", bytes: storage?.categories?.knowledgeFilesBytes ?? 0 },
+                    { label: "SQLite Brain & Conversations DB", bytes: storage?.categories?.conversationsAndDbBytes ?? 0 },
+                    { label: "Local Model Weights (GGUF)", bytes: storage?.categories?.modelWeightsBytes ?? 0 },
+                    { label: "Soft-Deleted Trash", bytes: storage?.categories?.datasetsTrashBytes ?? 0 },
+                  ].map((item) => (
+                    <div key={item.label} className="flex items-center justify-between rounded border border-neutral-800 bg-black px-3 py-2">
+                      <span className="text-neutral-300 text-[11px]">{item.label}</span>
+                      <span className="text-white">{fmtBytes(item.bytes)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-neutral-800 bg-[#0d0d0f] p-4 space-y-4">
+                <div className="space-y-2">
+                  <h3 className="text-xs font-semibold text-white">Dataset Storage Quota & Backups</h3>
+                  <p className="text-[11px] text-neutral-400">
+                    Prevents large dataset downloads from exhausting local disk or interfering with active LLM weights.
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      min={256}
+                      max={262144}
+                      value={quotaInputMb}
+                      onChange={(e) => setQuotaInputMb(e.target.value)}
+                      className="w-32 rounded-lg border border-neutral-800 bg-black px-3 py-2 font-mono text-xs text-white"
+                    />
+                    <span className="text-xs text-neutral-400">MB Quota</span>
+                    <button
+                      type="button"
+                      disabled={busyAction === "quota"}
+                      onClick={() => void handleSaveQuota()}
+                      className="rounded-lg border border-sky-500/50 bg-sky-500/15 px-3 py-2 text-xs text-sky-200 hover:bg-sky-500/25 cursor-pointer"
+                    >
+                      Save Limit
+                    </button>
+                  </div>
+                </div>
+
+                <div className="border-t border-neutral-800 pt-3 space-y-2">
+                  <div className="text-xs font-medium text-neutral-200">Catalog Backup & Restore</div>
+                  <div className="flex flex-wrap gap-2">
+                    <a
+                      href="/api/acquisition/backup.json"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-700 bg-black px-3 py-1.5 text-xs text-neutral-200 hover:border-sky-500/60"
+                    >
+                      <FolderArchive className="h-3.5 w-3.5 text-sky-400" />
+                      <span>Export Datasets Catalog Backup (.json)</span>
+                    </a>
+                    {onSendPromptToChat && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onSendPromptToChat(
+                            "Search our acquired open-source datasets and summarize what domains we have ingested."
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-700 bg-black px-3 py-1.5 text-xs text-neutral-200 hover:border-neutral-500 cursor-pointer"
+                      >
+                        <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
+                        <span>Verify with AETHER Chat</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Background Acquisition Queue Jobs */}
+            <div className="rounded-xl border border-neutral-800 bg-[#0d0d0f] p-4 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold text-white">Acquisition Queue & Restart Recovery Log</h3>
+                <span className="font-mono text-[11px] text-neutral-500">
+                  {overview?.library.jobs.length ?? 0} job(s)
+                </span>
+              </div>
+              <div className="divide-y divide-neutral-800/80 border border-neutral-800 rounded-lg bg-black">
+                {(overview?.library.jobs ?? []).length === 0 ? (
+                  <div className="p-4 text-center text-xs text-neutral-500">No download jobs recorded yet.</div>
+                ) : (
+                  (overview?.library.jobs ?? []).map((job) => (
+                    <div key={job.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 text-xs">
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="font-medium text-white truncate">{job.title}</span>
+                          <span className="rounded border border-neutral-800 bg-[#0d0d0f] px-1.5 py-0.5 font-mono text-[10px] text-neutral-300">
+                            {job.status}
+                          </span>
+                        </div>
+                        {job.errorMessage && <div className="text-[11px] text-rose-300">{job.errorMessage}</div>}
+                      </div>
+                      <div className="flex items-center gap-3 font-mono text-[11px] tabular-nums text-neutral-400 shrink-0">
+                        <span>{job.progressPercent}%</span>
+                        <span>{fmtBytes(job.downloadedBytes)}</span>
+                        <span>{fmtNum(job.recordsProcessed)} rec</span>
+                        {(job.status === "paused" || job.status === "failed") && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDatasetAction(job.targetId, "retry")}
+                            className="inline-flex items-center gap-1 rounded border border-sky-500/50 bg-sky-500/15 px-2 py-0.5 text-[10px] text-sky-200 cursor-pointer"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            <span>Resume</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Dataset Records Inspector Modal */}
+      {inspectingDataset && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+          <div className="w-full max-w-3xl max-h-[85vh] flex flex-col rounded-2xl border border-neutral-700 bg-[#0d0d0f] overflow-hidden">
+            <div className="flex items-center justify-between border-b border-neutral-800 px-4 py-3">
+              <div>
+                <h4 className="text-sm font-semibold text-white">{inspectingDataset.dataset.title}</h4>
+                <div className="font-mono text-[11px] text-neutral-400">
+                  {fmtNum(inspectingDataset.dataset.extractedRecords)} records · {inspectingDataset.dataset.license}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectingDataset(null)}
+                className="rounded-lg border border-neutral-800 p-1.5 text-neutral-400 hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
+              {inspectingDataset.records.map((r) => (
+                <div key={r.id} className="rounded-lg border border-neutral-800 bg-black p-3 space-y-1 text-xs">
+                  <div className="flex items-center justify-between font-mono text-[10px] text-neutral-500">
+                    <span>#{r.recordIndex} · {r.title}</span>
+                    <span>q={r.qualityScore} · {r.language}</span>
+                  </div>
+                  {r.instruction && (
+                    <div className="text-sky-300">
+                      <span className="text-neutral-500">Instruction: </span>
+                      {r.instruction}
+                    </div>
+                  )}
+                  <div className="text-neutral-200 whitespace-pre-wrap">{r.contentText.slice(0, 800)}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Explicit User Approval Dialog for Downloading Pretrained Model Weights */}
+      {pendingApprovalModel && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-neutral-700 bg-[#0d0d0f] p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <Cpu className="h-5 w-5 text-sky-400 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <h4 className="text-sm font-semibold text-white">Approve Model Weight Download</h4>
+                <p className="text-xs text-neutral-400">
+                  Review hardware requirements, format compatibility, and license before downloading weights onto local disk.
+                </p>
+              </div>
+            </div>
+            <div className="rounded-xl border border-neutral-800 bg-black p-3 space-y-1.5 font-mono text-xs tabular-nums">
+              <div className="text-white font-semibold">{pendingApprovalModel.name}</div>
+              <div className="text-neutral-400">Format & Runtime: {pendingApprovalModel.format} -&gt; {pendingApprovalModel.supportedRuntime}</div>
+              <div className="text-neutral-400">Download Size: {fmtBytes(pendingApprovalModel.downloadBytes)}</div>
+              <div className="text-neutral-400">Required RAM: {pendingApprovalModel.minRamMb} MB (Free: {hw?.freeRamMb ?? "--"} MB)</div>
+              <div className="text-emerald-300">License: {pendingApprovalModel.license}</div>
+              <div className="text-neutral-500 text-[10px] break-all">SHA-256: {pendingApprovalModel.sha256}</div>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingApprovalModel(null)}
+                className="rounded-lg border border-neutral-700 bg-black px-3 py-1.5 text-xs text-neutral-300 hover:text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmDownloadModel()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/60 bg-sky-500/20 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-sky-500/30 cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Approve & Download</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
