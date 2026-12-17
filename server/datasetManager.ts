@@ -15,16 +15,21 @@ import {
 } from "./acquisitionDiscovery.ts";
 import {
   clearDatasetRecordsForDataset,
+  countDuplicateOpenDatasets,
   type DbAcquisitionJobRow,
   type DbDatasetRecordRow,
   type DbOpenDatasetRow,
+  findExistingOpenDatasetByIdentity,
   findOpenDatasetByChecksum,
   getAcquisitionSourceById,
+  getAetherDatabase,
   getAppSetting,
+  getDatasetRecordStatsByDataset,
   getOpenDatasetById,
   insertDatasetRecordsBatch,
   listAcquisitionJobs,
   listDatasetRecordsByDataset,
+  listDbKnowledgeEntries,
   listOpenDatasets,
   permanentlyDeleteOpenDataset,
   setAppSetting,
@@ -537,26 +542,70 @@ function normalizeStructuredObject(
   };
 }
 
+export function isRefusalOrLowQualityBoilerplate(text: string, allowShort = false): boolean {
+  const cleaned = text.replace(/\s+/g, " ").trim();
+  if (!cleaned) return true;
+  if (!allowShort && cleaned.length < 12) return true;
+  if (
+    /^(?:sorry,?\s*(?:but\s*)?i\s*(?:can'?t|cannot|won'?t)\s*(?:assist|help|comply|fulfill|provide)|i'?m\s*sorry,?\s*(?:but\s*)?i\s*(?:can'?t|cannot|won'?t)\s*(?:assist|help|comply)|as\s+an\s+ai(?:\s+language\s+model)?,?\s*i\s*(?:cannot|can'?t|do\s+not)|i\s+apologize,?\s*(?:but\s*)?i\s*(?:cannot|can'?t))\b/i.test(
+      cleaned
+    )
+  ) {
+    return true;
+  }
+  if (
+    /(?:^|\b)(?:sorry, but i can't assist with that request|i cannot fulfill this request|i am unable to assist with that request)(?:\.|$)/i.test(
+      cleaned
+    ) &&
+    cleaned.length < 240
+  ) {
+    return true;
+  }
+  if (
+    /^(?:\[deleted\]|\[removed\]|n\/a|none|null|undefined)$/i.test(cleaned) ||
+    (/^creative commons attribution[- ]sharealike\s*3\.0/i.test(cleaned) && cleaned.length < 260)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function stripLicenseMetadataFromContent(text: string): string {
+  return text
+    .replace(/\[(?:Open Dataset|Source):[^\]]*\|\s*License:[^\]]*\]/gi, "")
+    .replace(/\s*(?:\|\s*)?License:\s*(?:CC-BY-SA-3\.0|CC-BY-4\.0|CC0-1\.0|Apache-2\.0|MIT|GPL-[0-9.]+)\b/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
 function buildRecordRow(
   dataset: DbOpenDatasetRow,
   index: number,
   cand: NormalizedExtractionCandidate
 ): DbDatasetRecordRow | null {
-  const inj = detectPromptInjection(cand.contentText.slice(0, 1200));
+  const cleanOutput = stripLicenseMetadataFromContent(cand.outputText);
+  const cleanContent = stripLicenseMetadataFromContent(cand.contentText);
+  if (
+    isRefusalOrLowQualityBoilerplate(cleanOutput || cleanContent, Boolean(cleanOutput)) ||
+    isRefusalOrLowQualityBoilerplate(cleanContent, false)
+  ) {
+    return null;
+  }
+  const inj = detectPromptInjection(cleanContent.slice(0, 1200));
   if (inj.detected && inj.risk === "high") {
     return null;
   }
   const contentHash = crypto
     .createHash("sha256")
-    .update(cand.contentText.toLowerCase())
+    .update(cleanContent.toLowerCase())
     .digest("hex");
   const qualityScore = Number(
     Math.min(
       1,
       0.55 +
-        (cand.outputText ? 0.2 : 0) +
+        (cleanOutput ? 0.2 : 0) +
         (cand.instruction ? 0.1 : 0) +
-        Math.min(0.15, cand.contentText.length / 2000)
+        Math.min(0.15, cleanContent.length / 2000)
     ).toFixed(3)
   );
   return {
@@ -567,13 +616,21 @@ function buildRecordRow(
     title: cand.title,
     instruction: cand.instruction,
     inputText: cand.inputText,
-    outputText: cand.outputText,
-    contentText: cand.contentText,
-    language: detectLanguageSimple(cand.contentText),
+    outputText: cleanOutput,
+    contentText: cleanContent,
+    language: detectLanguageSimple(cleanContent),
     qualityScore,
     contentHash,
-    metadataJson: JSON.stringify(cand.metadata ?? {}),
-    vectorJson: JSON.stringify(computeOfflineHashVector(`${cand.title} ${cand.contentText}`)),
+    metadataJson: JSON.stringify({
+      ...(cand.metadata ?? {}),
+      datasetName: dataset.title,
+      datasetSource: dataset.sourceProvider,
+      version: dataset.version,
+      license: dataset.license,
+      attribution: dataset.licenseRestrictions,
+      domain: dataset.category,
+    }),
+    vectorJson: JSON.stringify(computeOfflineHashVector(`${cand.title} ${cleanContent}`)),
     createdAt: Date.now(),
   };
 }
@@ -1088,6 +1145,54 @@ export async function queueAndDownloadDataset(params: {
     "jsonl"
   ).toLowerCase();
   const category = params.category || source?.category || classifyDatasetCategory(title);
+
+  // Prevent duplicate dataset rows when re-downloading or re-queuing the same open-source repository/URL
+  const existingDataset = findExistingOpenDatasetByIdentity({
+    sourceId: source?.id,
+    externalId: source?.externalId,
+    sourceProvider: source?.sourceProvider,
+    downloadUrl,
+    sourceUrl,
+    title,
+  });
+  if (existingDataset) {
+    const existingJob =
+      listAcquisitionJobs(200).find((j) => j.targetId === existingDataset.id) ?? {
+        id: `ajob-${existingDataset.id}`,
+        jobType: "dataset_download" as const,
+        targetId: existingDataset.id,
+        title: existingDataset.title,
+        status: (existingDataset.status === "ready" ? "completed" : "queued") as DbAcquisitionJobRow["status"],
+        progressPercent: existingDataset.status === "ready" ? 100 : 0,
+        downloadedBytes: existingDataset.downloadedBytes,
+        totalBytes: existingDataset.totalBytes,
+        recordsProcessed: existingDataset.extractedRecords,
+        attempts: 1,
+        maxAttempts: 3,
+        errorMessage: null,
+        payloadJson: JSON.stringify({ datasetId: existingDataset.id, deduplicated: true }),
+        createdAt: existingDataset.createdAt,
+        updatedAt: Date.now(),
+      };
+    if (existingDataset.status === "ready" && existingDataset.extractedRecords > 0) {
+      return {
+        ok: true,
+        dataset: existingDataset,
+        job: existingJob,
+        duplicateOf: existingDataset.id,
+      };
+    }
+    if (existingDataset.status === "paused" || existingDataset.status === "failed") {
+      return resumeOrRetryDataset(existingDataset.id, Boolean(params.waitForCompletion));
+    }
+    return {
+      ok: true,
+      dataset: existingDataset,
+      job: existingJob,
+      duplicateOf: existingDataset.id,
+    };
+  }
+
   const dirs = getAcquisitionDirs();
   const now = Date.now();
   const dsId = `ds-${crypto.createHash("sha256").update(`${downloadUrl}:${now}`).digest("hex").slice(0, 12)}`;
@@ -1348,6 +1453,44 @@ export async function executeDatasetDownloadAndIngest(
     fs.renameSync(partPath, dataset.storagePath);
     const dupMatch = findOpenDatasetByChecksum(sha256, dataset.id);
 
+    if (dupMatch && dupMatch.status === "ready" && dupMatch.extractedRecords > 0) {
+      try {
+        fs.rmSync(dataset.storagePath, { force: true });
+      } catch {
+        // Ignore raw duplicate file cleanup error
+      }
+      dataset = {
+        ...dataset,
+        checksumSha256: sha256,
+        checksumVerified: true,
+        duplicateOf: dupMatch.id,
+        status: "duplicate",
+        extractedRecords: 0,
+        duplicatesSkipped: dupMatch.extractedRecords,
+        updatedAt: Date.now(),
+      };
+      upsertOpenDataset(dataset);
+      progress.active = false;
+      progress.percent = 100;
+      progress.stage = "completed";
+      job = {
+        ...job,
+        status: "completed",
+        progressPercent: 100,
+        downloadedBytes: rawBytes,
+        totalBytes: rawBytes,
+        recordsProcessed: 0,
+        updatedAt: Date.now(),
+      };
+      upsertAcquisitionJob(job);
+      return {
+        ok: true,
+        dataset,
+        job,
+        duplicateOf: dupMatch.id,
+      };
+    }
+
     progress.stage = "extracting";
     dataset = {
       ...dataset,
@@ -1362,7 +1505,7 @@ export async function executeDatasetDownloadAndIngest(
     const extracted = await streamExtractDatasetFile(dataset, dataset.storagePath);
     dataset = {
       ...dataset,
-      status: "ready",
+      status: dupMatch ? "duplicate" : "ready",
       extractedRecords: extracted.extractedRecords,
       duplicatesSkipped: extracted.duplicatesSkipped,
       rejectedRecords: extracted.rejectedRecords,
@@ -1557,7 +1700,7 @@ export async function ingestUploadedDatasetFile(params: {
   const extracted = await streamExtractDatasetFile(ds, destPath);
   ds = {
     ...ds,
-    status: "ready",
+    status: dupMatch ? "duplicate" : "ready",
     extractedRecords: extracted.extractedRecords,
     duplicatesSkipped: extracted.duplicatesSkipped,
     rejectedRecords: extracted.rejectedRecords,
@@ -1760,11 +1903,262 @@ export async function recoverAcquisitionQueueOnStartup(): Promise<{
   return { interruptedDatasetsMarkedPaused, autoResumed };
 }
 
+export interface DatasetDomainDatasetItem {
+  id: string;
+  name: string;
+  source: string;
+  sourceUrl: string;
+  version: string;
+  license: string;
+  attribution: string;
+  format: string;
+  status: string;
+  recordCount: number;
+  languages: Array<{ language: string; count: number }>;
+  metadataComplete: boolean;
+  missingFields: string[];
+}
+
+export interface DatasetDomainSummaryGroup {
+  domain: string;
+  datasetCount: number;
+  recordCount: number;
+  datasets: DatasetDomainDatasetItem[];
+}
+
+export interface AcquiredDatasetSummaryReport {
+  generatedAt: number;
+  totalUniqueDatasets: number;
+  duplicateDatasetsExcluded: number;
+  totalActualRecords: number;
+  domains: DatasetDomainSummaryGroup[];
+  languages: Array<{ language: string; count: number }>;
+  licenses: Array<{ license: string; datasetCount: number; attributionNotes: string[] }>;
+  metadataIssues: Array<{ datasetId: string; datasetName: string; missingFields: string[] }>;
+  universalKnowledgeEntriesCount: number;
+  universalKnowledgeDomains: Array<{
+    domain: string;
+    entryCount: number;
+    verifiedCount: number;
+    languages: string[];
+  }>;
+  formattedSummary: string;
+}
+
+export function summarizeAcquiredDatasetsAndDomains(): AcquiredDatasetSummaryReport {
+  const uniqueDatasets = listOpenDatasets({
+    includeDeleted: false,
+    includeDuplicates: false,
+    limit: 200,
+  });
+  const duplicateDatasetsExcluded = countDuplicateOpenDatasets();
+  const recordStats = getDatasetRecordStatsByDataset();
+
+  // Deduplicate defensively by normalized title + downloadUrl in case legacy pre-repair rows exist
+  const seenKey = new Set<string>();
+  const dedupedDatasets: DbOpenDatasetRow[] = [];
+  let extraDeduped = 0;
+  for (const ds of uniqueDatasets) {
+    const key = `${ds.title.trim().toLowerCase()}::${ds.sourceProvider}::${ds.checksumSha256 || ds.downloadUrl}`;
+    if (seenKey.has(key)) {
+      extraDeduped++;
+      continue;
+    }
+    seenKey.add(key);
+    dedupedDatasets.push(ds);
+  }
+
+  const domainMap = new Map<string, DatasetDomainSummaryGroup>();
+  const langMap = new Map<string, number>();
+  const licMap = new Map<string, { datasetCount: number; attributionNotes: Set<string> }>();
+  const metadataIssues: Array<{ datasetId: string; datasetName: string; missingFields: string[] }> = [];
+  let totalActualRecords = 0;
+
+  for (const ds of dedupedDatasets) {
+    const stat = recordStats.get(ds.id);
+    const actualRecordCount = stat ? stat.actualCount : ds.extractedRecords;
+    totalActualRecords += actualRecordCount;
+
+    const missingFields: string[] = [];
+    if (!ds.license || /^unknown$/i.test(ds.license.trim())) missingFields.push("license");
+    if (!ds.sourceUrl || !ds.sourceUrl.trim()) missingFields.push("sourceUrl");
+    if (!ds.version || !ds.version.trim()) missingFields.push("version");
+    if (!ds.sourceProvider || !ds.sourceProvider.trim()) missingFields.push("source");
+    if (ds.status === "ready" && actualRecordCount === 0) missingFields.push("records (0 indexed)");
+    if (missingFields.length > 0) {
+      metadataIssues.push({
+        datasetId: ds.id,
+        datasetName: ds.title,
+        missingFields,
+      });
+    }
+
+    const langs = stat?.languages ?? [];
+    for (const l of langs) {
+      langMap.set(l.language, (langMap.get(l.language) ?? 0) + l.count);
+    }
+
+    const licKey = ds.license || "unspecified";
+    const licEntry = licMap.get(licKey) ?? { datasetCount: 0, attributionNotes: new Set<string>() };
+    licEntry.datasetCount++;
+    if (ds.licenseRestrictions) licEntry.attributionNotes.add(ds.licenseRestrictions);
+    licMap.set(licKey, licEntry);
+
+    const domainKey = ds.category || "uncategorized";
+    const group = domainMap.get(domainKey) ?? {
+      domain: domainKey,
+      datasetCount: 0,
+      recordCount: 0,
+      datasets: [],
+    };
+    group.datasetCount++;
+    group.recordCount += actualRecordCount;
+    group.datasets.push({
+      id: ds.id,
+      name: ds.title,
+      source: ds.sourceProvider,
+      sourceUrl: ds.sourceUrl,
+      version: ds.version,
+      license: ds.license || "unspecified",
+      attribution: ds.licenseRestrictions || (ds.sourceUrl ? `Attribution via ${ds.sourceUrl}` : "Local source"),
+      format: ds.format,
+      status: ds.status,
+      recordCount: actualRecordCount,
+      languages: langs,
+      metadataComplete: missingFields.length === 0,
+      missingFields,
+    });
+    domainMap.set(domainKey, group);
+  }
+
+  const domains = [...domainMap.values()].sort(
+    (a, b) => b.recordCount - a.recordCount || a.domain.localeCompare(b.domain)
+  );
+  const languages = [...langMap.entries()]
+    .map(([language, count]) => ({ language, count }))
+    .sort((a, b) => b.count - a.count || a.language.localeCompare(b.language));
+  const licenses = [...licMap.entries()].map(([license, info]) => ({
+    license,
+    datasetCount: info.datasetCount,
+    attributionNotes: [...info.attributionNotes],
+  }));
+
+  // Also summarize SQLite knowledge_entries domains accurately (without fabricating open datasets)
+  const kbEntries = listDbKnowledgeEntries();
+  const kbDomMap = new Map<
+    string,
+    { domain: string; entryCount: number; verifiedCount: number; languages: Set<string> }
+  >();
+  for (const e of kbEntries) {
+    const dom = e.domain || "General Knowledge";
+    const cur = kbDomMap.get(dom) ?? {
+      domain: dom,
+      entryCount: 0,
+      verifiedCount: 0,
+      languages: new Set<string>(),
+    };
+    cur.entryCount++;
+    if (e.verified) cur.verifiedCount++;
+    if (e.language) cur.languages.add(e.language);
+    kbDomMap.set(dom, cur);
+  }
+  const universalKnowledgeDomains = [...kbDomMap.values()]
+    .map((d) => ({
+      domain: d.domain,
+      entryCount: d.entryCount,
+      verifiedCount: d.verifiedCount,
+      languages: [...d.languages],
+    }))
+    .sort((a, b) => b.entryCount - a.entryCount || a.domain.localeCompare(b.domain));
+
+  const lines: string[] = [
+    "### Acquired Open-Source Datasets & Knowledge Domains (SQLite Inventory)",
+    "",
+    `- **Total Unique Acquired Datasets:** ${dedupedDatasets.length}${duplicateDatasetsExcluded + extraDeduped > 0 ? ` (${duplicateDatasetsExcluded + extraDeduped} duplicate entries excluded)` : ""}`,
+    `- **Total Indexed Dataset Records:** ${totalActualRecords.toLocaleString()}`,
+    `- **Universal Knowledge Base Entries:** ${kbEntries.length} across ${universalKnowledgeDomains.length} domain(s)`,
+  ];
+
+  if (dedupedDatasets.length === 0) {
+    lines.push(
+      "",
+      "**Open-Source Datasets Status:** No open-source datasets have been downloaded or imported into `open_datasets` yet. Use **Acquisition Manager → Discover / Import** to ingest open datasets."
+    );
+  } else {
+    lines.push(
+      `- **Ingested Open-Dataset Knowledge Domains (${domains.length}):** ${domains.map((d) => `${d.domain} (${d.datasetCount} dataset${d.datasetCount === 1 ? "" : "s"}, ${d.recordCount.toLocaleString()} records)`).join(", ")}`,
+      `- **Language Coverage:** ${languages.length > 0 ? languages.map((l) => `${l.language} (${l.count.toLocaleString()})`).join(", ") : "Not yet detected"}`,
+      "",
+      "#### Domains & Datasets Breakdown"
+    );
+    for (const grp of domains) {
+      lines.push(`- **${grp.domain}** (${grp.datasetCount} dataset(s), ${grp.recordCount.toLocaleString()} records):`);
+      for (const ds of grp.datasets) {
+        const langStr =
+          ds.languages.length > 0
+            ? ds.languages.map((l) => `${l.language}:${l.count}`).join(", ")
+            : "n/a";
+        lines.push(
+          `  - **${ds.name}** — Records: ${ds.recordCount.toLocaleString()} | Status: ${ds.status} | Languages: ${langStr}`
+        );
+        lines.push(
+          `    - _Metadata:_ Source: ${ds.source} | Version: ${ds.version} | License: ${ds.license} | Attribution: ${ds.attribution} | URL: ${ds.sourceUrl || "local"}`
+        );
+      }
+    }
+
+    lines.push(
+      "",
+      "#### Licenses & Provenance (Separated Metadata)",
+      ...licenses.map(
+        (l) =>
+          `- **${l.license}** (${l.datasetCount} dataset${l.datasetCount === 1 ? "" : "s"})${l.attributionNotes.length > 0 ? ` — ${l.attributionNotes.join("; ")}` : ""}`
+      )
+    );
+
+    lines.push(
+      "",
+      "#### Metadata Completeness",
+      metadataIssues.length === 0
+        ? "- All acquired datasets have complete metadata (source, version, license, URL, and indexed records)."
+        : metadataIssues
+            .map((i) => `- **${i.datasetName}**: missing/incomplete ${i.missingFields.join(", ")}`)
+            .join("\n")
+    );
+  }
+
+  if (universalKnowledgeDomains.length > 0) {
+    lines.push(
+      "",
+      "#### Universal Knowledge Domains Ingested (`knowledge_entries`)",
+      ...universalKnowledgeDomains.map(
+        (d) =>
+          `- **${d.domain}**: ${d.entryCount} entr${d.entryCount === 1 ? "y" : "ies"} (${d.verifiedCount} verified · languages: ${d.languages.join(", ") || "en"})`
+      )
+    );
+  }
+
+  return {
+    generatedAt: Date.now(),
+    totalUniqueDatasets: dedupedDatasets.length,
+    duplicateDatasetsExcluded: duplicateDatasetsExcluded + extraDeduped,
+    totalActualRecords,
+    domains,
+    languages,
+    licenses,
+    metadataIssues,
+    universalKnowledgeEntriesCount: kbEntries.length,
+    universalKnowledgeDomains,
+    formattedSummary: lines.join("\n"),
+  };
+}
+
 export function getTrainingLibraryOverview() {
-  const datasets = listOpenDatasets({ includeDeleted: false, limit: 200 });
-  const deleted = listOpenDatasets({ includeDeleted: true, limit: 200 }).filter(
+  const datasets = listOpenDatasets({ includeDeleted: false, includeDuplicates: false, limit: 200 });
+  const deleted = listOpenDatasets({ includeDeleted: true, includeDuplicates: true, limit: 200 }).filter(
     (d) => d.status === "deleted"
   );
+  const duplicateDatasetsExcluded = countDuplicateOpenDatasets();
   const categories: Record<string, { datasets: number; records: number; bytes: number }> = {
     qa: { datasets: 0, records: 0, bytes: 0 },
     instruction: { datasets: 0, records: 0, bytes: 0 },
@@ -1788,6 +2182,7 @@ export function getTrainingLibraryOverview() {
   return {
     datasets,
     deletedDatasets: deleted,
+    duplicateDatasetsExcluded,
     categories,
     totalDatasets: datasets.length,
     totalRecords,

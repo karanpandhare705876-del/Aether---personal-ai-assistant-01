@@ -7,11 +7,19 @@ import {
   searchDatasetRecordsFts,
   upsertKnowledgeGap,
 } from "./database.ts";
-import { getManagedStorageBreakdown } from "./datasetManager.ts";
+import {
+  getManagedStorageBreakdown,
+  isRefusalOrLowQualityBoilerplate,
+  stripLicenseMetadataFromContent,
+  summarizeAcquiredDatasetsAndDomains,
+} from "./datasetManager.ts";
 import { getLocalLlmDiagnostics, getManagedLocalLlmEndpoint } from "./localLlmManager.ts";
 import { executeRoutedChat, isOfflinePolicyActive } from "./modelRouter.ts";
 import { classifyQuerySubject } from "./subjectCatalog.ts";
-import { searchUniversalKnowledge } from "./universalLearning.ts";
+import {
+  type SeparatedKnowledgeMetadata,
+  searchUniversalKnowledge,
+} from "./universalLearning.ts";
 
 export type SelfAnswerMethod =
   | "deterministic_math"
@@ -33,6 +41,7 @@ export interface SelfAnswerCitation {
   relevanceScore: number;
   freshnessDays: number;
   snippet: string;
+  metadata?: SeparatedKnowledgeMetadata;
 }
 
 export interface SelfAnswerResult {
@@ -350,7 +359,24 @@ export function tryDeterministicRuleIntelligence(query: string): {
     }
   }
 
-  // 5. SQLite Knowledge & Storage Status Queries
+  // 5. Dataset Registry & Knowledge Domain Summary + SQLite Status Queries
+  if (
+    /\b(summarize|summary|list|show|what|which|tell\s+me)\b.*\b(acquired\s+(?:open[- ]source\s+)?datasets?|open[- ]source\s+datasets?|ingested\s+datasets?|knowledge\s+domains?|ingested\s+domains?)\b/i.test(
+      lower
+    ) ||
+    /\b(datasets?|knowledge\s+domains?)\b.*\b(summar\w*|ingested|acquired|have\s+we|we\s+have)\b/i.test(
+      lower
+    )
+  ) {
+    const summary = summarizeAcquiredDatasetsAndDomains();
+    return {
+      matched: true,
+      methodUsed: "deterministic_db_query",
+      answer: summary.formattedSummary,
+      confidence: 1,
+    };
+  }
+
   if (
     /\b(how many|count|total)\b.*\b(datasets?|records?|models?|knowledge)\b|\b(storage|disk)\s+(usage|breakdown|used)\b/i.test(
       lower
@@ -365,7 +391,7 @@ export function tryDeterministicRuleIntelligence(query: string): {
       matched: true,
       methodUsed: "deterministic_db_query",
       answer:
-        `AETHER Local Brain Status: ${datasets.length} ready open datasets (${totalRecs.toLocaleString()} indexed dataset records, ${dbSnap.tableCounts.knowledge_entries ?? 0} universal knowledge entries, ${(storage.totalManagedBytes / (1024 * 1024)).toFixed(2)} MB managed storage). Active local model: ${localDiag.activeModelName || "none"} (${localDiag.lifecycleState}).`,
+        `AETHER Local Brain Status: ${datasets.length} unique ready open datasets (${totalRecs.toLocaleString()} indexed dataset records, ${dbSnap.tableCounts.knowledge_entries ?? 0} universal knowledge entries, ${(storage.totalManagedBytes / (1024 * 1024)).toFixed(2)} MB managed storage). Active local model: ${localDiag.activeModelName || "none"} (${localDiag.lifecycleState}).`,
       confidence: 1,
     };
   }
@@ -456,17 +482,29 @@ export async function answerWithSelfAnsweringEngine(params: {
   const universalHits = searchUniversalKnowledge(query, 6);
 
   const scoredCitations: SelfAnswerCitation[] = [];
+  const seenKeys = new Set<string>();
   const now = Date.now();
 
   for (const r of rawFtsHits) {
     if (r.qualityScore < 0.35) continue; // Skip quarantined / low-quality records
+    const cleanSnippet = stripLicenseMetadataFromContent(r.outputText || r.contentText);
+    const cleanContent = stripLicenseMetadataFromContent(r.contentText);
+    if (
+      isRefusalOrLowQualityBoilerplate(cleanSnippet, Boolean(r.outputText)) ||
+      isRefusalOrLowQualityBoilerplate(cleanContent, false)
+    ) {
+      continue;
+    }
     if (
       r.category === "instruction" &&
-      /^\s*i want you to act as\b/i.test(r.outputText || r.contentText) &&
+      /^\s*i want you to act as\b/i.test(cleanSnippet) &&
       !/act as|prompt|roleplay/i.test(query)
     ) {
       continue;
     }
+    const dedupeKey = `${r.contentHash}::${cleanSnippet.slice(0, 140).toLowerCase()}`;
+    if (seenKeys.has(r.id) || seenKeys.has(dedupeKey)) continue;
+
     let recVec: number[] = [];
     try {
       recVec = JSON.parse(r.vectorJson) as number[];
@@ -474,7 +512,7 @@ export async function answerWithSelfAnsweringEngine(params: {
       recVec = [];
     }
     const vecSim = cosineSim(qVec, recVec);
-    const hay = `${r.title} ${r.instruction} ${r.contentText}`.toLowerCase();
+    const hay = `${r.title} ${r.instruction} ${cleanSnippet}`.toLowerCase();
     const matchedTokens = qTokens.filter((t) => hay.includes(t)).length;
     if (qTokens.length >= 3 && matchedTokens < 2) continue;
     const tokenCoverage = qTokens.length > 0 ? matchedTokens / qTokens.length : 0;
@@ -483,6 +521,9 @@ export async function answerWithSelfAnsweringEngine(params: {
     );
     const freshnessDays = Math.max(0, Math.round((now - r.createdAt) / 86_400_000));
     if (relevanceScore < 0.28 && matchedTokens === 0) continue;
+
+    seenKeys.add(r.id);
+    seenKeys.add(dedupeKey);
 
     scoredCitations.push({
       recordId: r.id,
@@ -493,17 +534,36 @@ export async function answerWithSelfAnsweringEngine(params: {
       qualityScore: r.qualityScore,
       relevanceScore,
       freshnessDays,
-      snippet: (r.outputText || r.contentText).slice(0, 600),
+      snippet: cleanSnippet.slice(0, 600),
+      metadata: {
+        datasetName: r.datasetTitle,
+        datasetSource: r.datasetSource || "open_source",
+        version: r.datasetVersion || "1.0",
+        license: r.datasetLicense || "unknown",
+        attribution: r.datasetAttribution || r.datasetUrl || r.datasetTitle,
+        domain: r.category || "general_knowledge",
+        recordId: r.id,
+        sourceUrl: r.datasetUrl || "",
+      },
     });
   }
 
   for (const uh of universalHits) {
+    const cleanSnippet = stripLicenseMetadataFromContent(uh.matchedChunk?.content || uh.entry.content);
+    if (isRefusalOrLowQualityBoilerplate(cleanSnippet)) continue;
+    const dedupeKey = `${uh.entry.contentHash}::${cleanSnippet.slice(0, 140).toLowerCase()}`;
+    if (seenKeys.has(uh.entry.id) || seenKeys.has(dedupeKey)) continue;
+
     const matchedTokens = qTokens.filter((t) =>
-      `${uh.entry.title} ${uh.entry.content}`.toLowerCase().includes(t)
+      `${uh.entry.title} ${cleanSnippet}`.toLowerCase().includes(t)
     ).length;
     const cov = qTokens.length > 0 ? matchedTokens / qTokens.length : 0;
     const rel = Number(Math.min(1, cov * 0.7 + Math.min(0.3, uh.score / 20)).toFixed(3));
     if (rel < 0.25 && matchedTokens === 0) continue;
+
+    seenKeys.add(uh.entry.id);
+    seenKeys.add(dedupeKey);
+
     scoredCitations.push({
       recordId: uh.entry.id,
       title: uh.entry.title,
@@ -513,7 +573,17 @@ export async function answerWithSelfAnsweringEngine(params: {
       qualityScore: uh.entry.verified ? 0.92 : 0.75,
       relevanceScore: rel,
       freshnessDays: Math.max(0, Math.round((now - uh.entry.updatedAt) / 86_400_000)),
-      snippet: (uh.matchedChunk?.content || uh.entry.content).slice(0, 600),
+      snippet: cleanSnippet.slice(0, 600),
+      metadata: {
+        datasetName: uh.entry.title,
+        datasetSource: "universal_knowledge",
+        version: String(uh.entry.version),
+        license: uh.entry.verified ? "Verified Knowledge Entry" : "Unverified Local Entry",
+        attribution: uh.entry.citation,
+        domain: uh.entry.domain,
+        recordId: uh.entry.id,
+        sourceUrl: uh.entry.sourceUrl || "",
+      },
     });
   }
 
@@ -547,7 +617,16 @@ export async function answerWithSelfAnsweringEngine(params: {
   const best = topCitations[0];
   const strongMatch = Boolean(best && best.relevanceScore >= 0.58 && qTokens.length >= 1);
 
-  // Exact/near structured QA match without LLM
+  const formatSeparatedAttributionBlock = (cit: SelfAnswerCitation): string => {
+    const m = cit.metadata;
+    return [
+      "",
+      "---",
+      `**Metadata & Attribution:** Dataset: ${m?.datasetName || cit.sourceTitle} | Source: ${m?.datasetSource || "local"} | Version: ${m?.version || "1.0"} | Domain: ${m?.domain || subject.name} | License: ${m?.license || cit.license} | Record ID: ${m?.recordId || cit.recordId} | Confidence: ${Math.round(cit.relevanceScore * 100)}%`,
+    ].join("\n");
+  };
+
+  // Exact/near structured QA match without LLM (content strictly separated from license/attribution)
   if (strongMatch && best.relevanceScore >= 0.72) {
     const medicalNote =
       subject.id === "medicine_health"
@@ -556,7 +635,7 @@ export async function answerWithSelfAnsweringEngine(params: {
     return {
       answered: true,
       methodUsed: "deterministic_exact_qa",
-      answer: `${best.snippet}${medicalNote}\n\n[Source: ${best.sourceTitle} | License: ${best.license} | Confidence: ${Math.round(best.relevanceScore * 100)}%]`,
+      answer: `${best.snippet}${medicalNote}${formatSeparatedAttributionBlock(best)}`,
       confidence: best.relevanceScore,
       subjectId: subject.id,
       subjectName: subject.name,
@@ -586,7 +665,7 @@ export async function answerWithSelfAnsweringEngine(params: {
         .slice(0, 3)
         .map(
           (c, i) =>
-            `[${i + 1}] (${c.sourceTitle}, ${c.license}): ${c.snippet.replace(/\s+/g, " ").trim()}`
+            `[${i + 1}] Dataset: ${c.metadata?.datasetName || c.sourceTitle} (Domain: ${c.metadata?.domain || subject.name}, Record ID: ${c.recordId}): ${c.snippet.replace(/\s+/g, " ").trim()}`
         )
         .join("\n");
       let llmReply = "";
@@ -594,7 +673,7 @@ export async function answerWithSelfAnsweringEngine(params: {
         provider: "llama_cpp",
         model: localEndpoint.modelId || localDiag.activeModelId || "qwen2.5-0.5b-instruct-q4_k_m",
         systemInstruction:
-          "You are AETHER's offline grounded answering engine. Answer concisely using ONLY the provided verified open-source context. If the context does not contain the answer, say 'Insufficient verified context' without guessing.",
+          "You are AETHER's offline grounded answering engine. Answer concisely using ONLY the provided verified open-source context. Never fabricate datasets or mix license notices into facts. If the context does not contain the answer, say 'Insufficient verified context' without guessing.",
         messages: [
           {
             role: "user",
@@ -613,7 +692,7 @@ export async function answerWithSelfAnsweringEngine(params: {
         return {
           answered: true,
           methodUsed: "local_llm_rag",
-          answer: `${cleanReply}\n\n[Grounded by Local Offline LLM (${localEndpoint.modelId}) + ${topCitations.length} verified sources]`,
+          answer: `${cleanReply}\n\n---\n**Model & Grounding:** Local Offline LLM (${localEndpoint.modelId}) grounded on ${topCitations.length} verified records.`,
           confidence: Number(Math.min(0.95, Math.max(0.55, best.relevanceScore + 0.12)).toFixed(2)),
           subjectId: subject.id,
           subjectName: subject.name,
@@ -641,7 +720,7 @@ export async function answerWithSelfAnsweringEngine(params: {
     return {
       answered: true,
       methodUsed: "knowledge_retrieval",
-      answer: `From verified local open knowledge (${best.sourceTitle}, ${best.license}):\n${best.snippet}${medicalNote}`,
+      answer: `${best.snippet}${medicalNote}${formatSeparatedAttributionBlock(best)}`,
       confidence: best.relevanceScore,
       subjectId: subject.id,
       subjectName: subject.name,

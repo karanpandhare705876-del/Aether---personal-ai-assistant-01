@@ -19,6 +19,10 @@ import {
   type DbKnowledgeEntryRow,
   type DbLearningJobRow,
 } from "./database.ts";
+import {
+  isRefusalOrLowQualityBoilerplate,
+  stripLicenseMetadataFromContent,
+} from "./datasetManager.ts";
 import { getAiClient, getGeminiApiKey } from "./gemini.ts";
 import { evaluateActionSafety } from "./safetyGuardian.ts";
 import { performLiveWebSearch, readPublicWebpage } from "./webSearch.ts";
@@ -2404,11 +2408,24 @@ export function searchUniversalKnowledge(
     .slice(0, limit);
 }
 
+export interface SeparatedKnowledgeMetadata {
+  datasetName: string;
+  datasetSource: string;
+  version: string;
+  license: string;
+  attribution: string;
+  domain: string;
+  recordId: string;
+  sourceUrl: string;
+}
+
 export interface DatasetKnowledgeHit {
   record: DbDatasetRecordRow;
   datasetTitle: string;
   datasetLicense: string;
   datasetUrl: string;
+  actualContent: string;
+  metadata: SeparatedKnowledgeMetadata;
   score: number;
   matchedTerms: string[];
 }
@@ -2426,14 +2443,29 @@ export function searchAcquiredDatasetsRag(
   const searchTokens = [...new Set([...normTokens, ...fallbackTokens])].slice(0, 10);
   if (searchTokens.length === 0) return [];
 
-  const candidates = searchDatasetRecordsFts(searchTokens, Math.max(limit * 4, 24));
+  const candidates = searchDatasetRecordsFts(searchTokens, Math.max(limit * 5, 30));
   if (candidates.length === 0) return [];
 
   const qHashVec = computeOfflineHashVector(query);
   const scored: DatasetKnowledgeHit[] = [];
+  const seenContentHashes = new Set<string>();
+  const seenRecordIds = new Set<string>();
 
   for (const row of candidates) {
-    const combinedText = `${row.title} ${row.category} ${row.instruction} ${row.inputText} ${row.outputText} ${row.contentText}`;
+    if (row.qualityScore < 0.35) continue;
+    if (seenRecordIds.has(row.id) || seenContentHashes.has(row.contentHash)) continue;
+
+    const rawBody = row.outputText || row.contentText;
+    const actualContent = stripLicenseMetadataFromContent(rawBody);
+    const cleanContentText = stripLicenseMetadataFromContent(row.contentText);
+    if (
+      isRefusalOrLowQualityBoilerplate(actualContent, Boolean(row.outputText)) ||
+      isRefusalOrLowQualityBoilerplate(cleanContentText, false)
+    ) {
+      continue;
+    }
+
+    const combinedText = `${row.title} ${row.category} ${row.instruction} ${row.inputText} ${actualContent} ${cleanContentText}`;
     const docTokens = new Set([
       ...normalizeTextTokens(combinedText),
       ...combinedText
@@ -2460,11 +2492,29 @@ export function searchAcquiredDatasetsRag(
     const score = Number(Math.min(1, overlap * 0.62 + vecSim * 0.34 + titleBoost + qualityBoost).toFixed(4));
 
     if (matchedTerms.length > 0 || vecSim >= 0.25) {
+      seenRecordIds.add(row.id);
+      seenContentHashes.add(row.contentHash);
+      const sanitizedRecord: DbDatasetRecordRow = {
+        ...row,
+        outputText: row.outputText ? stripLicenseMetadataFromContent(row.outputText) : row.outputText,
+        contentText: cleanContentText,
+      };
       scored.push({
-        record: row,
+        record: sanitizedRecord,
         datasetTitle: row.datasetTitle,
         datasetLicense: row.datasetLicense,
         datasetUrl: row.datasetUrl,
+        actualContent,
+        metadata: {
+          datasetName: row.datasetTitle,
+          datasetSource: row.datasetSource || "open_source",
+          version: row.datasetVersion || "1.0",
+          license: row.datasetLicense || "unknown",
+          attribution: row.datasetAttribution || row.datasetUrl || row.datasetTitle,
+          domain: row.category || "general_knowledge",
+          recordId: row.id,
+          sourceUrl: row.datasetUrl || "",
+        },
         score,
         matchedTerms,
       });
@@ -2507,11 +2557,15 @@ export function buildKnowledgeContextForPrompt(prompt: string): string {
 
   if (datasetHits.length > 0) {
     sections.push(
-      "[Acquired Open-Source Dataset RAG Matches — Grounded offline SQLite FTS5 + Vector index]",
+      "[Acquired Open-Source Dataset RAG Matches — Grounded offline SQLite FTS5 + Vector index (license/attribution separated from content)]",
       ...datasetHits.map((d, idx) => {
-        const body = d.record.outputText || d.record.contentText;
-        const qLine = d.record.instruction ? `Prompt: ${d.record.instruction.slice(0, 220)} | ` : "";
-        return `${idx + 1}. [Open Dataset: ${d.datasetTitle} | Category: ${d.record.category} | License: ${d.datasetLicense}]\n   ${qLine}Content: ${body.slice(0, 620)}\n   Source URL: ${d.datasetUrl || "Local verified dataset"}`;
+        const m = d.metadata;
+        const qLine = d.record.instruction ? `Prompt: ${d.record.instruction.slice(0, 220)}\n   ` : "";
+        return [
+          `${idx + 1}. [Open Dataset: ${m.datasetName} | Domain: ${m.domain} | Source: ${m.datasetSource} | Version: ${m.version} | License: ${m.license} | Record ID: ${m.recordId}]`,
+          `   ${qLine}Actual Content: ${d.actualContent.slice(0, 620)}`,
+          `   Attribution: ${m.attribution} | Source URL: ${m.sourceUrl || "Local verified dataset"}`,
+        ].join("\n");
       })
     );
   }
@@ -2525,6 +2579,7 @@ export function buildKnowledgeCitationsForPrompt(prompt: string): Array<{
   source?: string;
   reliabilityScore?: number;
   reliabilityTier?: string;
+  metadata?: SeparatedKnowledgeMetadata;
 }> {
   const savedHits = searchUniversalKnowledge(prompt, 3).filter((h) => h.score >= 0.14);
   const datasetHits = searchAcquiredDatasetsRag(prompt, 4).filter((h) => h.score >= 0.2);
@@ -2535,6 +2590,7 @@ export function buildKnowledgeCitationsForPrompt(prompt: string): Array<{
     source?: string;
     reliabilityScore?: number;
     reliabilityTier?: string;
+    metadata?: SeparatedKnowledgeMetadata;
   }> = [];
 
   for (const h of savedHits) {
@@ -2544,16 +2600,27 @@ export function buildKnowledgeCitationsForPrompt(prompt: string): Array<{
       source: h.entry.citation || "AETHER Knowledge Base",
       reliabilityScore: Number(Math.min(0.98, 0.72 + h.score * 0.25).toFixed(2)),
       reliabilityTier: h.entry.verified ? "verified" : "local",
+      metadata: {
+        datasetName: h.entry.title,
+        datasetSource: "universal_knowledge",
+        version: String(h.entry.version),
+        license: h.entry.verified ? "Verified Knowledge Entry" : "User-Saved Entry",
+        attribution: h.entry.citation || "AETHER Knowledge Base",
+        domain: h.entry.domain,
+        recordId: h.entry.id,
+        sourceUrl: h.entry.sourceUrl || "",
+      },
     });
   }
 
   for (const d of datasetHits) {
     out.push({
-      title: `${d.record.title} — ${d.datasetTitle}`,
-      uri: d.datasetUrl || `local://dataset/${d.record.datasetId}`,
-      source: `${d.datasetLicense} · ${d.record.category}`,
+      title: `${d.record.title} — ${d.metadata.datasetName}`,
+      uri: d.metadata.sourceUrl || `local://dataset/${d.record.datasetId}`,
+      source: `${d.metadata.license} · ${d.metadata.domain}`,
       reliabilityScore: Number(Math.min(0.96, 0.65 + d.score * 0.3).toFixed(2)),
       reliabilityTier: "open_dataset",
+      metadata: d.metadata,
     });
   }
 

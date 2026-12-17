@@ -11,6 +11,7 @@ import {
   type OrchestratedPlan,
   type UserProfileContextInput,
 } from "./intelligenceCore.ts";
+import { summarizeAcquiredDatasetsAndDomains } from "./datasetManager.ts";
 import { tryDeterministicLocalUtility } from "./localAssistant.ts";
 import {
   getLocalLlmDiagnostics,
@@ -929,6 +930,26 @@ export async function prepareAetherBrainTurn(
   };
 }
 
+export function isDatasetOrDomainSummaryQuery(prompt: string): boolean {
+  const normalized = prompt.replace(/\s+/g, " ").trim().toLowerCase();
+  if (!normalized || normalized.length > 400) return false;
+  if (
+    /\b(summarize|summary|list|show|report|overview|inventory|what|which|tell\s+me)\b.*\b(acquired\s+(?:open[- ]source\s+)?datasets?|open[- ]source\s+datasets?|ingested\s+datasets?|our\s+datasets?|knowledge\s+domains?|ingested\s+domains?)\b/i.test(
+      normalized
+    )
+  ) {
+    return true;
+  }
+  if (
+    /\b(datasets?|knowledge\s+domains?)\b.*\b(summar\w*|ingested|acquired|have\s+we|we\s+have|registry|kaun\s*se|batao)\b/i.test(
+      normalized
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export async function executeAetherBrainTurn(
   params: AetherBrainTurnParams
 ): Promise<AetherBrainTurnResult> {
@@ -1467,6 +1488,64 @@ export async function executeAetherBrainTurn(
       enginesUsed,
       webResults: plan.webResults,
       learningOutcome: outcome,
+    };
+  }
+
+  // Stage 2C: Deterministic Acquired Datasets & Knowledge Domains Summary
+  if (isDatasetOrDomainSummaryQuery(lastUserMsg)) {
+    const summary = summarizeAcquiredDatasetsAndDomains();
+    const enginesUsed = [
+      ...new Set([...plan.enginesActivated, "AETHER Central Brain", "SQLite Dataset Registry"]),
+    ];
+    const reason =
+      "Summarized deduplicated open-source dataset registry and ingested knowledge domains directly from SQLite.";
+    const allSummarizedDatasets = summary.domains.flatMap((grp) =>
+      grp.datasets.map((d) => ({ ...d, domain: grp.domain }))
+    );
+    if (allSummarizedDatasets.length > 0) {
+      params.onGrounding?.({
+        sources: allSummarizedDatasets.slice(0, 6).map((d) => ({
+          title: `${d.name} (${d.domain})`,
+          uri: d.sourceUrl || `local://dataset/${d.id}`,
+          source: `${d.license} · ${d.recordCount} records · v${d.version}`,
+          reliabilityScore: 0.98,
+          reliabilityTier: "open_dataset",
+        })),
+        conflictNotes: [],
+      });
+    }
+    params.onMeta?.({
+      providerMode: "offline-builtin",
+      activeProvider: "builtin",
+      activeProviderName: "AETHER Brain · Dataset & Domain Registry",
+      activeModel: plan.selectedModel || "aether-brain-v2",
+      runtime: "Deterministic SQLite Registry",
+      operatingMode: plan.operatingMode,
+      usedFallback: false,
+      fallbackReason: reason,
+      inferenceStatus: "deterministic",
+      detectedLanguage: plan.detectedLanguage,
+      enginesUsed,
+      reasoningMeta: plan.reasoningMeta,
+      interfaceCommand: outboundCmd,
+      brainMemoriesUsed: brainMemoriesCount,
+    });
+    params.onChunk?.(summary.formattedSummary);
+    return {
+      ok: true,
+      reply: summary.formattedSummary,
+      providerMode: "offline-builtin",
+      activeProvider: "builtin",
+      activeProviderName: "AETHER Brain · Dataset & Domain Registry",
+      activeModel: plan.selectedModel || "aether-brain-v2",
+      runtime: "Deterministic SQLite Registry",
+      operatingMode: plan.operatingMode,
+      usedFallback: false,
+      fallbackReason: reason,
+      inferenceStatus: "deterministic",
+      detectedLanguage: plan.detectedLanguage,
+      enginesUsed,
+      webResults: [],
     };
   }
 

@@ -13,6 +13,7 @@ import {
   doc,
   getDocFromServer,
   getFirestore,
+  initializeFirestore,
 } from "firebase/firestore";
 import {
   type FirebaseStorage,
@@ -99,7 +100,9 @@ function resolveFirebaseConfig(): {
   const envProjectId = readEnvStr("VITE_FIREBASE_PROJECT_ID");
   const envAppId = readEnvStr("VITE_FIREBASE_APP_ID");
   const envAuthDomain = readEnvStr("VITE_FIREBASE_AUTH_DOMAIN");
-  const envDbId = readEnvStr("VITE_FIREBASE_DATABASE_ID");
+  const envDbId =
+    readEnvStr("VITE_FIREBASE_DATABASE_ID") ||
+    readEnvStr("VITE_FIREBASE_FIRESTORE_DATABASE_ID");
   const envBucket = readEnvStr("VITE_FIREBASE_STORAGE_BUCKET");
   const envSender = readEnvStr("VITE_FIREBASE_MESSAGING_SENDER_ID");
 
@@ -138,9 +141,21 @@ let storage: FirebaseStorage | null = null;
 if (resolved.config) {
   app = getApps().length > 0 ? getApps()[0] : initializeApp(resolved.config);
   auth = getAuth(app);
-  db = resolved.config.firestoreDatabaseId
-    ? getFirestore(app, resolved.config.firestoreDatabaseId)
-    : getFirestore(app);
+  const databaseId = resolved.config.firestoreDatabaseId || undefined;
+  try {
+    // Force HTTP long polling instead of chunked WebChannel streaming so Firestore connects
+    // reliably inside sandboxed iframes, proxies, and restricted browser networks.
+    db = initializeFirestore(
+      app,
+      {
+        experimentalForceLongPolling: true,
+        ignoreUndefinedProperties: true,
+      },
+      databaseId
+    );
+  } catch {
+    db = databaseId ? getFirestore(app, databaseId) : getFirestore(app);
+  }
   storage = getStorage(app);
 }
 
@@ -185,6 +200,16 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+function isClientOfflineError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    msg.includes("the client is offline") ||
+    msg.includes("Failed to get document because the client is offline") ||
+    msg.includes("Could not reach Cloud Firestore backend") ||
+    /unavailable/i.test(msg)
+  );
+}
+
 export async function testConnection(): Promise<FirebaseConnectionDiagnostics> {
   if (!db) {
     connectionDiagnostics.reachable = false;
@@ -192,20 +217,51 @@ export async function testConnection(): Promise<FirebaseConnectionDiagnostics> {
     return { ...connectionDiagnostics };
   }
 
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    connectionDiagnostics.reachable = false;
+    connectionDiagnostics.offlineDetected = true;
+    connectionDiagnostics.lastError = "Browser reports offline network status.";
+    connectionDiagnostics.lastCheckedAt = Date.now();
+    return { ...connectionDiagnostics };
+  }
+
+  const probe = async (): Promise<void> => {
+    await getDocFromServer(doc(db!, "test", "connection"));
+  };
+
   try {
-    await getDocFromServer(doc(db, "test", "connection"));
+    await probe();
     connectionDiagnostics.reachable = true;
     connectionDiagnostics.offlineDetected = false;
     connectionDiagnostics.lastError = null;
-  } catch (error) {
-    connectionDiagnostics.lastCheckedAt = Date.now();
-    const msg = error instanceof Error ? error.message : String(error);
-    if (msg.includes("the client is offline") || msg.includes("Failed to get document because the client is offline")) {
-      connectionDiagnostics.reachable = false;
-      connectionDiagnostics.offlineDetected = true;
-      connectionDiagnostics.lastError = "Cloud Firestore offline or unreachable from this client.";
-      console.error("Please check your Firebase configuration (client offline while testing connection).");
-    } else if (/permission-denied|Missing or insufficient permissions/i.test(msg)) {
+  } catch (firstError) {
+    if (isClientOfflineError(firstError)) {
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      try {
+        await probe();
+        connectionDiagnostics.reachable = true;
+        connectionDiagnostics.offlineDetected = false;
+        connectionDiagnostics.lastError = null;
+        connectionDiagnostics.lastCheckedAt = Date.now();
+        return { ...connectionDiagnostics };
+      } catch (retryError) {
+        connectionDiagnostics.lastCheckedAt = Date.now();
+        if (isClientOfflineError(retryError)) {
+          connectionDiagnostics.reachable = false;
+          connectionDiagnostics.offlineDetected = true;
+          connectionDiagnostics.lastError = "Cloud Firestore offline or unreachable from this client.";
+          console.error("Please check your Firebase configuration (client offline while testing connection).");
+        } else {
+          connectionDiagnostics.reachable = true;
+          connectionDiagnostics.offlineDetected = false;
+          connectionDiagnostics.lastError = null;
+        }
+        return { ...connectionDiagnostics };
+      }
+    }
+
+    const msg = firstError instanceof Error ? firstError.message : String(firstError);
+    if (/permission-denied|Missing or insufficient permissions/i.test(msg)) {
       // Expected when unauthenticated against strict rules: confirms Firestore server IS reachable.
       connectionDiagnostics.reachable = true;
       connectionDiagnostics.offlineDetected = false;
@@ -222,6 +278,9 @@ export async function testConnection(): Promise<FirebaseConnectionDiagnostics> {
 
 if (typeof window !== "undefined" && db) {
   void testConnection();
+  window.addEventListener("online", () => {
+    void testConnection();
+  });
 }
 
 export function getFirebaseConnectionDiagnostics(): FirebaseConnectionDiagnostics {

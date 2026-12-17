@@ -148,6 +148,7 @@ import {
   listDatabaseBackups,
   recordSystemDiagnostic,
   restoreDatabaseFromBackup,
+  verifyAndRepairFts5Consistency,
 } from "./server/database.ts";
 import {
   deleteKnowledgeEntryById,
@@ -195,6 +196,7 @@ import {
   resumeOrRetryDataset,
   setStorageQuotaMb,
   softDeleteDataset,
+  summarizeAcquiredDatasetsAndDomains,
 } from "./server/datasetManager.ts";
 import {
   approveAndDownloadCatalogModel,
@@ -3789,6 +3791,24 @@ async function createApp(): Promise<express.Express> {
       },
       quotaMb: getStorageQuotaMb(),
     });
+  });
+
+  app.get("/api/acquisition/summary", (_req, res) => {
+    try {
+      const summary = summarizeAcquiredDatasetsAndDomains();
+      res.json({ ok: true, ...summary });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "Failed to summarize datasets." });
+    }
+  });
+
+  app.post("/api/acquisition/fts/repair", (_req, res) => {
+    try {
+      const result = verifyAndRepairFts5Consistency();
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "FTS5 verification failed." });
+    }
   });
 
   app.get("/api/acquisition/sources", (req, res) => {

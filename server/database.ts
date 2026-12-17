@@ -178,6 +178,7 @@ export interface DbOpenDatasetRow {
     | "verifying"
     | "ingesting"
     | "ready"
+    | "duplicate"
     | "failed"
     | "deleted";
   fineTuneJsonlPath: string;
@@ -860,10 +861,83 @@ export function getAetherDatabase(): DatabaseSync {
   return db;
 }
 
+export function verifyAndRepairFts5Consistency(): {
+  ok: boolean;
+  recordsCount: number;
+  ftsCountBefore: number;
+  ftsCountAfter: number;
+  repaired: boolean;
+  error?: string;
+} {
+  try {
+    const db = getAetherDatabase();
+    const recRow = db.prepare("SELECT COUNT(*) AS c FROM dataset_records").get() as { c?: number } | undefined;
+    const ftsRow = db.prepare("SELECT COUNT(*) AS c FROM dataset_records_fts").get() as { c?: number } | undefined;
+    const recordsCount = Number(recRow?.c ?? 0);
+    const ftsCountBefore = Number(ftsRow?.c ?? 0);
+
+    let integrityOk = true;
+    try {
+      db.exec("INSERT INTO dataset_records_fts(dataset_records_fts) VALUES('integrity-check');");
+    } catch {
+      integrityOk = false;
+    }
+
+    if (integrityOk && recordsCount === ftsCountBefore) {
+      return {
+        ok: true,
+        recordsCount,
+        ftsCountBefore,
+        ftsCountAfter: ftsCountBefore,
+        repaired: false,
+      };
+    }
+
+    db.exec("BEGIN");
+    try {
+      db.exec("DELETE FROM dataset_records_fts;");
+      db.exec(
+        `INSERT INTO dataset_records_fts (record_id, dataset_id, category, title, content_text)
+         SELECT id, dataset_id, category, title, content_text FROM dataset_records;`
+      );
+      db.exec("COMMIT");
+    } catch (innerErr) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // Ignore rollback failure
+      }
+      throw innerErr;
+    }
+
+    const afterRow = db.prepare("SELECT COUNT(*) AS c FROM dataset_records_fts").get() as { c?: number } | undefined;
+    const ftsCountAfter = Number(afterRow?.c ?? 0);
+    return {
+      ok: true,
+      recordsCount,
+      ftsCountBefore,
+      ftsCountAfter,
+      repaired: true,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "FTS5 verification failed.";
+    lastDbError = msg;
+    return {
+      ok: false,
+      recordsCount: 0,
+      ftsCountBefore: 0,
+      ftsCountAfter: 0,
+      repaired: false,
+      error: msg,
+    };
+  }
+}
+
 export function initializeAetherDatabase(): {
   ok: boolean;
   schemaVersion: number;
   databasePath: string;
+  ftsRepaired?: boolean;
   error?: string;
 } {
   try {
@@ -871,10 +945,12 @@ export function initializeAetherDatabase(): {
     const row = db
       .prepare("SELECT COALESCE(MAX(version), 0) AS ver FROM schema_migrations")
       .get() as { ver?: number };
+    const fts = verifyAndRepairFts5Consistency();
     return {
       ok: true,
       schemaVersion: Number(row?.ver ?? 0),
       databasePath: getDatabasePath(),
+      ftsRepaired: fts.repaired,
     };
   } catch (err) {
     lastDbError = err instanceof Error ? err.message : "Database initialization failed.";
@@ -2694,8 +2770,58 @@ export function findOpenDatasetByChecksum(sha256: string, excludeId?: string): D
   }
 }
 
+export function findExistingOpenDatasetByIdentity(identity: {
+  sourceId?: string;
+  externalId?: string;
+  sourceProvider?: string;
+  downloadUrl?: string;
+  sourceUrl?: string;
+  title?: string;
+}): DbOpenDatasetRow | null {
+  try {
+    const db = getAetherDatabase();
+    const candidates = db
+      .prepare(
+        `SELECT * FROM open_datasets
+         WHERE status != 'deleted' AND status != 'duplicate' AND duplicate_of IS NULL
+         ORDER BY CASE WHEN status = 'ready' THEN 0 ELSE 1 END, updated_at DESC`
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    const normTitle = (identity.title || "").trim().toLowerCase();
+    const normDownload = (identity.downloadUrl || "").trim();
+    const normSourceUrl = (identity.sourceUrl || "").trim();
+    const normSourceId = (identity.sourceId || "").trim();
+    const normExternalId = (identity.externalId || "").trim();
+
+    for (const r of candidates) {
+      const ds = mapOpenDatasetRow(r);
+      if (normSourceId && ds.sourceId === normSourceId) return ds;
+      if (normDownload && ds.downloadUrl === normDownload) return ds;
+      if (
+        normExternalId &&
+        ds.externalId === normExternalId &&
+        (!identity.sourceProvider || ds.sourceProvider === identity.sourceProvider)
+      ) {
+        return ds;
+      }
+      if (normSourceUrl && !normSourceUrl.startsWith("local://") && ds.sourceUrl === normSourceUrl) {
+        return ds;
+      }
+      if (normTitle && ds.title.trim().toLowerCase() === normTitle && ds.status === "ready") {
+        return ds;
+      }
+    }
+    return null;
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return null;
+  }
+}
+
 export function listOpenDatasets(options?: {
   includeDeleted?: boolean;
+  includeDuplicates?: boolean;
   category?: string;
   limit?: number;
 }): DbOpenDatasetRow[] {
@@ -2705,6 +2831,10 @@ export function listOpenDatasets(options?: {
     const args: Array<string | number> = [];
     if (!options?.includeDeleted) {
       clauses.push("status != 'deleted'");
+    }
+    if (!options?.includeDuplicates) {
+      clauses.push("status != 'duplicate'");
+      clauses.push("duplicate_of IS NULL");
     }
     if (options?.category && options.category !== "all") {
       clauses.push("category = ?");
@@ -2720,6 +2850,50 @@ export function listOpenDatasets(options?: {
     lastDbError = err instanceof Error ? err.message : String(err);
     return [];
   }
+}
+
+export function countDuplicateOpenDatasets(): number {
+  try {
+    const db = getAetherDatabase();
+    const row = db
+      .prepare(
+        "SELECT COUNT(*) AS c FROM open_datasets WHERE status != 'deleted' AND (status = 'duplicate' OR duplicate_of IS NOT NULL)"
+      )
+      .get() as { c?: number } | undefined;
+    return Number(row?.c ?? 0);
+  } catch {
+    return 0;
+  }
+}
+
+export function getDatasetRecordStatsByDataset(): Map<
+  string,
+  { actualCount: number; languages: Array<{ language: string; count: number }> }
+> {
+  const out = new Map<string, { actualCount: number; languages: Array<{ language: string; count: number }> }>();
+  try {
+    const db = getAetherDatabase();
+    const rows = db
+      .prepare(
+        `SELECT dataset_id, language, COUNT(*) AS cnt
+         FROM dataset_records
+         WHERE quality_score >= 0.35
+         GROUP BY dataset_id, language`
+      )
+      .all() as Array<{ dataset_id: string; language: string; cnt: number }>;
+    for (const r of rows) {
+      const dsId = String(r.dataset_id);
+      const lang = String(r.language || "en");
+      const cnt = Number(r.cnt ?? 0);
+      const entry = out.get(dsId) ?? { actualCount: 0, languages: [] };
+      entry.actualCount += cnt;
+      entry.languages.push({ language: lang, count: cnt });
+      out.set(dsId, entry);
+    }
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+  }
+  return out;
 }
 
 export function permanentlyDeleteOpenDataset(id: string): boolean {
@@ -2873,7 +3047,16 @@ export function listDatasetRecordsByDataset(
 export function searchDatasetRecordsFts(
   tokens: string[],
   limit = 20
-): Array<DbDatasetRecordRow & { datasetTitle: string; datasetLicense: string; datasetUrl: string }> {
+): Array<
+  DbDatasetRecordRow & {
+    datasetTitle: string;
+    datasetLicense: string;
+    datasetUrl: string;
+    datasetSource: string;
+    datasetVersion: string;
+    datasetAttribution: string;
+  }
+> {
   const cleanTokens = tokens
     .map((t) => t.replace(/[^a-zA-Z0-9_\u0900-\u097F-]/g, "").trim())
     .filter((t) => t.length >= 2)
@@ -2885,11 +3068,21 @@ export function searchDatasetRecordsFts(
     const safeLimit = Math.min(40, Math.max(1, limit));
     const rows = db
       .prepare(
-        `SELECT dr.*, od.title AS dataset_title, od.license AS dataset_license, od.source_url AS dataset_url
+        `SELECT dr.*,
+                od.title AS dataset_title,
+                od.license AS dataset_license,
+                od.source_url AS dataset_url,
+                od.source_provider AS dataset_source,
+                od.version AS dataset_version,
+                od.license_restrictions AS dataset_attribution
          FROM dataset_records_fts fts
          JOIN dataset_records dr ON dr.id = fts.record_id
          JOIN open_datasets od ON od.id = dr.dataset_id
-         WHERE dataset_records_fts MATCH ? AND od.status != 'deleted'
+         WHERE dataset_records_fts MATCH ?
+           AND od.status != 'deleted'
+           AND od.status != 'duplicate'
+           AND od.duplicate_of IS NULL
+           AND dr.quality_score >= 0.35
          ORDER BY bm25(dataset_records_fts) ASC
          LIMIT ?`
       )
@@ -2913,6 +3106,9 @@ export function searchDatasetRecordsFts(
       datasetTitle: String(r.dataset_title || "Open Dataset"),
       datasetLicense: String(r.dataset_license || "unknown"),
       datasetUrl: String(r.dataset_url || ""),
+      datasetSource: String(r.dataset_source || "open_source"),
+      datasetVersion: String(r.dataset_version || "1.0"),
+      datasetAttribution: String(r.dataset_attribution || ""),
     }));
   } catch (err) {
     lastDbError = err instanceof Error ? err.message : String(err);
