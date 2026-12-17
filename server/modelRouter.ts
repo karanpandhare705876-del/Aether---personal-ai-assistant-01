@@ -17,6 +17,10 @@ import {
   validateExternalEndpointUrl,
   validateOllamaEndpointUrl,
 } from "./integrationsVault.ts";
+import {
+  getLocalLlmDiagnostics,
+  getManagedLocalLlmEndpoint,
+} from "./localLlmManager.ts";
 
 export type AiChatProviderId =
   | "gemini"
@@ -241,22 +245,26 @@ const PROVIDER_META: Record<
 
 export function listAvailableAiModels(): RoutedModelCandidate[] {
   const all = listIntegrations();
+  const managedLocal = getManagedLocalLlmEndpoint();
   const out: RoutedModelCandidate[] = [];
   for (const id of AI_CHAT_PROVIDERS) {
     const item = all.find((x) => x.id === id);
     if (!item) continue;
     const meta = PROVIDER_META[id];
+    const isManagedLlama = id === "llama_cpp" && managedLocal.operational;
     out.push({
       provider: id,
-      providerName: item.name,
-      model: item.modelName || getDefaultModelForProvider(id),
-      connected: item.connected,
+      providerName: isManagedLlama ? "AETHER Local LLM (llama.cpp)" : item.name,
+      model: isManagedLlama
+        ? managedLocal.modelId || item.modelName || getDefaultModelForProvider(id)
+        : item.modelName || getDefaultModelForProvider(id),
+      connected: isManagedLlama ? item.enabled !== false : item.connected,
       enabled: item.enabled,
       supportsVision: id === "gemini" || id === "openai" || id === "anthropic" || id === "openrouter",
       supportsThinking: id === "gemini" || id === "deepseek" || id === "anthropic" || id === "ollama",
       contextWindow: meta.contextWindow,
       speedTier: meta.speedTier,
-      pricingNote: meta.pricingNote,
+      pricingNote: isManagedLlama ? "Local GGUF (Verified)" : meta.pricingNote,
     });
   }
   return out;
@@ -318,13 +326,16 @@ export function resolveModelCandidates(params: {
     : params.preference?.operatingMode ?? serverOperatingMode;
 
   const all = listIntegrations();
+  const managedLocal = getManagedLocalLlmEndpoint();
   const activeProviders = AI_CHAT_PROVIDERS.map((id) => {
     const rec = all.find((x) => x.id === id);
     const localEndpoint =
       id === "ollama"
         ? rec?.endpointUrl || process.env.OLLAMA_BASE_URL?.trim()
         : id === "llama_cpp"
-        ? rec?.endpointUrl || process.env.LLAMA_CPP_BASE_URL?.trim()
+        ? process.env.LLAMA_CPP_BASE_URL?.trim() ||
+          rec?.endpointUrl ||
+          (managedLocal.operational ? managedLocal.endpointUrl ?? undefined : undefined)
         : rec?.endpointUrl;
     const hasSecret =
       id === "gemini"
@@ -332,31 +343,45 @@ export function resolveModelCandidates(params: {
         : id === "ollama"
         ? Boolean((rec?.connected || process.env.OLLAMA_BASE_URL?.trim()) && localEndpoint)
         : id === "llama_cpp"
-        ? Boolean((rec?.connected || process.env.LLAMA_CPP_BASE_URL?.trim()) && localEndpoint)
+        ? Boolean(
+            (managedLocal.operational || rec?.connected || process.env.LLAMA_CPP_BASE_URL?.trim()) &&
+              localEndpoint
+          )
         : id === "opensource_llm"
         ? Boolean(rec?.connected && rec?.endpointUrl)
         : Boolean(rec?.connected && getDecryptedSecret(id)?.apiKey);
     const isTrulyLocal =
       (id === "ollama" || id === "llama_cpp") && isLoopbackLocalEndpoint(localEndpoint);
+    const isManagedLlama = id === "llama_cpp" && managedLocal.operational;
     return {
       id,
-      name: rec?.name ?? id,
+      name: isManagedLlama ? "AETHER Local LLM (llama.cpp)" : rec?.name ?? id,
       connected: hasSecret,
       enabled: rec?.enabled ?? true,
       canGenerate: rec?.permissions.generateContent ?? true,
-      model: rec?.modelName || getDefaultModelForProvider(id),
+      model: isManagedLlama
+        ? managedLocal.modelId || rec?.modelName || getDefaultModelForProvider(id)
+        : rec?.modelName || getDefaultModelForProvider(id),
       isTrulyLocal,
     };
   });
 
+  const pref = params.preference;
+  const explicitlySelectedLocalInOnline =
+    operatingMode === "online" &&
+    pref?.mode === "locked" &&
+    (pref.provider === "llama_cpp" || pref.provider === "ollama");
+
   // OFFLINE MODE: Strictly permit ONLY verified localhost local engines; NEVER cloud APIs.
+  // ONLINE MODE: Permit cloud providers by default, plus local models when explicitly selected.
   const modeFiltered = activeProviders.filter((p) => {
     if (operatingMode === "offline") return p.isTrulyLocal;
-    if (operatingMode === "online") return !p.isTrulyLocal;
+    if (operatingMode === "online") {
+      return explicitlySelectedLocalInOnline ? p.id === pref?.provider : !p.isTrulyLocal;
+    }
     return true;
   });
 
-  const pref = params.preference;
   if (pref?.mode === "locked" && pref.provider) {
     const target = modeFiltered.find((p) => p.id === pref.provider);
     if (!target) {
@@ -404,7 +429,7 @@ export function resolveModelCandidates(params: {
     return { operatingMode, locked: false, candidates: [] };
   }
 
-  // Score by task fit & latency bias
+  // Score by task fit, local preference, & latency bias
   const scored = usable
     .map((p) => {
       let score = 0;
@@ -415,10 +440,17 @@ export function resolveModelCandidates(params: {
       if (p.id === "groq") score += pref?.speedBias === "fast" ? 45 : 26;
       if (p.id === "deepseek") score += params.needsDeepThinking || params.isCoding ? 38 : 24;
       if (p.id === "mistral") score += params.isCoding ? 30 : 22;
-      if (p.id === "ollama") score += operatingMode === "offline" ? 50 : 20;
-      if (p.id === "llama_cpp") score += operatingMode === "offline" ? 48 : 19;
+      if (p.id === "ollama") score += operatingMode === "offline" ? 50 : 26;
+      if (p.id === "llama_cpp") {
+        score +=
+          operatingMode === "offline"
+            ? 49
+            : pref?.speedBias === "fast" && !params.hasImages
+            ? 46
+            : 25;
+      }
       if (params.hasImages && (p.id === "gemini" || p.id === "openai" || p.id === "anthropic")) {
-        score += 25;
+        score += 35;
       }
       if (pref?.provider && p.id === pref.provider) score += 10;
       return { ...p, score };
@@ -440,14 +472,18 @@ export function describeMissingLlmDependency(operatingMode: RouterOperatingMode)
   summary: string;
   missingItems: string[];
 } {
+  const localDiag = getLocalLlmDiagnostics();
+  const localDetail = localDiag.activeModelId
+    ? `Local model '${localDiag.activeModelId}' is in state '${localDiag.lifecycleState}'${localDiag.lastError ? ` (${localDiag.lastError})` : ""}`
+    : `No local GGUF model installed in .aether-models/ (runtime state: ${localDiag.lifecycleState})`;
+
   if (operatingMode === "offline") {
     return {
-      summary:
-        "No local generative LLM is running or loaded in Offline mode (Browser WebLLM weights are not downloaded/loaded, and neither Ollama nor llama.cpp localhost endpoint is configured).",
+      summary: `No local generative LLM is ready in Offline mode. ${localDetail}. Install/initialize a local GGUF model in AI Models & Smart Router, load Browser WebLLM, or configure Ollama.`,
       missingItems: [
+        "Local GGUF model (llama.cpp in AI Models & Smart Router)",
         "Browser WebLLM (load weights in AI Models & Smart Router)",
         "Ollama localhost server (OLLAMA_BASE_URL or Plugins & APIs)",
-        "llama.cpp localhost server (LLAMA_CPP_BASE_URL or Plugins & APIs)",
       ],
     };
   }
@@ -462,11 +498,11 @@ export function describeMissingLlmDependency(operatingMode: RouterOperatingMode)
     };
   }
   return {
-    summary:
-      "No Cloud LLM API key is configured (GEMINI_API_KEY / OpenAI / Anthropic / Groq / DeepSeek) and no local generative LLM runtime (Browser WebLLM, Ollama, or llama.cpp) is active.",
+    summary: `No active generative LLM is ready. ${localDetail} and no Cloud LLM API key is configured.`,
     missingItems: [
+      "Local GGUF model (llama.cpp in AI Models & Smart Router)",
       "Cloud LLM API key (GEMINI_API_KEY or OpenAI/Anthropic/Groq/OpenRouter/DeepSeek in Plugins & APIs)",
-      "OR local LLM runtime (Browser WebLLM, Ollama, or llama.cpp)",
+      "OR Browser WebLLM / Ollama",
     ],
   };
 }
@@ -612,25 +648,31 @@ async function streamOpenAiCompatibleProvider(params: {
     params.webContext
   );
 
+  const isLocalCpuRuntime = params.providerId === "llama_cpp" || params.providerId === "ollama";
   const timeoutCtrl = new AbortController();
   let emitted = false;
-  const timer = setTimeout(() => timeoutCtrl.abort(), 45000);
+  const timer = setTimeout(() => timeoutCtrl.abort(), isLocalCpuRuntime ? 90000 : 45000);
   const ttfbTimer = setTimeout(() => {
     if (!emitted) timeoutCtrl.abort();
-  }, 15000);
+  }, isLocalCpuRuntime ? 35000 : 15000);
   const onParentAbort = () => timeoutCtrl.abort();
   params.signal?.addEventListener("abort", onParentAbort, { once: true });
 
   try {
+    const reqBody: Record<string, unknown> = {
+      model: params.modelName,
+      messages: formattedMessages,
+      stream: true,
+    };
+    if (isLocalCpuRuntime) {
+      reqBody.max_tokens = 768;
+      reqBody.temperature = 0.6;
+    }
     const resp = await fetch(completionsUrl, {
       method: "POST",
       headers,
       signal: timeoutCtrl.signal,
-      body: JSON.stringify({
-        model: params.modelName,
-        messages: formattedMessages,
-        stream: true,
-      }),
+      body: JSON.stringify(reqBody),
     });
 
     if (!resp.ok) {
@@ -932,13 +974,16 @@ export async function executeRoutedChat(params: {
   onThought?: (text: string) => void;
   onChunk: (text: string) => void;
 }): Promise<void> {
+  const managedLocal = getManagedLocalLlmEndpoint();
   if (isOfflinePolicyActive(params.preference, params.forceOffline)) {
     const rec = getIntegrationRecord(params.provider);
     const localBase =
       params.provider === "ollama"
         ? process.env.OLLAMA_BASE_URL?.trim() || rec?.endpointUrl
         : params.provider === "llama_cpp"
-        ? process.env.LLAMA_CPP_BASE_URL?.trim() || rec?.endpointUrl
+        ? process.env.LLAMA_CPP_BASE_URL?.trim() ||
+          rec?.endpointUrl ||
+          (managedLocal.operational ? managedLocal.endpointUrl ?? undefined : undefined)
         : undefined;
     const allowedLocal =
       (params.provider === "ollama" || params.provider === "llama_cpp") &&
@@ -1093,13 +1138,17 @@ export async function executeRoutedChat(params: {
             mistral: "https://api.mistral.ai/v1",
             deepseek: "https://api.deepseek.com/v1",
             ollama: process.env.OLLAMA_BASE_URL?.trim() || "http://127.0.0.1:11434",
-            llama_cpp: process.env.LLAMA_CPP_BASE_URL?.trim() || "http://127.0.0.1:8080",
+            llama_cpp:
+              process.env.LLAMA_CPP_BASE_URL?.trim() ||
+              (managedLocal.operational ? managedLocal.endpointUrl ?? undefined : undefined) ||
+              "http://127.0.0.1:8080",
           };
           const base =
             (params.provider === "ollama"
               ? process.env.OLLAMA_BASE_URL?.trim()
               : params.provider === "llama_cpp"
-              ? process.env.LLAMA_CPP_BASE_URL?.trim()
+              ? process.env.LLAMA_CPP_BASE_URL?.trim() ||
+                (managedLocal.operational ? managedLocal.endpointUrl ?? undefined : undefined)
               : undefined) ||
             rec?.endpointUrl ||
             defaultEndpoints[params.provider];

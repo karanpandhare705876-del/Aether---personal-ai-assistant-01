@@ -9,6 +9,7 @@ coverage/
 .aether-data/
 .aether-vault/
 .aether-models/
+.aether-runtime/
 *.pem
 *.key
 *.p12

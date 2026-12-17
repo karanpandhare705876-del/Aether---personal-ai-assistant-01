@@ -272,6 +272,103 @@ export interface WebLlmRuntimeStatus {
   measuredHeapMb: number | null;
 }
 
+export type LocalModelLifecycleState =
+  | "NOT_INSTALLED"
+  | "DOWNLOADING"
+  | "INSTALLED"
+  | "INITIALIZING"
+  | "READY"
+  | "INFERENCE_TEST_PASSED"
+  | "ERROR"
+  | "UNAVAILABLE";
+
+export interface LocalModelDownloadProgress {
+  modelId: string;
+  active: boolean;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  speedMbps: number;
+  etaSeconds: number | null;
+  resumed: boolean;
+  error: string | null;
+}
+
+export interface LocalModelView {
+  id: string;
+  name: string;
+  family: string;
+  parameterCount: string;
+  quantization: string;
+  format: "GGUF";
+  runtime: "llama.cpp";
+  provider: "llama_cpp";
+  license: string;
+  licenseUrl: string;
+  contextWindow: number;
+  minRamMb: number;
+  recommendedRamMb: number;
+  expectedBytes: number;
+  expectedSha256: string;
+  capabilities: string[];
+  description: string;
+  installPath: string;
+  lifecycleState: LocalModelLifecycleState;
+  isActiveSelection: boolean;
+  isOperational: boolean;
+  compatibility: "compatible" | "tight" | "incompatible";
+  compatibilityReason: string;
+  storageBytes: number;
+  partialBytes: number;
+  verifiedSha256: boolean;
+  lastSuccessfulInferenceAt: number | null;
+  lastInferenceLatencyMs: number | null;
+  lastTokensPerSec: number | null;
+  lastInferenceSample?: string;
+  errorMessage?: string;
+  downloadProgress: LocalModelDownloadProgress | null;
+}
+
+export interface ServerHardwareReport {
+  platform: string;
+  arch: string;
+  cpuModel: string;
+  cpuCores: number;
+  totalRamMb: number;
+  freeRamMb: number;
+  diskFreeMb: number | null;
+  diskTotalMb: number | null;
+  llamaCppBinaryAvailable: boolean;
+  llamaCppBinaryPath: string | null;
+  llamaCppVersion: string | null;
+  recommendedModelId: string;
+  recommendedTier: "standard" | "low_resource" | "constrained";
+  summary: string;
+}
+
+export interface LocalLlmDiagnosticsReport {
+  checkedAt: number;
+  schemaVersion: number;
+  registryHealthy: boolean;
+  registryRecoveredFromBackup: boolean;
+  registryNote: string;
+  runtimeAvailable: boolean;
+  runtimePath: string | null;
+  runtimeProcessAlive: boolean;
+  runtimePort: number | null;
+  activeModelId: string | null;
+  activeModelName: string | null;
+  lifecycleState: LocalModelLifecycleState;
+  operational: boolean;
+  lastInferenceAt: number | null;
+  lastInferenceLatencyMs: number | null;
+  lastTokensPerSec: number | null;
+  lastError: string | null;
+  totalStorageBytes: number;
+  hardware: ServerHardwareReport;
+  models: LocalModelView[];
+}
+
 export type PersonalityMode =
   | "companion"
   | "professional"
@@ -419,6 +516,7 @@ export interface ChatMessage {
   activeProvider?: string;
   activeProviderName?: string;
   activeModel?: string;
+  runtime?: string;
   operatingMode?: RouterOperatingMode;
   usedFallback?: boolean;
   fallbackReason?: string;

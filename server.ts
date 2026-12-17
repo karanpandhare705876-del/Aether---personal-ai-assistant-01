@@ -119,6 +119,7 @@ import {
   listBrainMemories,
   listPersistedConversations,
   listPersistedProjects,
+  prepareAetherBrainTurn,
   savePersistedConversations,
   savePersistedProjects,
   updateBrainMemory,
@@ -126,6 +127,18 @@ import {
   upsertPersistedConversation,
   type BrainMemoryCategory,
 } from "./server/aetherBrain.ts";
+import {
+  bootstrapLocalLlmOnStartup,
+  cancelLocalModelDownload,
+  deleteInstalledLocalModel,
+  downloadLocalModel,
+  getLocalLlmDiagnostics,
+  initializeLocalModel,
+  runLocalInferenceTest,
+  selectActiveLocalModel,
+  unloadLocalModel,
+  verifyInstalledModelFilesOnDisk,
+} from "./server/localLlmManager.ts";
 import {
   evaluatePracticeExercise,
   executeLearningWorkflowForSubject,
@@ -569,6 +582,7 @@ async function createApp(): Promise<express.Express> {
   app.use(
     [
       "/api/integrations",
+      "/api/local-models",
       "/api/ide",
       "/api/worker",
       "/api/goals",
@@ -1697,6 +1711,160 @@ async function createApp(): Promise<express.Express> {
     }
   });
 
+  // Managed Pretrained Local GGUF Models & Runtime (llama.cpp) Endpoints
+  app.get("/api/local-models/catalog", (_req, res) => {
+    res.json({
+      ok: true,
+      diagnostics: getLocalLlmDiagnostics(),
+    });
+  });
+
+  app.post("/api/local-models/verify", (_req, res) => {
+    verifyInstalledModelFilesOnDisk();
+    res.json({
+      ok: true,
+      diagnostics: getLocalLlmDiagnostics(),
+    });
+  });
+
+  app.post("/api/local-models/download", async (req, res) => {
+    try {
+      const { modelId, userApproved, autoActivate = true, waitForCompletion = false } = req.body as {
+        modelId?: string;
+        userApproved?: boolean;
+        autoActivate?: boolean;
+        waitForCompletion?: boolean;
+      };
+      if (!modelId || !modelId.trim()) {
+        res.status(400).json({ error: "modelId is required." });
+        return;
+      }
+      if (userApproved !== true) {
+        res.status(400).json({
+          error: "Explicit user approval (userApproved: true) is required before downloading local model weights.",
+        });
+        return;
+      }
+      const cleanId = modelId.trim();
+      if (waitForCompletion) {
+        const result = await downloadLocalModel(cleanId, {
+          userApproved: true,
+          autoActivate: Boolean(autoActivate),
+        });
+        res.status(result.ok ? 200 : 400).json({
+          ...result,
+          diagnostics: getLocalLlmDiagnostics(),
+        });
+        return;
+      }
+
+      void downloadLocalModel(cleanId, {
+        userApproved: true,
+        autoActivate: Boolean(autoActivate),
+      });
+      res.status(202).json({
+        ok: true,
+        started: true,
+        modelId: cleanId,
+        diagnostics: getLocalLlmDiagnostics(),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to start local model download.",
+      });
+    }
+  });
+
+  app.post("/api/local-models/download/cancel", (req, res) => {
+    const { modelId } = req.body as { modelId?: string };
+    if (!modelId) {
+      res.status(400).json({ error: "modelId is required." });
+      return;
+    }
+    const cancelled = cancelLocalModelDownload(modelId.trim());
+    res.json({
+      ok: true,
+      cancelled,
+      diagnostics: getLocalLlmDiagnostics(),
+    });
+  });
+
+  app.post("/api/local-models/load", async (req, res) => {
+    try {
+      const { modelId } = req.body as { modelId?: string };
+      const cleanId = modelId?.trim() || getLocalLlmDiagnostics().activeModelId || "";
+      if (!cleanId) {
+        res.status(400).json({ error: "modelId is required to load a local model." });
+        return;
+      }
+      const result = await initializeLocalModel(cleanId);
+      res.status(result.ok ? 200 : 400).json({
+        ...result,
+        diagnostics: getLocalLlmDiagnostics(),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to initialize local model.",
+      });
+    }
+  });
+
+  app.post("/api/local-models/unload", async (_req, res) => {
+    await unloadLocalModel();
+    res.json({
+      ok: true,
+      diagnostics: getLocalLlmDiagnostics(),
+    });
+  });
+
+  app.post("/api/local-models/select", async (req, res) => {
+    try {
+      const { modelId } = req.body as { modelId?: string | null };
+      if (modelId === undefined) {
+        res.status(400).json({ error: "modelId (string or null) is required." });
+        return;
+      }
+      const result = await selectActiveLocalModel(modelId);
+      res.status(result.ok ? 200 : 400).json({
+        ...result,
+        diagnostics: getLocalLlmDiagnostics(),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to switch active local model.",
+      });
+    }
+  });
+
+  app.post("/api/local-models/test", async (req, res) => {
+    try {
+      const { prompt } = (req.body || {}) as { prompt?: string };
+      const result = await runLocalInferenceTest(prompt);
+      res.status(result.ok ? 200 : 400).json({
+        ...result,
+        diagnostics: getLocalLlmDiagnostics(),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Local inference test failed.",
+      });
+    }
+  });
+
+  app.delete("/api/local-models/:id", async (req, res) => {
+    try {
+      const result = await deleteInstalledLocalModel(req.params.id);
+      res.status(result.ok ? 200 : 400).json({
+        ...result,
+        diagnostics: getLocalLlmDiagnostics(),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to delete local model.",
+      });
+    }
+  });
+
   // Plugin Audit Logs & Read-Only Exchange Data Endpoints
   app.get("/api/plugins/logs", (_req, res) => {
     res.json({ logs: getPluginLogs() });
@@ -2639,13 +2807,71 @@ async function createApp(): Promise<express.Express> {
     }
   });
 
-  // AETHER Central Brain Status, Persistent Memory & Autonomous Learning Endpoints
+  // AETHER Central Brain Status, Context Preparation, Persistent Memory & Autonomous Learning Endpoints
   app.get("/api/brain/status", (_req, res) => {
     res.json({
       ok: true,
       provider: getProviderHealth(),
       ...getAetherBrainStatus(),
     });
+  });
+
+  app.post("/api/brain/prepare", async (req, res) => {
+    try {
+      const {
+        messages,
+        deepThinking = false,
+        webSearch = true,
+        forceWebSearch = false,
+        memoryContext = "",
+        knowledgeContext = "",
+        customBehavior = "",
+        feedbackGuidance = "",
+        userProfile,
+        modelRouterPref,
+        forceOffline = false,
+        voiceIdentity = "mikasa",
+        activeCompanion = "aeris",
+      } = req.body as {
+        messages?: ChatMessageInput[];
+        deepThinking?: boolean;
+        webSearch?: boolean;
+        forceWebSearch?: boolean;
+        memoryContext?: string;
+        knowledgeContext?: string;
+        customBehavior?: string;
+        feedbackGuidance?: string;
+        userProfile?: UserProfileContextInput;
+        modelRouterPref?: ModelRouterPreference;
+        forceOffline?: boolean;
+        voiceIdentity?: VoiceIdentityId;
+        activeCompanion?: "aether" | "aeris";
+      };
+      if (!Array.isArray(messages) || messages.length === 0) {
+        res.status(400).json({ error: "messages array is required." });
+        return;
+      }
+      const prepared = await prepareAetherBrainTurn({
+        messages,
+        deepThinking,
+        webSearch,
+        forceWebSearch,
+        memoryContext,
+        knowledgeContext,
+        customBehavior,
+        feedbackGuidance,
+        userProfile,
+        modelRouterPref,
+        forceOffline,
+        voiceIdentity,
+        activeCompanion,
+      });
+      res.json({ ok: true, ...prepared });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to prepare Brain context.",
+      });
+    }
   });
 
   app.get("/api/brain/memory", (req, res) => {
@@ -2874,7 +3100,13 @@ async function createApp(): Promise<express.Express> {
   app.post("/api/system/repair", async (req, res) => {
     try {
       const { action, targetFile, approved } = req.body as {
-        action?: "requeue_stalled_jobs" | "resolve_errors" | "run_ide_diagnostics" | "reset_corrupted_json";
+        action?:
+          | "requeue_stalled_jobs"
+          | "resolve_errors"
+          | "run_ide_diagnostics"
+          | "reset_corrupted_json"
+          | "reverify_local_models"
+          | "restart_local_llm";
         targetFile?: string;
         approved?: boolean;
       };
@@ -3217,6 +3449,7 @@ async function createApp(): Promise<express.Express> {
   ensureDefaultIdeProject();
   startAutonomousScheduler();
   startProactiveScheduler();
+  void bootstrapLocalLlmOnStartup();
 
   if (IS_PROD) {
     const distDir = path.resolve(process.cwd(), "dist");

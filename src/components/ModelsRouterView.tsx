@@ -16,11 +16,16 @@ import {
   WifiOff,
   Download,
   Square,
+  Play,
+  ShieldCheck,
+  Terminal,
 } from "lucide-react";
 import {
   AiChatProviderId,
   IntegrationItem,
   IntegrationProviderId,
+  LocalLlmDiagnosticsReport,
+  LocalModelLifecycleState,
   ModelRouterPreference,
   RouterOperatingMode,
   RoutedModelCandidate,
@@ -34,10 +39,42 @@ import {
   deleteWebLlmCachedModel,
   getWebLlmStatus,
   inspectWebGpuHardware,
+  isWebLlmAutoRestoreEnabled,
   listWebLlmCatalog,
   loadWebLlmModel,
+  setWebLlmAutoRestoreEnabled,
   subscribeWebLlmStatus,
 } from "../utils/webLlmEngine";
+
+function formatBytesHuman(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes >= 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
+  }
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+  }
+  return `${Math.round(bytes / 1024)} KiB`;
+}
+
+function lifecycleBadgeClass(state: LocalModelLifecycleState): string {
+  switch (state) {
+    case "INFERENCE_TEST_PASSED":
+      return "border-emerald-500/45 bg-emerald-500/15 text-emerald-300";
+    case "READY":
+      return "border-sky-500/45 bg-sky-500/15 text-sky-300";
+    case "INSTALLED":
+      return "border-neutral-600 bg-neutral-900 text-neutral-200";
+    case "DOWNLOADING":
+    case "INITIALIZING":
+      return "border-amber-500/45 bg-amber-950/30 text-amber-300";
+    case "ERROR":
+    case "UNAVAILABLE":
+      return "border-rose-500/40 bg-rose-950/25 text-rose-300";
+    default:
+      return "border-neutral-800 bg-black text-neutral-400";
+  }
+}
 
 interface ModelsRouterViewProps {
   routerPref: ModelRouterPreference;
@@ -103,13 +140,47 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
   const [webLlmCatalog, setWebLlmCatalog] = useState<WebLlmCatalogModel[]>([]);
   const [webLlmStatus, setWebLlmStatus] = useState<WebLlmRuntimeStatus>(() => getWebLlmStatus());
   const [webLlmBusyId, setWebLlmBusyId] = useState<string | null>(null);
+  const [webLlmAutoRestore, setWebLlmAutoRestore] = useState<boolean>(() =>
+    isWebLlmAutoRestoreEnabled()
+  );
+
+  const [localDiag, setLocalDiag] = useState<LocalLlmDiagnosticsReport | null>(null);
+  const [localBusyId, setLocalBusyId] = useState<string | null>(null);
+  const [confirmDownloadId, setConfirmDownloadId] = useState<string | null>(null);
+  const [localTestPrompt, setLocalTestPrompt] = useState("Explain quantum computing in 2 sentences.");
+  const [localTestRunning, setLocalTestRunning] = useState(false);
+  const [localTestResult, setLocalTestResult] = useState<{
+    ok: boolean;
+    output?: string;
+    latencyMs?: number | null;
+    tokensPerSec?: number | null;
+    error?: string;
+  } | null>(null);
+
+  const loadLocalCatalog = useCallback(async () => {
+    try {
+      const resp = await authFetch("/api/local-models/catalog");
+      if (resp.ok) {
+        const data = (await resp.json()) as {
+          ok?: boolean;
+          diagnostics?: LocalLlmDiagnosticsReport;
+        };
+        if (data.ok && data.diagnostics) {
+          setLocalDiag(data.diagnostics);
+        }
+      }
+    } catch {
+      // Ignore transient error
+    }
+  }, []);
 
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [intResp, routerResp, hw] = await Promise.all([
+      const [intResp, routerResp, localResp, hw] = await Promise.all([
         authFetch("/api/integrations"),
         authFetch("/api/models/router"),
+        authFetch("/api/local-models/catalog"),
         inspectWebGpuHardware(true),
       ]);
       setHardwareReport(hw);
@@ -123,6 +194,15 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
         const r = (await routerResp.json()) as { models?: RoutedModelCandidate[] };
         setCandidates(r.models ?? []);
       }
+      if (localResp.ok) {
+        const ld = (await localResp.json()) as {
+          ok?: boolean;
+          diagnostics?: LocalLlmDiagnosticsReport;
+        };
+        if (ld.ok && ld.diagnostics) {
+          setLocalDiag(ld.diagnostics);
+        }
+      }
     } finally {
       setLoading(false);
     }
@@ -131,6 +211,18 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    const hasActiveTransferOrBoot =
+      localDiag?.lifecycleState === "INITIALIZING" ||
+      localDiag?.lifecycleState === "DOWNLOADING" ||
+      Boolean(localDiag?.models.some((m) => m.downloadProgress?.active));
+    if (!hasActiveTransferOrBoot) return;
+    const timer = setInterval(() => {
+      void loadLocalCatalog();
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [localDiag, loadLocalCatalog]);
 
   useEffect(() => {
     return subscribeWebLlmStatus((nextStatus) => {
@@ -351,6 +443,179 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
       setFeedback({ type: "ok", text: `Cleared cached browser weights for ${modelId}.` });
     } finally {
       setWebLlmBusyId(null);
+    }
+  };
+
+  const handleDownloadLocalModel = async (modelId: string) => {
+    setConfirmDownloadId(null);
+    setLocalBusyId(modelId);
+    setFeedback(null);
+    try {
+      const resp = await authFetch("/api/local-models/download", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ modelId, userApproved: true, autoActivate: true }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        error?: string;
+        diagnostics?: LocalLlmDiagnosticsReport;
+      };
+      if (data.diagnostics) setLocalDiag(data.diagnostics);
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || "Failed to start local model download.");
+      }
+      setFeedback({
+        type: "ok",
+        text: `Download started for ${modelId}. Weights will be SHA-256 verified and initialized automatically.`,
+      });
+      void loadData();
+      onStatusChanged?.();
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "Download failed.",
+      });
+    } finally {
+      setLocalBusyId(null);
+    }
+  };
+
+  const handleCancelLocalDownload = async (modelId: string) => {
+    setLocalBusyId(modelId);
+    try {
+      const resp = await authFetch("/api/local-models/download/cancel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ modelId }),
+      });
+      const data = (await resp.json()) as { diagnostics?: LocalLlmDiagnosticsReport };
+      if (data.diagnostics) setLocalDiag(data.diagnostics);
+      setFeedback({
+        type: "ok",
+        text: `Paused download for ${modelId}. Partial file preserved for resume.`,
+      });
+    } finally {
+      setLocalBusyId(null);
+    }
+  };
+
+  const handleLoadOrSelectLocalModel = async (modelId: string) => {
+    setLocalBusyId(modelId);
+    setFeedback(null);
+    try {
+      const resp = await authFetch("/api/local-models/select", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ modelId }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        error?: string;
+        diagnostics?: LocalLlmDiagnosticsReport;
+      };
+      if (data.diagnostics) setLocalDiag(data.diagnostics);
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || "Failed to initialize local model.");
+      }
+      setFeedback({
+        type: "ok",
+        text: `Local model ${modelId} initialized and verified via real inference.`,
+      });
+      await loadData();
+      onStatusChanged?.();
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "Failed to load local model.",
+      });
+    } finally {
+      setLocalBusyId(null);
+    }
+  };
+
+  const handleUnloadLocalModel = async () => {
+    setLocalBusyId("__unload__");
+    try {
+      const resp = await authFetch("/api/local-models/unload", { method: "POST" });
+      const data = (await resp.json()) as { diagnostics?: LocalLlmDiagnosticsReport };
+      if (data.diagnostics) setLocalDiag(data.diagnostics);
+      await loadData();
+      onStatusChanged?.();
+      setFeedback({ type: "ok", text: "Unloaded local llama.cpp model from RAM." });
+    } finally {
+      setLocalBusyId(null);
+    }
+  };
+
+  const handleDeleteLocalModel = async (modelId: string) => {
+    setLocalBusyId(modelId);
+    setFeedback(null);
+    try {
+      const resp = await authFetch(`/api/local-models/${encodeURIComponent(modelId)}`, {
+        method: "DELETE",
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        freedBytes?: number;
+        error?: string;
+        diagnostics?: LocalLlmDiagnosticsReport;
+      };
+      if (data.diagnostics) setLocalDiag(data.diagnostics);
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || "Failed to delete local model.");
+      }
+      setFeedback({
+        type: "ok",
+        text: `Deleted local model ${modelId} (freed ${formatBytesHuman(data.freedBytes ?? 0)}).`,
+      });
+      await loadData();
+      onStatusChanged?.();
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "Delete failed.",
+      });
+    } finally {
+      setLocalBusyId(null);
+    }
+  };
+
+  const handleRunLocalInferenceTest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!localTestPrompt.trim()) return;
+    setLocalTestRunning(true);
+    setLocalTestResult(null);
+    try {
+      const resp = await authFetch("/api/local-models/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: localTestPrompt.trim() }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        output?: string;
+        latencyMs?: number | null;
+        tokensPerSec?: number | null;
+        error?: string;
+        diagnostics?: LocalLlmDiagnosticsReport;
+      };
+      if (data.diagnostics) setLocalDiag(data.diagnostics);
+      setLocalTestResult({
+        ok: Boolean(data.ok),
+        output: data.output,
+        latencyMs: data.latencyMs,
+        tokensPerSec: data.tokensPerSec,
+        error: data.error,
+      });
+      onStatusChanged?.();
+    } catch (err) {
+      setLocalTestResult({
+        ok: false,
+        error: err instanceof Error ? err.message : "Inference test failed.",
+      });
+    } finally {
+      setLocalTestRunning(false);
     }
   };
 
@@ -611,6 +876,326 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
           )}
         </section>
 
+        {/* Pretrained Local LLM Engine: Native GGUF + llama.cpp Lifecycle Manager */}
+        <section
+          data-testid="local-gguf-manager"
+          className="rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-5 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <Terminal className="h-4 w-4 text-emerald-400 shrink-0" />
+              <div>
+                <h2 className="font-display text-sm sm:text-base font-semibold text-white">
+                  Local Pretrained LLM Engine (Native GGUF · llama.cpp)
+                </h2>
+                <p className="text-[11px] text-neutral-400">
+                  Real open-source pretrained language models verified via SHA-256 and executed locally with streaming tokens inside AETHER Brain.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {localDiag && (
+                <span
+                  data-testid="local-llm-lifecycle-badge"
+                  className={`rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium ${lifecycleBadgeClass(
+                    localDiag.lifecycleState
+                  )}`}
+                >
+                  {localDiag.lifecycleState}
+                </span>
+              )}
+              {localDiag?.runtimeProcessAlive && (
+                <button
+                  type="button"
+                  disabled={localBusyId === "__unload__"}
+                  onClick={() => void handleUnloadLocalModel()}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-950/20 px-3 py-1 text-xs font-medium text-rose-200 hover:bg-rose-950/40 cursor-pointer"
+                >
+                  <Square className="h-3 w-3" />
+                  <span>Unload RAM Model</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {localDiag && (
+            <div className="rounded-xl border border-neutral-800 bg-black p-3.5 text-xs space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span
+                  className={`font-semibold ${
+                    localDiag.operational
+                      ? "text-emerald-300"
+                      : localDiag.runtimeAvailable
+                      ? "text-amber-300"
+                      : "text-rose-300"
+                  }`}
+                >
+                  {localDiag.operational
+                    ? `Active: ${localDiag.activeModelName || localDiag.activeModelId} (Port ${localDiag.runtimePort})`
+                    : localDiag.runtimeAvailable
+                    ? "llama.cpp Runtime Installed · No Model Active"
+                    : "llama.cpp Runtime Missing"}
+                </span>
+                <span className="font-mono text-[11px] text-neutral-400">
+                  {localDiag.hardware.cpuCores} Cores ·{" "}
+                  {Math.round(localDiag.hardware.freeRamMb)} /{" "}
+                  {Math.round(localDiag.hardware.totalRamMb)} MB RAM free
+                  {localDiag.hardware.diskFreeMb !== null
+                    ? ` · ${Math.round(localDiag.hardware.diskFreeMb / 1024)} GB disk free`
+                    : ""}
+                  {localDiag.totalStorageBytes > 0
+                    ? ` · Models: ${formatBytesHuman(localDiag.totalStorageBytes)}`
+                    : ""}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-neutral-400">
+                <span>{localDiag.hardware.summary}</span>
+                {localDiag.lastInferenceAt && (
+                  <span className="font-mono text-[10px] text-emerald-400">
+                    Last inference: {localDiag.lastInferenceLatencyMs ?? "?"}ms
+                    {localDiag.lastTokensPerSec !== null
+                      ? ` (${localDiag.lastTokensPerSec} tok/s)`
+                      : ""}
+                  </span>
+                )}
+              </div>
+              {localDiag.lastError && (
+                <div className="rounded-lg border border-rose-500/35 bg-rose-950/20 px-2.5 py-1.5 text-[11px] text-rose-300">
+                  {localDiag.lastError}
+                </div>
+              )}
+            </div>
+          )}
+
+          {localDiag && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {localDiag.models.map((m) => {
+                const isBusy = localBusyId === m.id;
+                const dl = m.downloadProgress;
+                const isRecommended = localDiag.hardware.recommendedModelId === m.id;
+                return (
+                  <div
+                    key={m.id}
+                    data-testid={`local-model-card-${m.id}`}
+                    className={`rounded-xl border p-3.5 space-y-2.5 text-xs ${
+                      m.isOperational
+                        ? "border-emerald-500/40 bg-black"
+                        : "border-neutral-800 bg-black"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-semibold text-white truncate">{m.name}</span>
+                          {isRecommended && (
+                            <span className="rounded border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.2 text-[9px] font-medium text-sky-300">
+                              Recommended
+                            </span>
+                          )}
+                        </div>
+                        <div className="font-mono text-[10px] text-neutral-500 truncate">
+                          {m.id}
+                        </div>
+                      </div>
+                      <span
+                        className={`rounded border px-1.5 py-0.5 font-mono text-[10px] shrink-0 ${lifecycleBadgeClass(
+                          m.lifecycleState
+                        )}`}
+                      >
+                        {m.lifecycleState}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2 text-[10px] font-mono text-neutral-400">
+                      <span>{m.family}</span>
+                      <span>· {m.parameterCount}</span>
+                      <span>· {m.quantization}</span>
+                      <span>· {formatBytesHuman(m.expectedBytes)}</span>
+                      <span>· {m.license}</span>
+                      {m.verifiedSha256 && (
+                        <span className="inline-flex items-center gap-0.5 text-emerald-400">
+                          <ShieldCheck className="h-3 w-3" /> SHA-256
+                        </span>
+                      )}
+                    </div>
+
+                    <p className="text-[11px] text-neutral-400">{m.description}</p>
+                    <div className="text-[10.5px] text-neutral-500">{m.compatibilityReason}</div>
+
+                    {dl?.active && (
+                      <div className="space-y-1">
+                        <div className="flex justify-between font-mono text-[10px] text-amber-300">
+                          <span>
+                            {dl.resumed ? "Resuming" : "Downloading"}{" "}
+                            {formatBytesHuman(dl.downloadedBytes)} /{" "}
+                            {formatBytesHuman(dl.totalBytes)}
+                          </span>
+                          <span>
+                            {dl.percent}% · {dl.speedMbps} Mbps
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-neutral-900">
+                          <div
+                            className="h-full bg-amber-400 transition-all duration-300"
+                            style={{ width: `${Math.max(2, dl.percent)}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {m.errorMessage && !dl?.active && (
+                      <div className="text-[10.5px] text-rose-300">{m.errorMessage}</div>
+                    )}
+
+                    {confirmDownloadId === m.id ? (
+                      <div className="rounded-lg border border-amber-500/40 bg-amber-950/20 p-2.5 space-y-2">
+                        <div className="text-[11px] text-amber-200">
+                          Download {formatBytesHuman(m.expectedBytes)} pretrained weights ({m.license})?
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleDownloadLocalModel(m.id)}
+                            className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-black hover:bg-neutral-200 cursor-pointer"
+                          >
+                            Approve &amp; Download
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDownloadId(null)}
+                            className="rounded-lg border border-neutral-700 px-2.5 py-1 text-[11px] text-neutral-300 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {dl?.active ? (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleCancelLocalDownload(m.id)}
+                              className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-amber-500/40 px-2.5 py-1 text-[11px] text-amber-300 hover:bg-amber-950/30 cursor-pointer"
+                            >
+                              <Square className="h-3 w-3" />
+                              <span>Pause Download</span>
+                            </button>
+                          ) : m.lifecycleState === "NOT_INSTALLED" ||
+                            m.lifecycleState === "ERROR" ||
+                            m.lifecycleState === "UNAVAILABLE" ? (
+                            <button
+                              type="button"
+                              disabled={isBusy || m.compatibility === "incompatible"}
+                              onClick={() => setConfirmDownloadId(m.id)}
+                              className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg bg-white px-3 py-1 text-[11px] font-semibold text-black hover:bg-neutral-200 disabled:opacity-40 cursor-pointer"
+                            >
+                              <Download className="h-3 w-3" />
+                              <span>
+                                {m.partialBytes > 0 ? "Resume Download" : "Download & Install"}
+                              </span>
+                            </button>
+                          ) : m.isOperational ? (
+                            <span className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-300">
+                              <CheckCircle2 className="h-3 w-3" />
+                              <span>Active in RAM</span>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleLoadOrSelectLocalModel(m.id)}
+                              className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg bg-white px-3 py-1 text-[11px] font-semibold text-black hover:bg-neutral-200 disabled:opacity-40 cursor-pointer"
+                            >
+                              {isBusy ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <Power className="h-3 w-3" />
+                              )}
+                              <span>Activate &amp; Verify</span>
+                            </button>
+                          )}
+                        </div>
+
+                        {(m.storageBytes > 0 || m.partialBytes > 0) && !dl?.active && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleDeleteLocalModel(m.id)}
+                            className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-rose-500/35 px-2.5 py-1 text-[11px] text-rose-300 hover:bg-rose-500/15 cursor-pointer"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            <span>Delete</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Real Live Inference Verification Runner */}
+          <form
+            onSubmit={handleRunLocalInferenceTest}
+            className="rounded-xl border border-neutral-800 bg-black p-3.5 space-y-2.5 text-xs"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium text-white">Real Local Inference Self-Test</span>
+              <span className="text-[11px] text-neutral-500">
+                Runs live token generation on the active llama.cpp model
+              </span>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={localTestPrompt}
+                onChange={(e) => setLocalTestPrompt(e.target.value)}
+                placeholder="Enter test prompt for local GGUF model..."
+                className="flex-1 min-h-[38px] rounded-xl border border-neutral-800 bg-[#0d0d0f] px-3 py-1.5 text-xs text-white focus:border-neutral-600 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={localTestRunning || !localDiag?.runtimeProcessAlive}
+                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-white px-4 py-1.5 text-xs font-semibold text-black hover:bg-neutral-200 disabled:opacity-40 cursor-pointer"
+              >
+                {localTestRunning ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Play className="h-3.5 w-3.5" />
+                )}
+                <span>Run Real Inference Test</span>
+              </button>
+            </div>
+            {localTestResult && (
+              <div
+                data-testid="local-inference-test-result"
+                className={`rounded-lg border p-2.5 text-[11px] space-y-1 ${
+                  localTestResult.ok
+                    ? "border-emerald-500/35 bg-emerald-950/15 text-neutral-200"
+                    : "border-rose-500/35 bg-rose-950/20 text-rose-200"
+                }`}
+              >
+                <div className="flex items-center justify-between font-mono text-[10px]">
+                  <span className={localTestResult.ok ? "text-emerald-300" : "text-rose-300"}>
+                    {localTestResult.ok ? "INFERENCE_TEST_PASSED" : "INFERENCE_TEST_FAILED"}
+                  </span>
+                  {localTestResult.latencyMs !== undefined && (
+                    <span className="text-neutral-400">
+                      {localTestResult.latencyMs}ms
+                      {localTestResult.tokensPerSec ? ` · ${localTestResult.tokensPerSec} tok/s` : ""}
+                    </span>
+                  )}
+                </div>
+                <div>{localTestResult.output || localTestResult.error}</div>
+              </div>
+            )}
+          </form>
+        </section>
+
         {/* Browser Local AI Engine: Hardware Inspection + WebLLM Model Manager */}
         <section className="rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -621,7 +1206,7 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
                   Browser Local AI Engine (WebGPU + WebLLM)
                 </h2>
                 <p className="text-[11px] text-neutral-400">
-                  Runs open-weight Qwen, Gemma, Llama &amp; DeepSeek MLC-WebGPU models locally inside your browser. (Use Ollama or llama.cpp below for native GGUF files.)
+                  Runs open-weight Qwen, Gemma, Llama &amp; DeepSeek MLC-WebGPU models locally inside your browser. Native GGUF models are managed above.
                 </p>
               </div>
             </div>
@@ -665,9 +1250,24 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
                     : ""}
                 </span>
               </div>
-              <p className="text-[11px] text-neutral-400">
-                {hardwareReport.compatibilitySummary}
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[11px] text-neutral-400">
+                  {hardwareReport.compatibilitySummary}
+                </p>
+                <label className="inline-flex items-center gap-1.5 text-[11px] text-neutral-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={webLlmAutoRestore}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setWebLlmAutoRestore(next);
+                      setWebLlmAutoRestoreEnabled(next);
+                    }}
+                    className="h-3.5 w-3.5 accent-white"
+                  />
+                  <span>Auto-restore cached WebLLM on reload</span>
+                </label>
+              </div>
             </div>
           )}
 

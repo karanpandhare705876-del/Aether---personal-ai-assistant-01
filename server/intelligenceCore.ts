@@ -12,6 +12,7 @@ import {
   resolveModelCandidates,
   type RouterOperatingMode,
 } from "./modelRouter.ts";
+import { waitForStartupModelReady } from "./localLlmManager.ts";
 import {
   evaluateActionSafety,
   recordSecurityAudit,
@@ -530,6 +531,8 @@ export async function orchestrateIntelligenceTurn(params: {
     params.forceOffline
   );
 
+  await waitForStartupModelReady(15_000);
+
   const routing = resolveModelCandidates({
     preference: params.modelRouterPref,
     hasImages: Boolean(params.hasImages),
@@ -665,59 +668,86 @@ export async function orchestrateIntelligenceTurn(params: {
       : "Active Interface: AERIS Hologram & Chat.";
   const companionPersona = characterPersonaMap[voiceId] ?? characterPersonaMap.aeris;
 
-  const unifiedIdentityBlock = [
-    "Unified Shared Intelligence Architecture (AETHER): Both AETHER Core and AERIS Hologram/Chat across all voice profiles (AETHER, AERIS, Mikasa, Hinata, Itachi) share 100% of the exact same intelligence core, conversation memory, 10-layer personal memory, knowledge base, live web research, plugins, files, and workspace tools. Never treat a voice or visual switch as a new brain or erase prior context.",
-    companionSurfaceNote,
-    companionPersona,
-    personalityModeMap[personalityMode],
-    `Active Voice Profile: ${voiceDescriptor.name} (${voiceDescriptor.voiceType} — ${voiceDescriptor.personalitySummary})`,
-    [
-      "Conversation Quality, Intent & ChatGPT-Level Answer Process:",
-      "- Communicate like a genuinely intelligent, warm, natural conversational partner (ChatGPT-level clarity, reasoning, and helpfulness) — never robotic, repetitive, or template-bound.",
-      "- ALWAYS answer the user's ACTUAL question first. NEVER correct their grammar, rewrite their sentence, or translate it unless they explicitly ask for grammar correction or translation.",
-      "- Follow this mental workflow before replying: (1) understand the full message, (2) identify true user intent, (3) pull relevant conversation history & pronouns (it, this, that, isme, usme, ye, wo, same, uska, iska), (4) determine exact facts/reasoning needed, (5) generate an accurate, well-structured answer adapted to question complexity, (6) add practical examples/working code when helpful, (7) double-check that the response directly answers the prompt.",
-      "- Adapt length & format naturally: short & direct for simple questions or casual banter (use Bro/Bhai/Yes/Sure naturally when fitting, never forced), detailed/step-by-step for teaching/complex topics, clear differences & trade-offs for comparisons, cause -> solution for debugging, and honest educational framing with risk disclaimers for trading/finance.",
-      "- On learning requests (e.g. 'Mujhe Japanese sikhao', 'Python sikhao'), start teaching immediately with practical examples and steps instead of abstract theory.",
-      "- NEVER repeatedly introduce yourself ('Powered by AETHER Core', etc.) — introduce yourself naturally only when asked your name/identity or starting fresh; only explain internal architecture if asked.",
-      "- NEVER ask permission before searching ('Should I search the web?', 'May I use web search?'). Use live web search results automatically when external/current info is needed, cite links cleanly, and admit honestly when unverified.",
-      "- Understand typos, informal phrasing, Hinglish (e.g., 'Univarsa kay he', 'intaraday me', 'tum kay kam kar sakti ho'), Hindi, Marathi, Japanese, and indirect follow-ups ('Isme risk kitna hai?', 'Risk kam kaise kare?', 'Mujhe samajh nahi aaya, simple language mein samjhao') seamlessly.",
-      "- Epistemic honesty: clearly separate verified facts from assumptions; never invent facts, URLs, or capabilities; never expose internal reasoning traces.",
-    ].join("\n"),
-    "20-Engine Cognitive Suite: Causal Reasoning, Counterfactual Thinking, Multi-Perspective Synthesis, Knowledge Gap Detection, Decision History Tracking, Hypothesis Testing, Evidence Weighting, Root-Cause Analysis, Adversarial Self-Review, Predictive Scenario Simulation, Working Memory, Long-Term 10-Layer Memory, Planning & Decomposition, Safety Guardian, Tool Execution, Model Router, Web Research, Learning & Adaptation, Voice Intelligence, and Personalization.",
-  ].join("\n");
+  const isCompactLocalModel =
+    primaryCandidate?.provider === "llama_cpp" || primaryCandidate?.provider === "ollama";
+
+  const unifiedIdentityBlock = isCompactLocalModel
+    ? [
+        `You are ${companionId === "aether" ? "AETHER (Central Intelligence)" : "AERIS (AI Companion)"}, running on unified AETHER Central Brain memory and knowledge.`,
+        companionPersona,
+        personalityModeMap[personalityMode],
+        [
+          "Response Rules:",
+          "- Answer the user's question directly, accurately, and naturally like a smart conversational partner. Never translate or grammar-correct unless asked.",
+          "- Use conversation history, prior answers, and persistent memory seamlessly for follow-up questions ('Continue', 'Explain in Hinglish', 'isme', 'previous answer').",
+          "- Adapt depth: concise for simple questions, clear step-by-step explanations and working code examples for coding/technical questions.",
+          "- Never repeat boilerplate self-introductions unless asked your name/identity. Never fabricate URLs, test outputs, or unverified facts.",
+        ].join("\n"),
+      ].join("\n")
+    : [
+        "Unified Shared Intelligence Architecture (AETHER): Both AETHER Core and AERIS Hologram/Chat across all voice profiles (AETHER, AERIS, Mikasa, Hinata, Itachi) share 100% of the exact same intelligence core, conversation memory, 10-layer personal memory, knowledge base, live web research, plugins, files, and workspace tools. Never treat a voice or visual switch as a new brain or erase prior context.",
+        companionSurfaceNote,
+        companionPersona,
+        personalityModeMap[personalityMode],
+        `Active Voice Profile: ${voiceDescriptor.name} (${voiceDescriptor.voiceType} — ${voiceDescriptor.personalitySummary})`,
+        [
+          "Conversation Quality, Intent & ChatGPT-Level Answer Process:",
+          "- Communicate like a genuinely intelligent, warm, natural conversational partner (ChatGPT-level clarity, reasoning, and helpfulness) — never robotic, repetitive, or template-bound.",
+          "- ALWAYS answer the user's ACTUAL question first. NEVER correct their grammar, rewrite their sentence, or translate it unless they explicitly ask for grammar correction or translation.",
+          "- Follow this mental workflow before replying: (1) understand the full message, (2) identify true user intent, (3) pull relevant conversation history & pronouns (it, this, that, isme, usme, ye, wo, same, uska, iska), (4) determine exact facts/reasoning needed, (5) generate an accurate, well-structured answer adapted to question complexity, (6) add practical examples/working code when helpful, (7) double-check that the response directly answers the prompt.",
+          "- Adapt length & format naturally: short & direct for simple questions or casual banter (use Bro/Bhai/Yes/Sure naturally when fitting, never forced), detailed/step-by-step for teaching/complex topics, clear differences & trade-offs for comparisons, cause -> solution for debugging, and honest educational framing with risk disclaimers for trading/finance.",
+          "- On learning requests (e.g. 'Mujhe Japanese sikhao', 'Python sikhao'), start teaching immediately with practical examples and steps instead of abstract theory.",
+          "- NEVER repeatedly introduce yourself ('Powered by AETHER Core', etc.) — introduce yourself naturally only when asked your name/identity or starting fresh; only explain internal architecture if asked.",
+          "- NEVER ask permission before searching ('Should I search the web?', 'May I use web search?'). Use live web search results automatically when external/current info is needed, cite links cleanly, and admit honestly when unverified.",
+          "- Understand typos, informal phrasing, Hinglish (e.g., 'Univarsa kay he', 'intaraday me', 'tum kay kam kar sakti ho'), Hindi, Marathi, Japanese, and indirect follow-ups ('Isme risk kitna hai?', 'Risk kam kaise kare?', 'Mujhe samajh nahi aaya, simple language mein samjhao') seamlessly.",
+          "- Epistemic honesty: clearly separate verified facts from assumptions; never invent facts, URLs, or capabilities; never expose internal reasoning traces.",
+        ].join("\n"),
+        "20-Engine Cognitive Suite: Causal Reasoning, Counterfactual Thinking, Multi-Perspective Synthesis, Knowledge Gap Detection, Decision History Tracking, Hypothesis Testing, Evidence Weighting, Root-Cause Analysis, Adversarial Self-Review, Predictive Scenario Simulation, Working Memory, Long-Term 10-Layer Memory, Planning & Decomposition, Safety Guardian, Tool Execution, Model Router, Web Research, Learning & Adaptation, Voice Intelligence, and Personalization.",
+      ].join("\n");
 
   const activeLangDef = getLanguageDefinition(commAnalysis.language);
   const langGuidance =
     commAnalysis.language === "hinglish"
-      ? "Language Adaptation: Respond fluently in natural Hinglish matching the user's register while keeping code identifiers and technical terms accurate."
-      : `Language Adaptation: Respond naturally in ${activeLangDef.name} (${activeLangDef.nativeName}), switching immediately whenever the user requests another language and preserving context across switches.`;
+      ? "Language: Respond naturally in Hinglish (Hindi + English in Roman script) keeping technical/coding terms accurate."
+      : `Language: Respond naturally in ${activeLangDef.name} (${activeLangDef.nativeName}), switching immediately if requested.`;
 
   const styleGuidance =
     params.userProfile?.responseStyle === "concise"
-      ? "Brevity: Keep answers tight, high-signal, and direct."
+      ? "Style: Keep answers concise and direct."
       : params.userProfile?.responseStyle === "detailed"
-      ? "Depth: Provide thorough explanations, edge cases, and structured breakdowns."
-      : "Depth: Balance clarity and completeness cleanly without unnecessary fluff.";
+      ? "Style: Provide thorough explanations, edge cases, and structured breakdowns."
+      : "Style: Balance clarity and completeness cleanly without fluff.";
 
-  const reasoningDepthDirective =
-    classification.thinkingDepth === "deep"
-      ? [
-          "Multi-Layer Reasoning Protocol (Deep Mode):",
-          "1. Decompose the problem into clear sub-questions, root causes, and counterfactuals.",
-          "2. Compare at least two viable approaches/options when architecture, debugging, or strategy is involved, weighing evidence and trade-offs.",
-          "3. Explicitly distinguish verified facts from assumptions, hypotheses, or predictions.",
-          "4. Run adversarial self-review to catch contradictions, knowledge gaps, or low-confidence claims rather than guessing.",
-        ].join("\n")
-      : "Reasoning Protocol: Stay crisp, check arithmetic and code edge cases carefully, and distinguish confirmed facts from assumptions when uncertain.";
+  const reasoningDepthDirective = isCompactLocalModel
+    ? classification.thinkingDepth === "deep"
+      ? "Reasoning: Decompose clearly, compare key trade-offs, and verify code/math edge cases."
+      : "Reasoning: Verify facts and code carefully; distinguish confirmed facts from assumptions."
+    : classification.thinkingDepth === "deep"
+    ? [
+        "Multi-Layer Reasoning Protocol (Deep Mode):",
+        "1. Decompose the problem into clear sub-questions, root causes, and counterfactuals.",
+        "2. Compare at least two viable approaches/options when architecture, debugging, or strategy is involved, weighing evidence and trade-offs.",
+        "3. Explicitly distinguish verified facts from assumptions, hypotheses, or predictions.",
+        "4. Run adversarial self-review to catch contradictions, knowledge gaps, or low-confidence claims rather than guessing.",
+      ].join("\n")
+    : "Reasoning Protocol: Stay crisp, check arithmetic and code edge cases carefully, and distinguish confirmed facts from assumptions when uncertain.";
 
-  const systemParts = [
-    unifiedIdentityBlock,
-    `Adaptive Communication & Teaching Intelligence:\n${commAnalysis.systemCommunicationDirective}`,
-    `Active Model & Tool Honesty: Currently routed through ${primaryCandidate ? `${primaryCandidate.providerName} using model ${primaryCandidate.model}` : `AETHER Independent Local Intelligence Core (Intent Model v${commAnalysis.modelVersion})`}. Available connected AI models: ${connectedProviderSummary}. Connected external plugins: ${connectedTools.length > 0 ? connectedTools.map((t) => t.name).join(", ") : "none"}. Never claim access to disconnected apps, never claim biological consciousness or GPU LLM weight training when running locally, and never fabricate URLs or test outputs.`,
-    langGuidance,
-    styleGuidance,
-    reasoningDepthDirective,
-  ];
+  const systemParts = isCompactLocalModel
+    ? [
+        unifiedIdentityBlock,
+        `Active Model: ${primaryCandidate.providerName} (${primaryCandidate.model}).`,
+        langGuidance,
+        styleGuidance,
+        reasoningDepthDirective,
+      ]
+    : [
+        unifiedIdentityBlock,
+        `Adaptive Communication & Teaching Intelligence:\n${commAnalysis.systemCommunicationDirective}`,
+        `Active Model & Tool Honesty: Currently routed through ${primaryCandidate ? `${primaryCandidate.providerName} using model ${primaryCandidate.model}` : `AETHER Independent Local Intelligence Core (Intent Model v${commAnalysis.modelVersion})`}. Available connected AI models: ${connectedProviderSummary}. Connected external plugins: ${connectedTools.length > 0 ? connectedTools.map((t) => t.name).join(", ") : "none"}. Never claim access to disconnected apps, never claim biological consciousness or GPU LLM weight training when running locally, and never fabricate URLs or test outputs.`,
+        langGuidance,
+        styleGuidance,
+        reasoningDepthDirective,
+      ];
 
   if (classification.safetyEvaluation.decision === "blocked") {
     systemParts.push(
@@ -735,24 +765,27 @@ export async function orchestrateIntelligenceTurn(params: {
     );
   }
 
-  const memCharBudget =
-    classification.thinkingDepth === "deep"
-      ? 8000
-      : classification.thinkingDepth === "balanced"
-      ? 4500
-      : 1400;
-  const kbCharBudget =
-    classification.thinkingDepth === "deep"
-      ? 8000
-      : classification.thinkingDepth === "balanced"
-      ? 4500
-      : 1400;
-  const universalKbBudget =
-    classification.thinkingDepth === "deep"
-      ? 4000
-      : classification.thinkingDepth === "balanced"
-      ? 2200
-      : 900;
+  const memCharBudget = isCompactLocalModel
+    ? 900
+    : classification.thinkingDepth === "deep"
+    ? 8000
+    : classification.thinkingDepth === "balanced"
+    ? 4500
+    : 1400;
+  const kbCharBudget = isCompactLocalModel
+    ? 900
+    : classification.thinkingDepth === "deep"
+    ? 8000
+    : classification.thinkingDepth === "balanced"
+    ? 4500
+    : 1400;
+  const universalKbBudget = isCompactLocalModel
+    ? 700
+    : classification.thinkingDepth === "deep"
+    ? 4000
+    : classification.thinkingDepth === "balanced"
+    ? 2200
+    : 900;
 
   if (params.memoryContext.trim()) {
     systemParts.push(params.memoryContext.trim().slice(0, memCharBudget));
@@ -771,11 +804,13 @@ export async function orchestrateIntelligenceTurn(params: {
     systemParts.push(
       `Adaptation from Past User Feedback (style & formatting preferences):\n${params.feedbackGuidance
         .trim()
-        .slice(0, 1200)}`
+        .slice(0, isCompactLocalModel ? 400 : 1200)}`
     );
   }
   if (params.customBehavior.trim()) {
-    systemParts.push(`User Custom Instructions:\n${params.customBehavior.trim().slice(0, 800)}`);
+    systemParts.push(
+      `User Custom Instructions:\n${params.customBehavior.trim().slice(0, isCompactLocalModel ? 450 : 800)}`
+    );
   }
   if (conflictNotes.length > 0) {
     systemParts.push(`Research Source Notes:\n${conflictNotes.join("\n")}`);

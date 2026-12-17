@@ -13,6 +13,7 @@ import {
   type OptionComparisonReport,
   type WebSearchResult,
 } from "./webSearch.ts";
+import { getManagedLocalLlmEndpoint } from "./localLlmManager.ts";
 
 export type ProviderMode =
   | "online-gemini"
@@ -21,6 +22,7 @@ export type ProviderMode =
   | "online-multi"
   | "online-opensource"
   | "online-web-fallback"
+  | "offline-llama-cpp"
   | "offline-builtin";
 
 export interface ProviderStatus {
@@ -60,8 +62,12 @@ export function getOpenAiApiKey(): string | undefined {
 
 export function getProviderHealth(): ProviderStatus {
   const all = listIntegrations();
+  const managedLocal = getManagedLocalLlmEndpoint();
   const isReady = (id: string) => {
     const rec = all.find((x) => x.id === id);
+    if (id === "llama_cpp" && managedLocal.operational) {
+      return rec?.enabled !== false;
+    }
     return Boolean(rec?.connected && rec?.enabled);
   };
 
@@ -91,15 +97,20 @@ export function getProviderHealth(): ProviderStatus {
         ? "online-openai"
         : primary === "anthropic"
         ? "online-claude"
+        : primary === "llama_cpp" && managedLocal.operational
+        ? "offline-llama-cpp"
         : activeList.length > 1
         ? "online-multi"
         : "online-opensource";
 
     return {
       mode,
-      online: true,
+      online: activeList.some((p) => p !== "ollama" && p !== "llama_cpp"),
       activeProvider: primary,
-      modelLabel: "AETHER",
+      modelLabel:
+        primary === "llama_cpp" && managedLocal.operational
+          ? managedLocal.modelName || managedLocal.modelId || "AETHER Local LLM"
+          : "AETHER",
       configuredProviders,
       capabilities: {
         chat: true,

@@ -106,6 +106,7 @@ const CURATED_WEBLLM_MODELS: CuratedWebLlmDescriptor[] = [
 ];
 
 const ACTIVE_WEBLLM_MODEL_STORAGE_KEY = "aether-webllm-active-model-v1";
+const AUTO_RESTORE_WEBLLM_KEY = "aether-webllm-autorestore-v1";
 
 type NavigatorWithGpuAndMem = Navigator & {
   gpu?: {
@@ -192,6 +193,34 @@ export function savePreferredWebLlmModel(modelId: string): void {
   } catch {
     // Ignore storage error
   }
+}
+
+export function isWebLlmAutoRestoreEnabled(): boolean {
+  try {
+    return localStorage.getItem(AUTO_RESTORE_WEBLLM_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function setWebLlmAutoRestoreEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(AUTO_RESTORE_WEBLLM_KEY, enabled ? "true" : "false");
+  } catch {
+    // Ignore storage error
+  }
+}
+
+export async function maybeAutoRestoreCachedWebLlm(): Promise<boolean> {
+  if (!isWebLlmAutoRestoreEnabled()) return false;
+  if (activeEngine || currentStatus.state !== "unloaded") return false;
+  const preferredId = getSavedPreferredWebLlmModel();
+  if (!preferredId) return false;
+  const hw = await inspectWebGpuHardware();
+  if (!hw.supported) return false;
+  const cached = await hasModelInCache(preferredId, prebuiltAppConfig).catch(() => false);
+  if (!cached) return false;
+  return loadWebLlmModel(preferredId);
 }
 
 export async function inspectWebGpuHardware(forceRefresh = false): Promise<WebGpuHardwareReport> {

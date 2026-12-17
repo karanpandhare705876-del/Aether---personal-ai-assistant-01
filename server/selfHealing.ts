@@ -6,6 +6,11 @@ import { promisify } from "node:util";
 import { getProviderHealth } from "./aiProviders.ts";
 import { listAutonomousJobs, retryAutonomousJob } from "./autonomousWorker.ts";
 import { analyzeIdeProjectDiagnostics, listIdeProjects, runIdeCommand } from "./ideWorkspace.ts";
+import {
+  getLocalLlmDiagnostics,
+  initializeLocalModel,
+  verifyInstalledModelFilesOnDisk,
+} from "./localLlmManager.ts";
 import { getSecurityAuditLogs, recordSecurityAudit } from "./safetyGuardian.ts";
 
 const execFileAsync = promisify(execFile);
@@ -206,18 +211,57 @@ export function runModuleHealthDiagnostics(): {
     });
   }
 
-  // 2. AI Provider & Model Router Probe
+  // 2. AI Provider & Model Router + Local LLM Probe
   const t1 = Date.now();
   const provider = getProviderHealth();
+  const localDiag = getLocalLlmDiagnostics();
+  const hasAnyGenerativeLlm = provider.online || Boolean(provider.configuredProviders.ollama) || localDiag.operational;
   checks.push({
     module: "AI Model Router",
-    status: provider.online ? "healthy" : "degraded",
-    detail: provider.online
+    status: hasAnyGenerativeLlm ? "healthy" : "degraded",
+    detail: localDiag.operational
+      ? `Local LLM operational (${localDiag.activeModelName || localDiag.activeModelId} via llama.cpp · port ${localDiag.runtimePort}${localDiag.lastTokensPerSec ? ` · ${localDiag.lastTokensPerSec} tok/s` : ""})`
+      : provider.online
       ? `Online (${provider.activeProvider}: ${provider.modelLabel})`
-      : "No cloud/Ollama LLM key connected; offline deterministic core active.",
+      : "No cloud or local LLM ready; fallback diagnostics active.",
     latencyMs: Date.now() - t1,
     lastCheckedAt: checkedAt,
   });
+
+  const brokenLocalModels = localDiag.models.filter(
+    (m) => m.lifecycleState === "ERROR" || m.lifecycleState === "UNAVAILABLE"
+  );
+  checks.push({
+    module: "Local GGUF Runtime (llama.cpp)",
+    status:
+      !localDiag.runtimeAvailable || brokenLocalModels.length > 0
+        ? "degraded"
+        : localDiag.operational
+        ? "healthy"
+        : "degraded",
+    detail: localDiag.operational
+      ? `${localDiag.lifecycleState} · ${localDiag.activeModelId} · Registry ${localDiag.registryHealthy ? "clean" : "recovered"}`
+      : localDiag.lastError || `Runtime available=${localDiag.runtimeAvailable}, state=${localDiag.lifecycleState}`,
+    latencyMs: Date.now() - t1,
+    lastCheckedAt: checkedAt,
+  });
+
+  if (localDiag.activeModelId && !localDiag.operational && localDiag.runtimeAvailable) {
+    const activeEntry = localDiag.models.find((m) => m.id === localDiag.activeModelId);
+    if (activeEntry && activeEntry.storageBytes === activeEntry.expectedBytes) {
+      suggestedRepairs.push({
+        id: `rep-local-llm-restart-${checkedAt}`,
+        targetModule: "Local GGUF Runtime (llama.cpp)",
+        issue: `Local model '${activeEntry.name}' is installed on disk but runtime state is ${localDiag.lifecycleState}.`,
+        plan: "Restart local llama-server process and run live inference verification.",
+        risky: false,
+        approved: false,
+        status: "proposed",
+        resultDetail: "Safe non-destructive runtime recovery available.",
+        createdAt: checkedAt,
+      });
+    }
+  }
 
   // 3. Autonomous Worker Stalled Job Probe
   const t2 = Date.now();
@@ -328,12 +372,70 @@ export function runModuleHealthDiagnostics(): {
 }
 
 export async function executeControlledRepair(params: {
-  action: "requeue_stalled_jobs" | "resolve_errors" | "run_ide_diagnostics" | "reset_corrupted_json";
+  action:
+    | "requeue_stalled_jobs"
+    | "resolve_errors"
+    | "run_ide_diagnostics"
+    | "reset_corrupted_json"
+    | "reverify_local_models"
+    | "restart_local_llm";
   targetFile?: string;
   approved?: boolean;
 }): Promise<RepairActionRecord> {
   const now = Date.now();
   const checkpointPath = createRecoveryCheckpoint(params.action);
+
+  if (params.action === "reverify_local_models") {
+    verifyInstalledModelFilesOnDisk();
+    const diag = getLocalLlmDiagnostics();
+    const rec: RepairActionRecord = {
+      id: `rep-${now}`,
+      targetModule: "Local GGUF Runtime (llama.cpp)",
+      issue: "Model file & registry integrity check",
+      plan: "Scan .aether-models/weights against catalog GGUF headers and expected byte sizes.",
+      risky: false,
+      approved: true,
+      status: "applied",
+      checkpointPath,
+      resultDetail: `Checked ${diag.models.length} catalog entries; active=${diag.activeModelId || "none"}, state=${diag.lifecycleState}.`,
+      createdAt: now,
+      appliedAt: now,
+    };
+    healingState.repairs.unshift(rec);
+    saveHealingState();
+    return rec;
+  }
+
+  if (params.action === "restart_local_llm") {
+    verifyInstalledModelFilesOnDisk();
+    const diag = getLocalLlmDiagnostics();
+    const targetId =
+      diag.activeModelId ||
+      diag.models.find((m) => m.lifecycleState === "INSTALLED")?.id ||
+      null;
+    if (!targetId) {
+      throw new Error("No installed local GGUF model found to initialize.");
+    }
+    const initRes = await initializeLocalModel(targetId);
+    const rec: RepairActionRecord = {
+      id: `rep-${now}`,
+      targetModule: "Local GGUF Runtime (llama.cpp)",
+      issue: `Restart local inference runtime for ${targetId}`,
+      plan: "Spawn llama-server and verify live chat completion output.",
+      risky: false,
+      approved: true,
+      status: initRes.ok ? "applied" : "failed",
+      checkpointPath,
+      resultDetail: initRes.ok
+        ? `Initialized ${targetId} cleanly (${initRes.lifecycleState}, ${initRes.inferenceLatencyMs ?? 0}ms).`
+        : initRes.error || "Failed to initialize local model.",
+      createdAt: now,
+      appliedAt: now,
+    };
+    healingState.repairs.unshift(rec);
+    saveHealingState();
+    return rec;
+  }
 
   if (params.action === "reset_corrupted_json") {
     if (!params.approved) {

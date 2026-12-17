@@ -577,6 +577,15 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
                   {msg.activeProviderName || msg.activeProvider || "unknown"}
                 </span>
               </span>
+              {msg.runtime && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    Runtime:{" "}
+                    <span className="text-neutral-300">{msg.runtime}</span>
+                  </span>
+                </>
+              )}
               {msg.operatingMode && (
                 <>
                   <span aria-hidden="true">·</span>

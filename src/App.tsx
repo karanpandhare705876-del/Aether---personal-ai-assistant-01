@@ -80,6 +80,7 @@ import {
   generateWithWebLlmStream,
   interruptWebLlmGeneration,
   isWebLlmReady,
+  maybeAutoRestoreCachedWebLlm,
 } from "./utils/webLlmEngine";
 import {
   parseSseBuffer,
@@ -671,6 +672,8 @@ export default function App() {
         });
       })
       .catch(() => {});
+
+    void maybeAutoRestoreCachedWebLlm();
 
     return () => {
       mounted = false;
@@ -1541,72 +1544,71 @@ export default function App() {
 
       try {
         if (shouldUseLocalWebLlm) {
-          let serverKnowledgeBlock = "";
-          let serverBrainMemBlock = "";
-          if (!isTrivialGreetingPrompt && lastPrompt.trim()) {
-            try {
-              const [kbResp, memResp] = await Promise.all([
-                fetch(
-                  apiUrl(
-                    `/api/learning/universal/knowledge/search?q=${encodeURIComponent(
-                      lastPrompt.trim().slice(0, 200)
-                    )}&limit=4`
-                  ),
-                  { signal: controller.signal }
-                ),
-                fetch(apiUrl("/api/brain/memory"), { signal: controller.signal }),
-              ]);
-              if (kbResp.ok) {
-                const kbData = (await kbResp.json()) as {
-                  results?: Array<{ title?: string; summary?: string; content?: string }>;
-                };
-                if (Array.isArray(kbData.results) && kbData.results.length > 0) {
-                  serverKnowledgeBlock =
-                    "Universal Knowledge Base Matches:\n" +
-                    kbData.results
-                      .slice(0, 4)
-                      .map((r) => `[${r.title ?? "Document"}] ${(r.summary || r.content || "").slice(0, 500)}`)
-                      .join("\n");
-                }
-              }
-              if (memResp.ok) {
-                const memData = (await memResp.json()) as {
-                  memories?: Array<{ category?: string; content?: string }>;
-                };
-                if (Array.isArray(memData.memories) && memData.memories.length > 0) {
-                  serverBrainMemBlock =
-                    "AETHER Central Brain Memories:\n" +
-                    memData.memories
-                      .slice(0, 8)
-                      .map((m) => `[${m.category ?? "memory"}] ${m.content ?? ""}`)
-                      .join("\n");
-                }
-              }
-            } catch {
-              // Ignore local loopback fetch abort/failure
-            }
-          }
-
           const companionName = activeCompanionRef.current === "aeris" ? "AERIS" : "AETHER";
           const profile = userProfileRef.current;
-          const systemInstruction = [
-            `You are ${companionName}, part of one unified AETHER Universal Intelligence ecosystem sharing memory and knowledge across all interfaces.`,
-            profile.displayName ? `User Name: ${profile.displayName}` : "",
-            profile.roleOrFocus ? `User Focus: ${profile.roleOrFocus}` : "",
-            profile.preferredLanguage && profile.preferredLanguage !== "auto"
-              ? `Preferred Language: ${profile.preferredLanguage}`
-              : "Respond naturally in the user's language.",
-            profile.personalityMode ? `Tone Mode: ${profile.personalityMode}` : "",
-            curMemory.customBehavior ? `Custom Behavior: ${curMemory.customBehavior}` : "",
-            builtMemoryContext ? `Shared Memory:\n${builtMemoryContext}` : "",
-            serverBrainMemBlock,
-            knowledgeContext ? `Knowledge Base Matches:\n${knowledgeContext}` : "",
-            serverKnowledgeBlock,
-            feedbackGuidance ? `Quality Guidance:\n${feedbackGuidance}` : "",
-            "Note: You are currently running locally via Browser WebGPU (WebLLM) with zero external network requests.",
-          ]
-            .filter(Boolean)
-            .join("\n\n");
+          let systemInstruction = "";
+          let preparedEngines: string[] = [];
+          let preparedLanguage: ChatMessage["detectedLanguage"];
+          let preparedReasoning: ReasoningMetadata | undefined;
+
+          try {
+            const prepResp = await fetch(apiUrl("/api/brain/prepare"), {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              signal: controller.signal,
+              body: JSON.stringify({
+                messages: historyPayload,
+                deepThinking: options.deepThinking,
+                webSearch: operatingMode === "offline" ? false : options.webSearch,
+                forceWebSearch: operatingMode === "offline" ? false : Boolean(options.forceWebSearch),
+                forceOffline: operatingMode === "offline",
+                memoryContext: builtMemoryContext,
+                knowledgeContext,
+                customBehavior: curMemory.customBehavior,
+                feedbackGuidance,
+                userProfile: profile,
+                modelRouterPref: routerPref,
+                voiceIdentity: voiceSettingsRef.current.activeVoice,
+                activeCompanion: activeCompanionRef.current,
+              }),
+            });
+            if (prepResp.ok) {
+              const prepData = (await prepResp.json()) as {
+                ok?: boolean;
+                systemInstruction?: string;
+                enginesUsed?: string[];
+                detectedLanguage?: ChatMessage["detectedLanguage"];
+                reasoningMeta?: ReasoningMetadata;
+              };
+              if (prepData.ok && prepData.systemInstruction) {
+                systemInstruction = prepData.systemInstruction;
+                preparedEngines = prepData.enginesUsed ?? [];
+                preparedLanguage = prepData.detectedLanguage;
+                preparedReasoning = prepData.reasoningMeta;
+              }
+            }
+          } catch {
+            // Localhost server unavailable while offline; build shared client context below
+          }
+
+          if (!systemInstruction) {
+            systemInstruction = [
+              `You are ${companionName}, part of one unified AETHER Central Brain sharing memory and knowledge across all interfaces.`,
+              profile.displayName ? `User Name: ${profile.displayName}` : "",
+              profile.roleOrFocus ? `User Focus: ${profile.roleOrFocus}` : "",
+              profile.preferredLanguage && profile.preferredLanguage !== "auto"
+                ? `Preferred Language: ${profile.preferredLanguage}`
+                : "Respond naturally in the user's language.",
+              profile.personalityMode ? `Tone Mode: ${profile.personalityMode}` : "",
+              curMemory.customBehavior ? `Custom Behavior: ${curMemory.customBehavior}` : "",
+              builtMemoryContext ? `Shared Memory:\n${builtMemoryContext}` : "",
+              knowledgeContext ? `Knowledge Base Matches:\n${knowledgeContext}` : "",
+              feedbackGuidance ? `Quality Guidance:\n${feedbackGuidance}` : "",
+              "Runtime: Browser WebGPU (WebLLM) local inference.",
+            ]
+              .filter(Boolean)
+              .join("\n\n");
+          }
 
           const localHistory = historyMessages.slice(-10).map((m) => ({
             role: m.role,
@@ -1651,11 +1653,17 @@ export default function App() {
               activeProvider: "webllm",
               activeProviderName: "Browser WebLLM (WebGPU Local)",
               activeModel: webResult.modelId,
+              runtime: "WebGPU (WebLLM)",
               operatingMode,
               usedFallback: false,
               fallbackReason: undefined,
               inferenceStatus: "llm",
-              enginesUsed: ["WebLLM-WebGPU", "UnifiedMemoryCore"],
+              detectedLanguage: preparedLanguage ?? m.detectedLanguage,
+              reasoningMeta: preparedReasoning ?? m.reasoningMeta,
+              enginesUsed:
+                preparedEngines.length > 0
+                  ? [...new Set([...preparedEngines, "WebLLM-WebGPU"])]
+                  : ["WebLLM-WebGPU", "AETHER Central Brain"],
             }));
             performanceManager.recordTotalStream(performance.now() - startedPerf);
           }
@@ -1729,6 +1737,10 @@ export default function App() {
                 typeof payload.activeModel === "string"
                   ? payload.activeModel
                   : m.activeModel,
+              runtime:
+                typeof payload.runtime === "string"
+                  ? payload.runtime
+                  : m.runtime,
               operatingMode:
                 payload.operatingMode === "auto" ||
                 payload.operatingMode === "online" ||

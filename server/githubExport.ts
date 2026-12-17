@@ -34,6 +34,8 @@ const BLOCKED_SEGMENTS = new Set([
   "dist",
   ".aether-data",
   ".aether-vault",
+  ".aether-models",
+  ".aether-runtime",
   ".aether-projects",
   ".DS_Store",
   "bun.lock",

@@ -13,6 +13,11 @@ import {
 } from "./intelligenceCore.ts";
 import { tryDeterministicLocalUtility } from "./localAssistant.ts";
 import {
+  getLocalLlmDiagnostics,
+  getManagedLocalLlmEndpoint,
+  waitForStartupModelReady,
+} from "./localLlmManager.ts";
+import {
   type ChatMessageInput,
   classifyRouterError,
   describeMissingLlmDependency,
@@ -85,6 +90,7 @@ export interface AetherBrainTurnParams {
     activeProvider: string;
     activeProviderName: string;
     activeModel: string;
+    runtime?: string;
     operatingMode: RouterOperatingMode;
     usedFallback: boolean;
     fallbackReason?: string;
@@ -119,6 +125,7 @@ export interface AetherBrainTurnResult {
   activeProvider: string;
   activeProviderName: string;
   activeModel: string;
+  runtime?: string;
   operatingMode: RouterOperatingMode;
   usedFallback: boolean;
   fallbackReason?: string;
@@ -769,6 +776,90 @@ function formatAutonomousLearningReply(
   ].join("\n");
 }
 
+export async function prepareAetherBrainTurn(
+  params: Omit<
+    AetherBrainTurnParams,
+    "onState" | "onMeta" | "onGrounding" | "onSearchError" | "onThought" | "onChunk"
+  >
+) {
+  const normalizedVoice = normalizeServerVoiceId(params.voiceIdentity);
+  const messages = params.messages;
+  const lastUserEntry = [...messages].reverse().find((m) => m.role === "user");
+  const lastUserMsg =
+    typeof lastUserEntry?.content === "string"
+      ? lastUserEntry.content
+      : typeof (lastUserEntry as unknown as { text?: string })?.text === "string"
+      ? (lastUserEntry as unknown as { text: string }).text
+      : "";
+  const hasAttachments = Boolean(lastUserEntry?.attachments?.length);
+  const hasImages = Boolean(
+    lastUserEntry?.attachments?.some((a) => a.mimeType?.startsWith("image/"))
+  );
+
+  const historyTurns = messages
+    .slice(0, -1)
+    .filter((m) => typeof m.content === "string" && m.content.trim())
+    .map((m) => ({
+      role: m.role,
+      content: m.content,
+    }));
+
+  const preComm = analyzeHumanCommunication({
+    prompt: lastUserMsg,
+    history: historyTurns,
+    manualPreferredLocale: params.userProfile?.preferredLanguage,
+    activeCompanion: params.activeCompanion,
+  });
+
+  extractBrainMemoriesFromTurn(lastUserMsg);
+
+  const brainMemContext = buildBrainMemoryPromptContext(
+    preComm.resolvedTopic || preComm.normalizedPrompt
+  );
+  const combinedMemoryContext = [brainMemContext, params.memoryContext || ""]
+    .filter(Boolean)
+    .join("\n\n");
+
+  const isStrictOffline = isOfflinePolicyActive(
+    params.modelRouterPref,
+    params.forceOffline
+  );
+
+  const plan = await orchestrateIntelligenceTurn({
+    prompt: lastUserMsg,
+    deepThinking: Boolean(params.deepThinking),
+    webSearch: isStrictOffline ? false : params.webSearch !== false,
+    forceWebSearch: isStrictOffline ? false : Boolean(params.forceWebSearch),
+    hasAttachments,
+    hasImages,
+    memoryContext: combinedMemoryContext,
+    knowledgeContext: params.knowledgeContext || "",
+    customBehavior: params.customBehavior || "",
+    feedbackGuidance: params.feedbackGuidance,
+    userProfile: params.userProfile,
+    modelRouterPref: params.modelRouterPref,
+    forceOffline: isStrictOffline,
+    voiceIdentity: normalizedVoice,
+    activeCompanion: params.activeCompanion,
+    history: historyTurns,
+    signal: params.signal,
+    preComputedComm: preComm,
+  });
+
+  const enginesUsed = [...new Set([...plan.enginesActivated, "AETHER Central Brain"])];
+  return {
+    systemInstruction: plan.systemInstruction,
+    operatingMode: plan.operatingMode,
+    detectedLanguage: plan.detectedLanguage,
+    enginesUsed,
+    reasoningMeta: plan.reasoningMeta,
+    webResults: plan.webResults,
+    searchError: plan.searchError,
+    brainMemoriesUsed: brainMemContext ? brainMemContext.split("\n").length - 1 : 0,
+    communicationAnalysis: plan.communicationAnalysis ?? preComm,
+  };
+}
+
 export async function executeAetherBrainTurn(
   params: AetherBrainTurnParams
 ): Promise<AetherBrainTurnResult> {
@@ -850,6 +941,8 @@ export async function executeAetherBrainTurn(
   if (willSearchWeb) {
     params.onState?.("searching");
   }
+
+  await waitForStartupModelReady(15_000);
 
   const plan = await orchestrateIntelligenceTurn({
     prompt: lastUserMsg,
@@ -1026,6 +1119,7 @@ export async function executeAetherBrainTurn(
       activeProvider: "builtin",
       activeProviderName: "AETHER Brain · Universal Learning",
       activeModel: plan.selectedModel || "aether-brain-v2",
+      runtime: "AETHER Brain",
       operatingMode: plan.operatingMode,
       usedFallback: true,
       fallbackReason: reason,
@@ -1065,6 +1159,7 @@ export async function executeAetherBrainTurn(
       activeProvider: "builtin",
       activeProviderName: "AETHER Unified Interface Switch",
       activeModel: plan.selectedModel || "aether-brain-v2",
+      runtime: "AETHER Brain",
       operatingMode: plan.operatingMode,
       usedFallback: true,
       fallbackReason: reason,
@@ -1180,11 +1275,20 @@ export async function executeAetherBrainTurn(
           : candidate.provider === "llama_cpp"
           ? "offline-llama-cpp"
           : `online-${candidate.provider}`;
+      const runtimeLabel =
+        candidate.provider === "llama_cpp"
+          ? "llama.cpp"
+          : candidate.provider === "ollama"
+          ? "Ollama"
+          : candidate.provider === "opensource_llm"
+          ? "Self-Hosted HTTP"
+          : "Cloud API";
       params.onMeta?.({
         providerMode,
         activeProvider: candidate.provider,
         activeProviderName: candidate.providerName,
         activeModel: candidate.model,
+        runtime: runtimeLabel,
         operatingMode: plan.operatingMode,
         usedFallback: false,
         inferenceStatus: "llm",
@@ -1224,6 +1328,7 @@ export async function executeAetherBrainTurn(
         activeProvider: candidate.provider,
         activeProviderName: candidate.providerName,
         activeModel: candidate.model,
+        runtime: runtimeLabel,
         operatingMode: plan.operatingMode,
         usedFallback: false,
         inferenceStatus: "llm",
@@ -1397,6 +1502,7 @@ export async function executeAetherBrainTurn(
       activeProvider: "builtin",
       activeProviderName: "AETHER Brain · Live Web Lookup",
       activeModel: plan.selectedModel || "aether-independent-core",
+      runtime: "Web Grounding",
       operatingMode: plan.operatingMode,
       usedFallback: true,
       fallbackReason,
@@ -1508,6 +1614,7 @@ export async function executeAetherBrainTurn(
       activeProvider: "builtin",
       activeProviderName,
       activeModel,
+      runtime: isWeb ? "Web Grounding" : "Deterministic Engine",
       operatingMode: plan.operatingMode,
       usedFallback: true,
       fallbackReason,
@@ -1557,6 +1664,8 @@ export async function executeAetherBrainTurn(
 
 export function getAetherBrainStatus() {
   const learningOverview = getUniversalLearningOverview();
+  const localEndpoint = getManagedLocalLlmEndpoint();
+  const localDiag = getLocalLlmDiagnostics();
   const categoryCounts: Record<BrainMemoryCategory, number> = {
     conversation: 0,
     preference: 0,
@@ -1587,9 +1696,22 @@ export function getAetherBrainStatus() {
     graphNodes: learningOverview.knowledgeGraph.nodeCount,
     graphEdges: learningOverview.knowledgeGraph.edgeCount,
     sandboxAvailable: true,
+    localLlm: {
+      operational: localEndpoint.operational,
+      lifecycleState: localDiag.lifecycleState,
+      activeModelId: localDiag.activeModelId,
+      activeModelName: localDiag.activeModelName,
+      runtime: "llama.cpp",
+      runtimeAvailable: localDiag.runtimeAvailable,
+      runtimePort: localDiag.runtimePort,
+      lastTokensPerSec: localDiag.lastTokensPerSec,
+      lastInferenceLatencyMs: localDiag.lastInferenceLatencyMs,
+    },
     honestConstraints: {
       neuralWeightTraining: "Requires external GPU / ML infrastructure",
-      generativeFoundationLLM: "Connected via external API key (Gemini, OpenAI, Anthropic, DeepSeek, Groq) or local Ollama host",
+      generativeFoundationLLM: localEndpoint.operational
+        ? `Operational locally via ${localEndpoint.modelName || localEndpoint.modelId} (llama.cpp) + supports external API keys & Ollama`
+        : "Supports local GGUF (llama.cpp), Browser WebLLM, Ollama, and external API keys (Gemini, OpenAI, Anthropic, DeepSeek, Groq)",
       softwareLearningAndMemory: "Implemented and persistent in .aether-data/",
     },
   };
