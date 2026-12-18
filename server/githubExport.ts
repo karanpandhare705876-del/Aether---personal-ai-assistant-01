@@ -19,6 +19,7 @@ const ALLOWED_ROOT_FILES = [
   "README.md",
   "PORTABILITY.md",
   "LICENSE",
+  "THIRD_PARTY_NOTICES.md",
   "firebase-applet-config.json",
   "firebase-blueprint.json",
   "firestore.rules",

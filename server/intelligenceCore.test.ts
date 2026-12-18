@@ -67,20 +67,20 @@ test("build10StepCognitiveCycle returns all 10 ordered cognitive steps", () => {
   );
 });
 
-test("voice identity supports AERIS (default), AETHER, MIKASA, HINATA, and ITACHI", () => {
+test("voice identity supports AERIS (default), AETHER, LYRA, SERA, and ORION", () => {
   assert.deepEqual(Object.keys(VOICE_IDENTITIES).sort(), [
     "aeris",
     "aether",
-    "hinata",
-    "itachi",
-    "mikasa",
+    "lyra",
+    "orion",
+    "sera",
   ]);
   assert.equal(normalizeServerVoiceId(undefined), "aeris");
   assert.equal(normalizeServerVoiceId("aeris"), "aeris");
   assert.equal(normalizeServerVoiceId("aether"), "aether");
-  assert.equal(normalizeServerVoiceId("mikasa"), "mikasa");
-  assert.equal(normalizeServerVoiceId("hinata"), "hinata");
-  assert.equal(normalizeServerVoiceId("itachi"), "itachi");
+  assert.equal(normalizeServerVoiceId("lyra"), "lyra");
+  assert.equal(normalizeServerVoiceId("sera"), "sera");
+  assert.equal(normalizeServerVoiceId("orion"), "orion");
   assert.equal(normalizeServerVoiceId("unknown"), "aeris");
 });
 

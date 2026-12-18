@@ -1,12 +1,14 @@
-import {
-  isComparisonOrRecommendationQuery,
-  type WebSearchResult,
-} from "./webSearch.ts";
+import { type WebSearchResult } from "./webSearch.ts";
 import {
   type CommunicationReplyOrigin,
   type ConversationTurnInput,
   generateIndependentCommunicationReply,
 } from "./communicationEngine.ts";
+import {
+  summarizeWithTextRank,
+  synthesizeWebSearchAnswer,
+  tryAdvancedDeterministicTools,
+} from "./extractiveNlgEngine.ts";
 
 function tryLinearEquation(input: string): string | null {
   const cleaned = input
@@ -212,14 +214,16 @@ export interface LocalUtilityOptions {
   activeCompanion?: "aether" | "aeris";
   history?: ConversationTurnInput[];
   manualPreferredLocale?: string;
+  memoryContext?: string;
+  knowledgeContext?: string;
 }
 
 const IDENTITY_LABELS: Record<string, string> = {
   aether: "AETHER",
   aeris: "AERIS",
-  mikasa: "Mikasa",
-  hinata: "Hinata",
-  itachi: "Itachi",
+  lyra: "LYRA",
+  sera: "SERA",
+  orion: "ORION",
 };
 
 function buildNaturalGreeting(rawLower: string, opts?: LocalUtilityOptions): string {
@@ -246,9 +250,9 @@ function buildNaturalGreeting(rawLower: string, opts?: LocalUtilityOptions): str
     if (isAetherCore) {
       return "AETHER Core online hai — shant aur ready. Aaj kis system, sawaal, ya analysis par kaam karein?";
     }
-    if (voiceName === "Itachi") return "Main theek hoon. Shant aur focused — batao kya chal raha hai?";
-    if (voiceName === "Mikasa") return "Main theek hoon. Sab ready hai — batao kya karna hai.";
-    if (voiceName === "Hinata") return "Main bilkul theek hoon! Aap kaise hain? Bataiye aaj kis cheez par kaam karein?";
+    if (voiceName === "ORION") return "Main theek hoon. Shant aur focused — batao kya chal raha hai?";
+    if (voiceName === "LYRA") return "Main theek hoon. Sab ready hai — batao kya karna hai.";
+    if (voiceName === "SERA") return "Main bilkul theek hoon! Aap kaise hain? Bataiye aaj kis cheez par kaam karein?";
     return "Main badhiya hoon! Sab ready hai — batao aaj kis cheez pe kaam karein?";
   }
 
@@ -268,9 +272,9 @@ function buildNaturalGreeting(rawLower: string, opts?: LocalUtilityOptions): str
   }
 
   if (isAetherCore) return "Hello. AETHER Core is online — what would you like to analyze or work on?";
-  if (voiceName === "Mikasa") return "Hey. I'm here — tell me what you need.";
-  if (voiceName === "Hinata") return "Hi! Good to see you — what would you like to talk about or work on?";
-  if (voiceName === "Itachi") return "Hey. Go ahead — what are we looking into?";
+  if (voiceName === "LYRA") return "Hey. I'm here — tell me what you need.";
+  if (voiceName === "SERA") return "Hi! Good to see you — what would you like to talk about or work on?";
+  if (voiceName === "ORION") return "Hey. Go ahead — what are we looking into?";
   return "Hey! I'm here — what would you like to explore or work on today?";
 }
 
@@ -282,7 +286,7 @@ export function tryDeterministicLocalUtility(
   const prompt = rawPrompt.trim();
   const lower = prompt.toLowerCase();
 
-  // 1. Unit conversion & percentage & linear equations
+  // 1. Unit conversion, percentage, linear equations & advanced deterministic tools (quadratic, stats, base, dev tools)
   const conv = tryUnitConversion(prompt);
   if (conv) return { kind: "utility", origin: "deterministic_tool", content: conv };
 
@@ -291,6 +295,9 @@ export function tryDeterministicLocalUtility(
 
   const linear = tryLinearEquation(prompt);
   if (linear) return { kind: "utility", origin: "deterministic_tool", content: linear };
+
+  const advTool = tryAdvancedDeterministicTools(prompt);
+  if (advTool) return { kind: "utility", origin: "deterministic_tool", content: advTool };
 
   // 2. Mathematical calculation
   const mathCandidate = prompt
@@ -308,53 +315,12 @@ export function tryDeterministicLocalUtility(
     }
   }
 
-  // 3. Live web search synthesis when web results are available
+  // 3. Live web search TextRank + BM25 synthesis when web results are available
   if (webResults && webResults.length > 0) {
-    const wantsCompare = isComparisonOrRecommendationQuery(prompt);
-    const lines = webResults.slice(0, 6).map((r, idx) => {
-      const metaParts = [
-        r.source,
-        r.publishedAt ? `Date: ${r.publishedAt}` : null,
-        `Reliability: ${r.reliabilityScore ?? 65}/100`,
-      ].filter(Boolean);
-      const detail =
-        r.keyFacts && r.keyFacts.length > 0
-          ? r.keyFacts.slice(0, 2).join(" ")
-          : r.excerpt
-          ? `${r.snippet} — ${r.excerpt.slice(0, 180)}...`
-          : r.snippet;
-      return `${idx + 1}. **[${r.title}](${r.url})** _(${metaParts.join(" · ")})_\n   ${detail}`;
-    });
-
-    const header = wantsCompare
-      ? `Here is multi-source comparison evidence retrieved for **${prompt}**:`
-      : `Here are verified multi-website findings for **${prompt}**:`;
-
-    const sections = [header, "", ...lines];
-    if (wantsCompare && webResults.length >= 2) {
-      const top = webResults[0];
-      const alt = webResults.find(
-        (r) =>
-          r.url !== top.url &&
-          (r.source === "GitHub" ||
-            r.source === "npm" ||
-            r.source === "PyPI" ||
-            /\bfree|open[- ]source\b/i.test(`${r.title} ${r.snippet}`))
-      );
-      sections.push(
-        "",
-        "**Quick Evidence Summary:**",
-        `- **Top Ranked Source:** [${top.title}](${top.url}) (${top.reliabilityTier ?? top.source})`,
-        ...(alt
-          ? [`- **Open-Source / Free Candidate:** [${alt.title}](${alt.url})`]
-          : [])
-      );
-    }
-
     return {
       kind: "web",
       origin: "web_grounded",
-      content: sections.join("\n"),
+      content: synthesizeWebSearchAnswer(prompt, webResults),
     };
   }
 
@@ -380,10 +346,10 @@ export function tryDeterministicLocalUtility(
     };
   }
 
-  // 5. Text summarization / formatting request
-  if (/^(summarize|bullets|bullet points|format json|word count)\b/i.test(lower)) {
+  // 5. TextRank extractive summarization / formatting request
+  if (/^(summarize|tldr|summary|bullets|bullet points|key points|format json|word count)\b/i.test(lower)) {
     const body = prompt
-      .replace(/^(summarize|bullets|bullet points|format json|word count)[:\s-]*/i, "")
+      .replace(/^(summarize|tldr|summary|bullets|bullet points|key points|format json|word count)[:\s-]*/i, "")
       .trim();
     if (lower.startsWith("format json")) {
       try {
@@ -409,16 +375,18 @@ export function tryDeterministicLocalUtility(
         content: `${words} words · ${body.length} characters · ${body.split(/\n+/).length} line(s).`,
       };
     }
-    const sentences = body
-      .split(/(?<=[.!?])\s+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (sentences.length > 0) {
-      return {
-        kind: "utility",
-        origin: "deterministic_tool",
-        content: sentences.slice(0, 5).map((s) => `- ${s}`).join("\n"),
-      };
+    if (body.length > 0) {
+      const ranked = summarizeWithTextRank(body, { maxSentences: 4, maxChars: 900 });
+      if (ranked.sentences.length > 0) {
+        return {
+          kind: "utility",
+          origin: "deterministic_tool",
+          content: [
+            "**TextRank Summary:**",
+            ...ranked.sentences.map((s) => `- ${s.text}`),
+          ].join("\n"),
+        };
+      }
     }
   }
 
@@ -435,7 +403,7 @@ export function tryDeterministicLocalUtility(
     };
   }
 
-  // 7. AETHER Independent Communication, NLU, Adaptive Teaching & Multi-Turn Reply
+  // 7. AETHER Independent Communication, NLU, Adaptive Teaching, Extractive Context QA & Multi-Turn Reply
   const commReply = generateIndependentCommunicationReply({
     prompt,
     history: options?.history,
@@ -443,6 +411,8 @@ export function tryDeterministicLocalUtility(
     voiceIdentity: options?.voiceIdentity,
     activeCompanion: options?.activeCompanion,
     manualPreferredLocale: options?.manualPreferredLocale,
+    memoryContext: options?.memoryContext,
+    knowledgeContext: options?.knowledgeContext,
   });
   return {
     kind: commReply.usedWeb ? "web" : "utility",
@@ -465,5 +435,7 @@ export function generateBuiltinResponse(
     voiceIdentity: options?.voiceIdentity,
     activeCompanion: options?.activeCompanion,
     manualPreferredLocale: options?.manualPreferredLocale,
+    memoryContext: options?.memoryContext,
+    knowledgeContext: options?.knowledgeContext,
   }).content;
 }

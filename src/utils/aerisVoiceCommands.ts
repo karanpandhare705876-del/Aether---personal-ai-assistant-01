@@ -38,16 +38,16 @@ export type ParsedVoiceCommand =
   | { kind: "spatial"; command: AerisCommandType }
   | { kind: "app"; command: AppVoiceCommandType; arg?: string };
 
-export function parseVoiceSwitchTarget(rawText: string): "aether" | "aeris" | "mikasa" | "hinata" | "itachi" | null {
+export function parseVoiceSwitchTarget(rawText: string): "aether" | "aeris" | "lyra" | "sera" | "orion" | null {
   const lower = rawText.trim().toLowerCase();
   if (!lower) return null;
   const hasVoiceIntent =
     /\b(voice|aawaz|awaz|avaj|bol|bolo|bola|speak|switch|change|use|set|select)\b/i.test(lower) ||
     /(आवाज|वॉइस|बोलो|बोला)/.test(rawText);
   if (!hasVoiceIntent) return null;
-  if (/\bitachi\b/.test(lower) || /इताची/.test(rawText)) return "itachi";
-  if (/\bhinata\b/.test(lower) || /हिनाता/.test(rawText)) return "hinata";
-  if (/\bmikasa\b/.test(lower) || /मिकासा/.test(rawText)) return "mikasa";
+  if (/\borion\b/.test(lower) || /ओरियन/.test(rawText)) return "orion";
+  if (/\bsera\b/.test(lower) || /सेरा/.test(rawText)) return "sera";
+  if (/\blyra\b/.test(lower) || /लायरा|लीरा/.test(rawText)) return "lyra";
   if (/\baether\b/.test(lower) || /ईथर/.test(rawText)) return "aether";
   if (/\baeris\b/.test(lower) || /एरिस/.test(rawText)) return "aeris";
   return null;

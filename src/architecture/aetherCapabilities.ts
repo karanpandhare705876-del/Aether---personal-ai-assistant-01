@@ -131,7 +131,7 @@ export const AETHER_FUTURE_CAPABILITIES: FutureCapabilitySpec[] = [
   },
   {
     id: "multilingual_voice",
-    name: "Multilingual Voice & Character Profiles (AETHER, AERIS, MIKASA, HINATA & ITACHI)",
+    name: "Multilingual Voice & Character Profiles (AETHER, AERIS, LYRA, SERA & ORION)",
     engine: "Voice Intelligence Engine",
     status: "Active",
     description: "English + Hindi auto-detection and voice-reactive AETHER & AERIS stage.",
@@ -372,7 +372,7 @@ export function buildHonestSubsystemTracker(params: {
   return [
     {
       id: "unified_identity_voices",
-      name: "Unified AERIS & AETHER CORE + 3 Voices (MIKASA, HINATA, ITACHI)",
+      name: "Unified AERIS & AETHER CORE + 3 Voices (LYRA, SERA, ORION)",
       domain: "Presence & Voice",
       status: "FULLY VERIFIED",
       detail: "Single unified intelligence and UI surface with 3 neural/browser voices and clean ChatGPT-style messaging.",

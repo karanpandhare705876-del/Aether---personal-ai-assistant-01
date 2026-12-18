@@ -83,7 +83,7 @@ export interface InteractionSettingsState {
 
 export type AssistantCompanionId = "aether" | "aeris";
 
-export type VoiceIdentityId = "aether" | "aeris" | "mikasa" | "hinata" | "itachi";
+export type VoiceIdentityId = "aether" | "aeris" | "lyra" | "sera" | "orion";
 
 export type VoiceProviderId =
   | "auto"
@@ -126,7 +126,7 @@ export type VoiceEmotion =
 
 export interface VoiceProfileConfig {
   id: VoiceIdentityId;
-  name: "AETHER" | "AERIS" | "MIKASA" | "HINATA" | "ITACHI";
+  name: "AETHER" | "AERIS" | "LYRA" | "SERA" | "ORION";
   belongsTo: "AETHER" | "AERIS" | "AETHER & AERIS";
   voiceType: "Female" | "Male";
   speed: number;

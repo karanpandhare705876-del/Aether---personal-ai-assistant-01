@@ -89,7 +89,7 @@ test("Unconfigured Auto & Offline modes never blame empty KB and emit honest fal
           /built-in offline knowledge base abhi direct verified facts store nahi karta|built-in offline library doesn't have verified reference data/i,
           `Must NEVER blame an empty knowledge base (${mode} · ${prompt})`
         );
-        assert.match(res.reply, /Generative LLM|GEMINI_API_KEY|WebLLM|Ollama/i);
+        assert.match(res.reply, /Generative LLM|GEMINI_API_KEY|Ollama|Verified Knowledge Entry/i);
       }
 
       // Multi-turn continuation when unconfigured must still preserve honest diagnostics

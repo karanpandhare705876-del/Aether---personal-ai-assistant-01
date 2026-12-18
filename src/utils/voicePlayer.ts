@@ -25,9 +25,9 @@ interface PlayOptions {
 const CHARACTER_CLAUSE_PAUSE_MS: Record<VoiceIdentityId, number> = {
   aether: 165,
   aeris: 145,
-  mikasa: 155,
-  hinata: 185,
-  itachi: 230,
+  lyra: 155,
+  sera: 185,
+  orion: 230,
 };
 
 interface AcousticSignature {
@@ -56,7 +56,7 @@ const VOICE_ACOUSTIC_SIGNATURES: Record<VoiceIdentityId, AcousticSignature> = {
     fundamentalHz: 214,
     formantShift: 1.06,
   },
-  mikasa: {
+  lyra: {
     lowFreq: 230,
     lowGainDb: 2.0,
     presenceFreq: 2600,
@@ -64,7 +64,7 @@ const VOICE_ACOUSTIC_SIGNATURES: Record<VoiceIdentityId, AcousticSignature> = {
     fundamentalHz: 188,
     formantShift: 0.98,
   },
-  hinata: {
+  sera: {
     lowFreq: 260,
     lowGainDb: -0.5,
     presenceFreq: 3200,
@@ -72,7 +72,7 @@ const VOICE_ACOUSTIC_SIGNATURES: Record<VoiceIdentityId, AcousticSignature> = {
     fundamentalHz: 236,
     formantShift: 1.12,
   },
-  itachi: {
+  orion: {
     lowFreq: 135,
     lowGainDb: 4.5,
     presenceFreq: 2100,
@@ -383,9 +383,9 @@ class VoiceAudioController {
 
     const neuralBoostRegex = /(neural|natural|online|google|microsoft)/i;
     const femaleHints =
-      /(female|aeris|mikasa|hinata|kore|nova|swara|neerja|veena|heera|lekha|kalpana|google हिन्दी|samantha|victoria|karen|zira|aria|jenny|natasha|fiona|tessa|monica|amelie|kathy|susan|helen)/i;
+      /(female|aeris|lyra|sera|kore|nova|swara|neerja|veena|heera|lekha|kalpana|google हिन्दी|samantha|victoria|karen|zira|aria|jenny|natasha|fiona|tessa|monica|amelie|kathy|susan|helen)/i;
     const maleHints =
-      /(male|aether|itachi|charon|onyx|madhur|prabhat|rishi|daniel|alex|david|guy|ryan|thomas|george|arthur|mark|fred|oliver|william|james|aaron)/i;
+      /(male|aether|orion|charon|onyx|madhur|prabhat|rishi|daniel|alex|david|guy|ryan|thomas|george|arthur|mark|fred|oliver|william|james|aaron)/i;
     const genderRegex = voiceType === "Female" ? femaleHints : maleHints;
 
     const scoreVoice = (v: SpeechSynthesisVoice): number => {

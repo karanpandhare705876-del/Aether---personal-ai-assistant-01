@@ -9,9 +9,9 @@ import {
 } from "./voiceEngine.ts";
 import { splitTextIntoNaturalClauses } from "../src/utils/voiceProfiles.ts";
 
-test("all 5 voices (AETHER, AERIS, MIKASA, HINATA, ITACHI) use distinct neural voice IDs across Gemini, OpenAI, and ElevenLabs", () => {
+test("all 5 voices (AETHER, AERIS, LYRA, SERA, ORION) use distinct neural voice IDs across Gemini, OpenAI, and ElevenLabs", () => {
   const ids = Object.keys(VOICE_IDENTITIES) as Array<keyof typeof VOICE_IDENTITIES>;
-  assert.deepEqual(ids.sort(), ["aeris", "aether", "hinata", "itachi", "mikasa"]);
+  assert.deepEqual(ids.sort(), ["aeris", "aether", "lyra", "orion", "sera"]);
 
   const geminiVoices = new Set(ids.map((k) => VOICE_IDENTITIES[k].geminiVoice));
   const openaiVoices = new Set(ids.map((k) => VOICE_IDENTITIES[k].openaiVoice));
@@ -22,18 +22,18 @@ test("all 5 voices (AETHER, AERIS, MIKASA, HINATA, ITACHI) use distinct neural v
   assert.equal(elevenVoices.size, 5, "Each voice should map to a distinct ElevenLabs voice ID");
 });
 
-test("voices distinguish native AI defaults from inspired presets and normalize IDs", () => {
+test("voices distinguish native AI defaults from original preset profiles and normalize IDs", () => {
   assert.equal(VOICE_IDENTITIES.aether.voiceAuthenticity, "native-ai");
   assert.equal(VOICE_IDENTITIES.aeris.voiceAuthenticity, "native-ai");
-  assert.equal(VOICE_IDENTITIES.mikasa.voiceAuthenticity, "similar-style");
-  assert.equal(VOICE_IDENTITIES.hinata.voiceAuthenticity, "similar-style");
-  assert.equal(VOICE_IDENTITIES.itachi.voiceAuthenticity, "similar-style");
+  assert.equal(VOICE_IDENTITIES.lyra.voiceAuthenticity, "similar-style");
+  assert.equal(VOICE_IDENTITIES.sera.voiceAuthenticity, "similar-style");
+  assert.equal(VOICE_IDENTITIES.orion.voiceAuthenticity, "similar-style");
 
   assert.equal(normalizeServerVoiceId("aeris"), "aeris");
   assert.equal(normalizeServerVoiceId("aether"), "aether");
-  assert.equal(normalizeServerVoiceId("mikasa"), "mikasa");
-  assert.equal(normalizeServerVoiceId("hinata"), "hinata");
-  assert.equal(normalizeServerVoiceId("itachi"), "itachi");
+  assert.equal(normalizeServerVoiceId("lyra"), "lyra");
+  assert.equal(normalizeServerVoiceId("sera"), "sera");
+  assert.equal(normalizeServerVoiceId("orion"), "orion");
   assert.equal(normalizeServerVoiceId("unknown"), "aeris");
 });
 
@@ -49,12 +49,12 @@ test("detectLanguage and prosody shaping handle Hindi, Hinglish, and English nat
   assert.equal(detectLanguage("namaste bhai aaj kya banana hai", "auto"), "hi-IN");
   assert.equal(detectLanguage("Hello, explain distributed consensus cleanly.", "auto"), "en-IN");
 
-  const shapedItachi = shapeSpeechProsody(
+  const shapedOrion = shapeSpeechProsody(
     "Pause and observe carefully. Every detail matters.",
-    "itachi",
+    "orion",
     "en-IN"
   );
-  assert.ok(shapedItachi.includes("..."), "Itachi cadence inserts reflective sentence pause");
+  assert.ok(shapedOrion.includes("..."), "Orion cadence inserts reflective sentence pause");
 
   const clauses = splitTextIntoNaturalClauses(
     "नमस्ते, मैं AERIS हूँ। बताइए आज क्या काम शुरू करें? Let us begin."

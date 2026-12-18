@@ -36,8 +36,12 @@ test("Acquisition Discovery license policy and categorization", () => {
   assert.equal(mit.commercialAllowed, true);
 
   const nc = evaluateLicensePolicy("CC-BY-NC-4.0");
-  assert.equal(nc.allowed, true);
+  assert.equal(nc.allowed, false);
   assert.equal(nc.commercialAllowed, false);
+
+  const sa = evaluateLicensePolicy("CC-BY-SA-4.0");
+  assert.equal(sa.allowed, false);
+  assert.equal(sa.commercialAllowed, false);
 
   const prop = evaluateLicensePolicy("Proprietary All Rights Reserved");
   assert.equal(prop.allowed, false);
@@ -51,7 +55,7 @@ test("Acquisition Discovery license policy and categorization", () => {
   assert.equal(classifyDatasetCategory("arXiv quantum physics scientific abstracts"), "scientific_research");
 
   const curated = listCuratedOpenRepositories();
-  assert.ok(curated.length >= 4);
+  assert.equal(curated.length, 0);
 });
 
 test("Security quarantine blocks MZ executables and Zip-slip archives", async () => {
@@ -172,32 +176,20 @@ test("Full dataset ingestion, deduplication, SFT export, soft-delete/restore, an
   }
 });
 
-test("Pretrained Model Library enforces format separation and explicit user approval", async () => {
+test("Pretrained Model Library enforces commercial cleanup (no third-party weights) and quota guard", async () => {
   initializeAetherDatabase();
   syncBundledAndWebLlmModelsIntoCatalog();
   const models = listCatalogedPretrainedModels();
-  const gguf = models.find((m) => m.format === "GGUF");
-  const webllm = models.find((m) => m.format === "MLC-WebGPU");
-  assert.ok(gguf, "Expected at least one GGUF model in catalog");
-  assert.ok(webllm, "Expected at least one MLC-WebGPU model in catalog");
+  assert.equal(models.length, 0, "Third-party open-weight catalog must remain empty after commercial cleanup");
 
-  // 1. Reject without explicit user approval
-  const unapproved = await approveAndDownloadCatalogModel({
-    catalogModelId: gguf.id,
+  const missingApproval = await approveAndDownloadCatalogModel({
+    catalogModelId: "nonexistent-model",
     userApproved: false,
   });
-  assert.equal(unapproved.ok, false);
-  assert.match(unapproved.error || "", /userApproved/i);
+  assert.equal(missingApproval.ok, false);
+  assert.match(missingApproval.error || "", /commercial license cleanup/i);
 
-  // 2. Reject downloading WebLLM format as server GGUF weights
-  const wrongFormat = await approveAndDownloadCatalogModel({
-    catalogModelId: webllm.id,
-    userApproved: true,
-  });
-  assert.equal(wrongFormat.ok, false);
-  assert.match(wrongFormat.error || "", /format compatibility/i);
-
-  // 3. Storage fit check enforces quota
+  // Storage fit check enforces quota
   const hugeFit = estimateDatasetStorageFit(500 * 1024 * 1024 * 1024);
   assert.equal(hugeFit.withinQuota, false);
 });

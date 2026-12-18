@@ -176,7 +176,7 @@ test("SQLite WAL database initializes, runs schema migrations, persists records,
   }
 });
 
-test("Local storage diagnostics, llama.cpp runtime detection, and GGUF header integrity verification work accurately", () => {
+test("Local storage diagnostics and GGUF header integrity verification work accurately", () => {
   const storage = inspectLocalStorageReport();
   assert.equal(storage.modelsDir.exists, true);
   assert.equal(storage.modelsDir.writable, true);
@@ -185,26 +185,11 @@ test("Local storage diagnostics, llama.cpp runtime detection, and GGUF header in
   assert.equal(storage.runtimeDir.exists, true);
   assert.equal(storage.runtimeDir.writable, true);
 
-  // Ensure runtime symlinks & permissions and verify installed llama.cpp runtime dynamically
   const runtimePrep = ensureLlamaCppRuntimeReady();
   assert.equal(runtimePrep.errors.length, 0);
   const diag = getLocalLlmDiagnostics();
-  assert.equal(diag.runtimeAvailable, true, "llama-server binary should be detected");
-  assert.ok(diag.runtimePath && fs.existsSync(diag.runtimePath));
-  assert.ok(diag.hardware.llamaCppVersion && diag.hardware.llamaCppVersion.length > 0);
-  assert.notEqual(diag.hardware.llamaCppVersion, "unknown");
-
-  // Verify installed Qwen 2.5 1.5B GGUF weights header if present on disk
-  const qwenPath = path.join(
-    storage.weightsDir.path,
-    "qwen2.5-1.5b-instruct-q4_k_m",
-    "qwen2.5-1.5b-instruct-q4_k_m.gguf"
-  );
-  if (fs.existsSync(qwenPath)) {
-    const ggufHeader = verifyGgufFileHeader(qwenPath);
-    assert.equal(ggufHeader.ok, true, ggufHeader.error);
-    assert.ok((ggufHeader.version ?? 0) >= 2);
-  }
+  assert.equal(diag.models.length, 0, "Commercial-clean manifest contains zero third-party model weights");
+  assert.equal(diag.runtimeAvailable, false, "No third-party llama-server binary should be bundled");
 
   // Verify corrupted / non-GGUF files are rejected accurately
   const tmpFile = path.join(os.tmpdir(), `aether-bad-gguf-${Date.now()}.gguf`);

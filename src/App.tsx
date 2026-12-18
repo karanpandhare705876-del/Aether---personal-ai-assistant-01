@@ -948,7 +948,7 @@ export default function App() {
     saveVoiceSettings(next);
     if (next.syncWithVisualMode) {
       const nextComp: AssistantCompanionId =
-        next.activeVoice === "aether" || next.activeVoice === "itachi"
+        next.activeVoice === "aether" || next.activeVoice === "orion"
           ? "aether"
           : "aeris";
       setActiveCompanion(nextComp);
@@ -966,13 +966,13 @@ export default function App() {
       if (curVoice.syncWithVisualMode) {
         const syncedVoice: VoiceSettingsState["activeVoice"] =
           nextMode === "hologram"
-            ? curVoice.activeVoice === "hinata" ||
-              curVoice.activeVoice === "mikasa" ||
+            ? curVoice.activeVoice === "sera" ||
+              curVoice.activeVoice === "lyra" ||
               curVoice.activeVoice === "aeris"
               ? curVoice.activeVoice
               : "aeris"
-            : curVoice.activeVoice === "itachi"
-            ? "itachi"
+            : curVoice.activeVoice === "orion"
+            ? "orion"
             : "aether";
         if (curVoice.activeVoice !== syncedVoice) {
           const updated = { ...curVoice, activeVoice: syncedVoice };
@@ -994,13 +994,13 @@ export default function App() {
       if (curVoice.syncWithVisualMode) {
         const syncedVoice: VoiceSettingsState["activeVoice"] =
           companion === "aeris"
-            ? curVoice.activeVoice === "hinata" ||
-              curVoice.activeVoice === "mikasa" ||
+            ? curVoice.activeVoice === "sera" ||
+              curVoice.activeVoice === "lyra" ||
               curVoice.activeVoice === "aeris"
               ? curVoice.activeVoice
               : "aeris"
-            : curVoice.activeVoice === "itachi"
-            ? "itachi"
+            : curVoice.activeVoice === "orion"
+            ? "orion"
             : "aether";
         if (curVoice.activeVoice !== syncedVoice) {
           const updated = { ...curVoice, activeVoice: syncedVoice };
@@ -1387,7 +1387,7 @@ export default function App() {
         setInteractionSettings((prev) => ({ ...prev, preferredInterface: "hologram" }));
         pushNotification("Stage Focused", "AERIS hologram view is now active.", "voice");
       } else if (cmd === "switch_voice" && rawText) {
-        const targetMatch = rawText.toLowerCase().match(/\b(aether|aeris|mikasa|hinata|itachi)\b/);
+        const targetMatch = rawText.toLowerCase().match(/\b(aether|aeris|lyra|sera|orion)\b/);
         const target = (targetMatch?.[1] as VoiceSettingsState["activeVoice"] | undefined) ?? "aeris";
         handleUpdateVoiceSettings({
           ...curVoice,
@@ -1841,7 +1841,7 @@ export default function App() {
               ...m,
               activeProvider: "builtin",
               activeProviderName: "AETHER Local WebGPU",
-              activeModel: webResult.modelId,
+              activeModel: webResult.modelId ?? undefined,
               runtime: "WebGPU Local",
               operatingMode,
               usedFallback: false,

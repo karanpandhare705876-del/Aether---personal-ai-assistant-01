@@ -20,6 +20,11 @@ import {
   searchUniversalKnowledge,
 } from "./universalLearning.ts";
 import { type WebSearchResult } from "./webSearch.ts";
+import {
+  extractAnswerFromContexts,
+  parseContextBlocksForExtraction,
+  trySynthesizeCodeAndArchitectureReply,
+} from "./extractiveNlgEngine.ts";
 
 export interface ConversationTurnInput {
   role: "user" | "assistant";
@@ -164,6 +169,8 @@ const SPELLING_AND_SLANG_MAP: Array<[RegExp, string]> = [
   [/\bkese\s+ka?m\b|\bkaise\s+kam\b/gi, "kaise kaam"],
   [/\bjapanes\b/gi, "japanese"],
   [/\bpythonn\b|\bpyton\b/gi, "python"],
+  [/\bkay\s+he\b|\bkay\s+hai\b/gi, "kya hai"],
+  [/\bsamjho\b|\bsmajho\b/gi, "samjhao"],
 ];
 
 export function normalizeHumanText(raw: string): string {
@@ -2153,24 +2160,24 @@ function synthesizeGeneralAnswer(
   // Honest missing generative LLM notice (never blame an empty knowledge base!)
   if (isHi) {
     return {
-      content: `**${subject}** का पूरा और स्वाभाविक उत्तर देने के लिए अभी कोई सक्रिय **Generative LLM** (जैसे **Google Gemini API key**, **OpenAI/Anthropic/Groq**, या स्थानीय **WebLLM / Ollama / llama.cpp**) जुड़ा या लोड नहीं है। कृपया **Plugins & APIs** में एक AI मॉडल key जोड़ें या **AI Models & Smart Router** में स्थानीय WebLLM मॉडल लोड करें (या ताज़ा तथ्यों के लिए **Web Search** चालू करें)।`,
+      content: `**${subject}** का पूरा और स्वाभाविक उत्तर देने के लिए अभी कोई सक्रिय **Generative LLM** (जैसे **Google Gemini API key**, **OpenAI/Anthropic/Groq**, या स्थानीय **Ollama / Custom Endpoint**) जुड़ा नहीं है। कृपया **Plugins & APIs** में एक AI मॉडल key जोड़ें या ताज़ा तथ्यों के लिए **Web Search** चालू करें।`,
       origin: "missing_llm_fallback",
     };
   }
   if (isMr) {
     return {
-      content: `**${subject}** यावर सविस्तर व नैसर्गिक उत्तर देण्यासाठी सध्या कोणतेही सक्रिय **Generative LLM** (जसे **Gemini / OpenAI API key** किंवा स्थानिक **WebLLM / Ollama / llama.cpp**) जोडलेले किंवा लोड केलेले नाही. कृपया **Plugins & APIs** मध्ये API key जोडा किंवा **AI Models & Smart Router** मध्ये WebLLM लोड करा (किंवा **Web Search** सुरू करा).`,
+      content: `**${subject}** यावर सविस्तर व नैसर्गिक उत्तर देण्यासाठी सध्या कोणतेही सक्रिय **Generative LLM** (जसे **Gemini / OpenAI API key** किंवा स्थानिक **Ollama / Custom Endpoint**) जोडलेले नाही. कृपया **Plugins & APIs** मध्ये API key जोडा किंवा ताज्या माहितीसाठी **Web Search** सुरू करा.`,
       origin: "missing_llm_fallback",
     };
   }
   if (isHin) {
     return {
-      content: `**${subject}** ka natural aur detail jawab dene ke liye abhi koi active **Generative LLM** connected ya loaded nahi hai (server par **Cloud LLM API key** jaise ` + "`GEMINI_API_KEY`" + ` / OpenAI / Groq missing hai aur koi local **WebLLM / Ollama / llama.cpp** model bhi active nahi hai). Live **Plugins & APIs** mein AI provider key connect karo, ya **AI Models & Smart Router** mein local WebLLM weights load karo — ya factual lookup ke liye **Web Search ON** kar sakte ho.`,
+      content: `**${subject}** ka natural aur detail jawab dene ke liye abhi koi active **Generative LLM** connected nahi hai (server par **Cloud LLM API key** jaise ` + "`GEMINI_API_KEY`" + ` / OpenAI / Groq missing hai aur koi local **Ollama / Custom Endpoint** bhi active nahi hai). Live **Plugins & APIs** mein AI provider key connect karo — ya factual lookup ke liye **Web Search ON** kar sakte ho.`,
       origin: "missing_llm_fallback",
     };
   }
   return {
-    content: `No active **Generative LLM** is currently configured or loaded to generate an open-ended answer for **${subject}** (no Cloud LLM key such as ` + "`GEMINI_API_KEY`" + `/OpenAI/Anthropic/Groq is set, and no local **WebLLM / Ollama / llama.cpp** model is running). Connect a model key in **Plugins & APIs**, load a local WebLLM model in **AI Models & Smart Router**, or enable **Web Search** for live web sources.`,
+    content: `No active **Generative LLM** is currently configured or loaded to generate an open-ended answer for **${subject}** (no Cloud LLM key such as ` + "`GEMINI_API_KEY`" + `/OpenAI/Anthropic/Groq is set, and no local **Ollama / Custom Endpoint** is running). Connect a model key in **Plugins & APIs** or enable **Web Search** for live web sources.`,
     origin: "missing_llm_fallback",
   };
 }
@@ -2254,6 +2261,8 @@ function buildDraftCommunicationReply(params: {
   history?: ConversationTurnInput[];
   analysis: HumanCommunicationAnalysis;
   webResults?: WebSearchResult[];
+  memoryContext?: string;
+  knowledgeContext?: string;
 }): {
   content: string;
   usedKb: boolean;
@@ -2629,6 +2638,38 @@ function buildDraftCommunicationReply(params: {
     };
   }
 
+  // 11b. High-Confidence Extractive QA over User Memory & Uploaded/Saved Knowledge Context
+  if (params.memoryContext || params.knowledgeContext) {
+    const extSources = parseContextBlocksForExtraction({
+      memoryContext: params.memoryContext,
+      knowledgeContext: params.knowledgeContext,
+    });
+    if (extSources.length > 0) {
+      const extAnswer = extractAnswerFromContexts({
+        query: params.prompt,
+        contexts: extSources,
+        language:
+          analysis.language === "mr"
+            ? "mr"
+            : analysis.language === "hi"
+            ? "hi"
+            : analysis.language === "hinglish"
+            ? "hinglish"
+            : "en",
+        maxSentences: 4,
+      });
+      if (extAnswer.answered && extAnswer.confidence >= 0.62) {
+        const srcLabels = extAnswer.usedSources.map((s) => s.title).slice(0, 3).join(", ");
+        return {
+          content: `${extAnswer.answer}\n\n_(AETHER Extractive Context Synthesis · Sources: ${srcLabels} · Verified Knowledge Entry)_`,
+          usedKb: true,
+          usedWeb: false,
+          replyOrigin: "knowledge_lesson",
+        };
+      }
+    }
+  }
+
   // 12. Adaptive Lesson Match (skip generic lesson hijacking on explicit comparison prompts like "AI aur LLM mein kya difference hai?")
   const isExplicitComparisonPrompt =
     /\b(vs|versus|compare|difference|fark|behtar)\b/i.test(normLower) &&
@@ -2653,6 +2694,20 @@ function buildDraftCommunicationReply(params: {
     };
   }
 
+  // 12b. Original Offline Code, Debugging & Computer Architecture Synthesis
+  const codeSynth = trySynthesizeCodeAndArchitectureReply(
+    params.prompt,
+    analysis.language === "mr" ? "mr" : analysis.language === "hi" ? "hi" : analysis.language === "hinglish" ? "hinglish" : "en"
+  );
+  if (codeSynth) {
+    return {
+      content: codeSynth.content,
+      usedKb: true,
+      usedWeb: false,
+      replyOrigin: "knowledge_lesson",
+    };
+  }
+
   // 13. Knowledge DB Grounded Reply
   const kbSearchTarget = analysis.resolvedTopic || analysis.normalizedPrompt;
   const kbReply = isExplicitComparisonPrompt
@@ -2670,6 +2725,31 @@ function buildDraftCommunicationReply(params: {
       usedWeb: false,
       replyOrigin: "knowledge_lesson",
     };
+  }
+
+  // 13c. Sentence-Level Extractive QA over User Memory & Uploaded/Saved Knowledge Context
+  if (params.memoryContext || params.knowledgeContext) {
+    const extSources = parseContextBlocksForExtraction({
+      memoryContext: params.memoryContext,
+      knowledgeContext: params.knowledgeContext,
+    });
+    if (extSources.length > 0) {
+      const extAnswer = extractAnswerFromContexts({
+        query: params.prompt,
+        contexts: extSources,
+        language: analysis.language === "mr" ? "mr" : analysis.language === "hi" ? "hi" : analysis.language === "hinglish" ? "hinglish" : "en",
+        maxSentences: 4,
+      });
+      if (extAnswer.answered) {
+        const srcLabels = extAnswer.usedSources.map((s) => s.title).slice(0, 3).join(", ");
+        return {
+          content: `${extAnswer.answer}\n\n_(AETHER Extractive Context Synthesis · Sources: ${srcLabels} · Verified Knowledge Entry)_`,
+          usedKb: true,
+          usedWeb: false,
+          replyOrigin: "knowledge_lesson",
+        };
+      }
+    }
   }
 
   // 14. Planning / Roadmap Request (Structured Independent Planner)
@@ -2780,6 +2860,8 @@ export function runConversationPipeline(params: {
   activeCompanion?: "aether" | "aeris";
   preferredDepth?: ExplanationDepthLevel;
   manualPreferredLocale?: string;
+  memoryContext?: string;
+  knowledgeContext?: string;
 }): ConversationPipelineResult {
   const pipelineSteps: string[] = [
     "1. Receive New Message Fresh",
@@ -2807,6 +2889,8 @@ export function runConversationPipeline(params: {
     history: params.history,
     analysis,
     webResults: params.webResults,
+    memoryContext: params.memoryContext,
+    knowledgeContext: params.knowledgeContext,
   });
 
   const verified = verifyAndCorrectResponse({
@@ -2835,6 +2919,8 @@ export function generateIndependentCommunicationReply(params: {
   activeCompanion?: "aether" | "aeris";
   preferredDepth?: ExplanationDepthLevel;
   manualPreferredLocale?: string;
+  memoryContext?: string;
+  knowledgeContext?: string;
 }): {
   content: string;
   analysis: HumanCommunicationAnalysis;

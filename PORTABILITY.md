@@ -51,18 +51,13 @@ If no persistent volume is configured on a detected cloud host, AETHER automatic
 
 ---
 
-## 4. Local LLM (`llama.cpp` + GGUF) Bootstrap & Recovery
+## 4. Local Runtime & Commercial-Clean Manifest Policy
 
-1. **Startup Sequence**:
-   - `bootstrapLocalLlmOnStartup()` checks SQLite `model_registry` + `local-models.manifest.json`.
-   - For any installed GGUF model, it verifies the `.gguf` header and SHA-256 checksum (`smollm2-360m-instruct-q8_0.gguf`, `qwen2.5-1.5b-instruct-q4_k_m.gguf`, etc.).
-   - If `llama-server` and the active verified model are present, it starts `llama-server` and runs a real inference health check before marking the state `INFERENCE_VERIFIED`.
-   - Models are **never** marked `READY` solely from registry entries.
-2. **Fresh Environment Recovery**:
-   - Run **Install Runtime (`llama.cpp`)** + **Download & Activate Model** in **AI Models & Smart Router**, or call:
-     - `POST /api/local-models/install-runtime` with `{ "userApproved": true }`
-     - `POST /api/local-models/download` with `{ "modelId": "smollm2-360m-instruct-q8_0", "userApproved": true, "autoActivate": true }`
-   - Interrupted downloads write to `.part` files and support HTTP `Range` resumption.
+1. **Manifest Policy**:
+   - `local-models.manifest.json` uses the commercial-clean schema (`"commercialOriginOnly": true`, `"thirdPartyWeightsRemoved": true`, `"models": []`).
+   - Third-party pretrained model downloads (`SmolLM`, `Qwen`, `Llama`, `Gemma`, `DeepSeek`) and automated third-party binary downloads are disabled.
+2. **User-Supplied / Local Endpoints**:
+   - You can still connect your own locally hosted OpenAI-compatible or Ollama endpoint in **Plugins & APIs** / **AI Models & Smart Router**, or upload your own commercial-clean datasets.
 
 ---
 

@@ -30,6 +30,11 @@ import {
   type SeparatedKnowledgeMetadata,
   searchUniversalKnowledge,
 } from "./universalLearning.ts";
+import {
+  extractAnswerFromContexts,
+  parseContextBlocksForExtraction,
+  summarizeWithTextRank,
+} from "./extractiveNlgEngine.ts";
 
 export type SelfAnswerMethod =
   | "deterministic_math"
@@ -920,13 +925,20 @@ function selectDiverseCitations(citations: SelfAnswerCitation[], limit = 5): Sel
   return chosen;
 }
 
-function extractConciseKeySentences(text: string, maxChars = 420): string {
+function extractConciseKeySentences(text: string, maxChars = 420, query?: string): string {
   const cleaned = text
     .replace(/^Instruction\/Question:\s*/i, "")
     .replace(/\n*Answer\/Output:\s*/i, " — ")
     .replace(/\s+/g, " ")
     .trim();
   if (cleaned.length <= maxChars) return cleaned;
+
+  const ranked = summarizeWithTextRank(cleaned, {
+    query,
+    maxSentences: 3,
+    maxChars,
+  });
+  if (ranked.summary) return ranked.summary;
 
   const sentences = cleaned.split(/(?<=[.!?।])\s+/);
   let out = "";
@@ -1088,7 +1100,7 @@ function synthesizeLocalNaturalAnswer(params: {
   } else {
     const primary = citations[0];
     const header = localizeAnswerHeader(responseLang, "summary", primary.sourceTitle);
-    const primaryText = extractConciseKeySentences(primary.snippet, 650);
+    const primaryText = extractConciseKeySentences(primary.snippet, 650, params.query);
     if (header) {
       blocks.push(`${header}\n${primaryText}`);
     } else {
@@ -1153,6 +1165,8 @@ export async function answerWithSelfAnsweringEngine(params: {
   allowCloudLlm?: boolean;
   strictOffline?: boolean;
   recordGapIfUnfound?: boolean;
+  memoryContext?: string;
+  knowledgeContext?: string;
 }): Promise<SelfAnswerResult> {
   const startedAt = Date.now();
   const rawQuery = params.query.trim();
@@ -1398,6 +1412,43 @@ export async function answerWithSelfAnsweringEngine(params: {
       gapLogged: false,
       latencyMs: Date.now() - startedAt,
     };
+  }
+
+  // Extractive QA fallback over passed memoryContext & knowledgeContext (uploaded docs, notes, preferences)
+  if (params.memoryContext || params.knowledgeContext) {
+    const ctxSources = parseContextBlocksForExtraction({
+      memoryContext: params.memoryContext,
+      knowledgeContext: params.knowledgeContext,
+    });
+    if (ctxSources.length > 0) {
+      const extRes = extractAnswerFromContexts({
+        query: effectiveQuery,
+        contexts: ctxSources,
+        language: responseLanguage,
+        maxSentences: 4,
+      });
+      if (extRes.answered) {
+        return {
+          answered: true,
+          methodUsed: "knowledge_retrieval",
+          queryType,
+          responseLanguage,
+          resolvedQuery: effectiveQuery,
+          answer: `${extRes.answer}\n\n_(AETHER Extractive Context QA · Verified Knowledge Entry)_`,
+          confidence: extRes.confidence,
+          subjectId: subject.id,
+          subjectName: subject.name,
+          offlineCompliant: true,
+          usedLocalLlm: false,
+          usedCloudLlm: false,
+          retrievedCount: extRes.usedSources.length,
+          citations: [],
+          contradictionNotes,
+          gapLogged: false,
+          latencyMs: Date.now() - startedAt,
+        };
+      }
+    }
   }
 
   // Optional Cloud Intelligence (only when strictOffline is false AND allowCloudLlm is true)

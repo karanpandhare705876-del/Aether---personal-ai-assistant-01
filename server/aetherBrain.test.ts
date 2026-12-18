@@ -156,7 +156,7 @@ test("All 13 sequential AETHER + AERIS conversation scenarios behave accurately 
       messages: turnMessages,
       webSearch,
       forceOffline: !webSearch,
-      voiceIdentity: "mikasa",
+      voiceIdentity: "lyra",
       activeCompanion: "aeris",
       onState: (st) => states.push(st),
     });
@@ -726,7 +726,7 @@ test("GitHub portability inspector & ZIP validator verify clean exports and reje
   assert.equal(dryRun.appliedRestore, false);
   assert.ok(dryRun.fileCount > 10);
   assert.equal(dryRun.packageInfo?.hasReact, true);
-  assert.equal(dryRun.packageInfo?.hasWebLlm, true);
+  assert.equal(dryRun.packageInfo?.hasWebLlm, false);
 
   // Craft a malicious Zip-Slip archive and ensure it is strictly rejected
   const badZip = new JSZip();

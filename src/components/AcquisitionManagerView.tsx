@@ -1132,7 +1132,7 @@ export const AcquisitionManagerView: React.FC<AcquisitionManagerViewProps> = ({
                   type="text"
                   value={discoverQuery}
                   onChange={(e) => setDiscoverQuery(e.target.value)}
-                  placeholder="Search open datasets, repos, papers (e.g. gsm8k, python, wikipedia, transformer)..."
+                  placeholder="Search your uploaded datasets & commercial-clean knowledge sources..."
                   className="flex-1 rounded-lg border border-neutral-800 bg-black px-3 py-2 text-xs text-white placeholder:text-neutral-500 focus:border-sky-500 focus:outline-none"
                 />
                 <select
@@ -1770,15 +1770,9 @@ export const AcquisitionManagerView: React.FC<AcquisitionManagerViewProps> = ({
                         <span>Load in WebLLM</span>
                       </button>
                     ) : (
-                      <a
-                        href={`https://huggingface.co/${m.repoId}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 rounded-lg border border-neutral-800 bg-black px-2.5 py-1 text-[11px] text-neutral-400 hover:text-white shrink-0"
-                      >
-                        <ExternalLink className="h-3 w-3" />
-                        <span>Model Card</span>
-                      </a>
+                      <span className="inline-flex items-center gap-1 rounded-lg border border-neutral-800 bg-black px-2.5 py-1 text-[11px] text-neutral-400 shrink-0">
+                        <span>{m.license || "Custom"}</span>
+                      </span>
                     )}
                   </div>
                 </div>

@@ -77,23 +77,23 @@ test("2048 MB quota enforcement tracks total managed storage across datasets and
   });
 });
 
-test("Normalizes SciQ, MMLU, AI2 ARC, Belebele Devanagari, and Wikipedia records and serves offline RAG", async () => {
+test("Blocks CC-BY-SA copyleft datasets, normalizes multi-schema commercial-clean records, and serves offline RAG", async () => {
   await withIsolatedEnv(async () => {
     const marker = `EXP_${Date.now()}`;
     const jsonl = [
       JSON.stringify({
-        question: `SciQ ${marker}: What gas do plants absorb for photosynthesis?`,
+        question: `SciCheck ${marker}: What gas do plants absorb for photosynthesis?`,
         correct_answer: "Carbon dioxide",
         support: "Plants take in carbon dioxide through stomata during photosynthesis.",
       }),
       JSON.stringify({
-        question: `MMLU ${marker}: Which HTTP header prevents clickjacking?`,
+        question: `SecCheck ${marker}: Which HTTP header prevents clickjacking?`,
         subject: "computer_security",
         choices: ["Accept-Encoding", "X-Frame-Options", "ETag", "Host"],
         answer: 1,
       }),
       JSON.stringify({
-        question: `ARC ${marker}: Which organ pumps blood?`,
+        question: `BioCheck ${marker}: Which organ pumps blood?`,
         choices: { text: ["Liver", "Heart", "Kidney"], label: ["A", "B", "C"] },
         answerKey: "B",
       }),
@@ -107,35 +107,46 @@ test("Normalizes SciQ, MMLU, AI2 ARC, Belebele Devanagari, and Wikipedia records
       }),
       JSON.stringify({
         title: `Quantum Tunneling ${marker}`,
-        url: "https://en.wikipedia.org/wiki/Quantum_tunnelling",
+        url: "https://example.org/quantum_tunnelling",
         text: `Quantum tunneling (${marker}) allows particles to pass through potential energy barriers even when classical energy is lower.`,
       }),
     ].join("\n");
+
+    await assert.rejects(
+      () =>
+        ingestUploadedDatasetFile({
+          fileName: `blocked_${marker}.jsonl`,
+          contentText: jsonl,
+          category: "educational",
+          license: "CC-BY-SA-4.0",
+        }),
+      /commercial cleanup policy|CC-BY-SA/i
+    );
 
     const ds = await ingestUploadedDatasetFile({
       fileName: `multi_schema_${marker}.jsonl`,
       contentText: jsonl,
       category: "educational",
-      license: "CC-BY-SA-4.0",
+      license: "Apache-2.0",
     });
 
     try {
       assert.equal(ds.extractedRecords, 5);
       const records = listDatasetRecordsByDataset(ds.id, 0, 10);
-      const sciqRec = records.find((r) => r.instruction.includes("SciQ"));
+      const sciqRec = records.find((r) => r.instruction.includes("SciCheck"));
       assert.ok(sciqRec?.outputText.includes("Carbon dioxide"));
 
-      const mmluRec = records.find((r) => r.instruction.includes("MMLU"));
+      const mmluRec = records.find((r) => r.instruction.includes("SecCheck"));
       assert.ok(mmluRec?.outputText.includes("X-Frame-Options"));
 
-      const arcRec = records.find((r) => r.instruction.includes("ARC"));
+      const arcRec = records.find((r) => r.instruction.includes("BioCheck"));
       assert.ok(arcRec?.outputText.includes("Heart"));
 
       const marRec = records.find((r) => r.outputText.includes("महाराष्ट्र"));
-      assert.ok(marRec, "Belebele Marathi answer should be extracted");
+      assert.ok(marRec, "Devanagari Marathi answer should be extracted");
 
-      const wikiRec = records.find((r) => r.title.includes("Quantum Tunneling"));
-      assert.ok(wikiRec?.instruction.includes("Explain Quantum Tunneling"));
+      const docRec = records.find((r) => r.title.includes("Quantum Tunneling"));
+      assert.ok(docRec?.instruction.includes("Explain Quantum Tunneling"));
 
       const securityHits = searchAcquiredDatasetsRag(`clickjacking X-Frame-Options ${marker}`, 3);
       assert.ok(securityHits.length >= 1);

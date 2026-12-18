@@ -72,7 +72,7 @@ test("Test 1: Hinglish Greeting & AERIS Identity without web search", () => {
   assert.equal(cap.needsWebResearch, false);
 
   const reply = tryDeterministicLocalUtility("Hi, tumhara naam kya hai?", [], {
-    voiceIdentity: "mikasa",
+    voiceIdentity: "lyra",
   });
   assert.ok(reply);
   assert.match(reply.content, /Mera naam AERIS hai/i);

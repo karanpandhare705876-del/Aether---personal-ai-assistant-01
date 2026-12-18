@@ -66,7 +66,7 @@ export const AETHER_5_PILLARS: PillarSpec[] = [
     title: "5. Presence Pillar",
     engines: [
       "Unified AETHER & AERIS Companion Surface",
-      "Voice & Character Profiles (MIKASA, HINATA, ITACHI)",
+      "Voice & Character Profiles (LYRA, SERA, ORION)",
       "AETHER Energy Core & Spatial Stage",
       "Personal Assistant Schedules & Device Registry",
     ],
@@ -236,7 +236,7 @@ export const AETHER_20_MODULAR_SYSTEMS: CoreModularSystemSpec[] = [
   {
     id: "voice_intelligence",
     pillar: "PRESENCE",
-    name: "18. 3-Voice Speech (MIKASA/HINATA/ITACHI)",
+    name: "18. 3-Voice Speech (LYRA/SERA/ORION)",
     layer: "Voice Engine",
     status: "Active",
     description: "English + Hindi auto-detection and neural TTS with lip-synced 3D hologram.",

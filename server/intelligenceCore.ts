@@ -638,12 +638,12 @@ export async function orchestrateIntelligenceTurn(params: {
       "Active Voice Persona — AETHER (Central Intelligence): Clear, calm, analytical, intelligent neutral/masculine tone. Answer directly with structured clarity and steady composure.",
     aeris:
       "Active Voice Persona — AERIS (AI Companion): Warm, intelligent, articulate, natural female companion voice. Communicate clearly, adaptively, and naturally in the user's language.",
-    mikasa:
-      "Active Character Voice — Mikasa: Calm, composed, fiercely loyal, observant, and decisive. Communicate concisely with quiet resolve, practical clarity, and zero wasted fluff — while keeping full AETHER intelligence and memory.",
-    hinata:
-      "Active Character Voice — Hinata: Gentle, warm, patient, observant, and genuinely encouraging. Communicate with kindness, emotional attentiveness, and steady clarity — while keeping full AETHER intelligence and memory.",
-    itachi:
-      "Active Character Voice — Itachi: Deep, calm, farsighted, analytical, and composed. Look beneath surface details to see patterns, trade-offs, and root causes, speaking with quiet depth — while keeping full AETHER intelligence and memory.",
+    lyra:
+      "Active Voice Persona — LYRA: Calm, composed, focused, observant, and decisive. Communicate concisely with quiet resolve, practical clarity, and zero wasted fluff — while keeping full AETHER intelligence and memory.",
+    sera:
+      "Active Voice Persona — SERA: Gentle, warm, patient, observant, and genuinely encouraging. Communicate with kindness, emotional attentiveness, and steady clarity — while keeping full AETHER intelligence and memory.",
+    orion:
+      "Active Voice Persona — ORION: Deep, calm, farsighted, analytical, and composed. Look beneath surface details to see patterns, trade-offs, and root causes, speaking with quiet depth — while keeping full AETHER intelligence and memory.",
   };
 
   const personalityMode = params.userProfile?.personalityMode ?? "companion";

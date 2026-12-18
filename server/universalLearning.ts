@@ -553,6 +553,39 @@ const SEED_KNOWLEDGE: UniversalKnowledgeEntry[] = [
     citation: "Humanities, Linguistics & Creative Foundations",
     tags: ["language", "grammar", "translation", "literature", "philosophy", "art", "music", "design"],
   }),
+  makeSeedEntry({
+    id: "uk-computer-architecture-basics",
+    title: "How Computers Work: CPU Fetch-Decode-Execute, RAM, Storage & Operating Systems",
+    domain: "Technology & Computing",
+    sourceKind: "documentation",
+    level: "basic",
+    content:
+      "A computer converts inputs into binary signals (0 and 1), loads active programs into volatile RAM, executes instructions in the CPU via the Fetch-Decode-Execute cycle (ALU + Control Unit + registers), persists files on SSD/HDD storage, and routes hardware resources through the Operating System kernel.",
+    citation: "AETHER Verified Knowledge Entry · Computer Architecture",
+    tags: ["computer", "works", "cpu", "ram", "memory", "storage", "binary", "operating system"],
+  }),
+  makeSeedEntry({
+    id: "uk-coding-programming-basics",
+    title: "Coding & Software Logic: Variables, Conditions, Loops, Functions & Calculators",
+    domain: "Programming & Software Engineering",
+    sourceKind: "documentation",
+    level: "basic",
+    content:
+      "Coding (programming) means writing unambiguous step-by-step instructions so a computer automates tasks. Every program combines variables (state), conditional branching (if/else/switch), loops (for/while), functions, and input validation—such as guarding division by zero in a calculator function.",
+    citation: "AETHER Verified Knowledge Entry · Coding Foundations",
+    tags: ["coding", "programming", "calculator", "code", "variables", "loops", "functions", "logic"],
+  }),
+  makeSeedEntry({
+    id: "uk-debugging-engineering-patterns",
+    title: "Software Debugging: CORS, ENOENT, EADDRINUSE, TypeErrors & Async Error Handling",
+    domain: "Programming & Software Engineering",
+    sourceKind: "documentation",
+    level: "intermediate",
+    content:
+      "Systematic debugging isolates root causes: CORS errors require matching same-origin proxies or explicit Access-Control-Allow-Origin headers; ENOENT indicates a missing resolved file path; EADDRINUSE means a port conflict; and async/await pipelines should wrap I/O in try/catch with typed validation.",
+    citation: "AETHER Verified Knowledge Entry · Debugging Patterns",
+    tags: ["debugging", "cors", "enoent", "eaddrinuse", "error", "async", "bug", "fix"],
+  }),
 ];
 
 const SEED_DOMAINS: UniversalDomainRecord[] = [

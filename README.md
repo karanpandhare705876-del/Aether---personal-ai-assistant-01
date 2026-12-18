@@ -1,7 +1,7 @@
 # AETHER — Personal AI Assistant & Universal Web Research Engine
 
 AETHER is a unified Node + Express + React + TypeScript AI workspace featuring:
-- **AERIS & AETHER CORE Unified Intelligence**: Shared 10-layer memory, multi-provider model routing (Gemini, OpenAI, Anthropic, OpenRouter, Groq, Mistral, DeepSeek, Ollama), voice profiles (`MIKASA`, `HINATA`, `ITACHI`), and multimodal chat.
+- **AERIS & AETHER CORE Unified Intelligence**: Shared 10-layer memory, multi-provider model routing (Gemini, OpenAI, Anthropic, OpenRouter, Groq, Mistral, DeepSeek, Ollama), original AETHER voice profiles (`AERIS`, `AETHER`, `LYRA`, `SERA`, `ORION`), and multimodal chat.
 - **Universal Multi-Website Search & Research Engine (`server/webSearch.ts`)**:
   - Automatic query intent/language detection (English, Hindi, Hinglish) and multi-query decomposition for complex or comparative questions.
   - Parallel aggregation across independent public web & knowledge connectors (DuckDuckGo Web & Instant Answer, Wikipedia EN & HI, Google News RSS, Reddit, MDN Web Docs, GitHub, Stack Overflow, Hacker News, arXiv, OpenAlex, npm, PyPI, plus optional Tavily & Brave Search APIs).
@@ -32,14 +32,14 @@ Set `PORT=3000` and `NODE_ENV=production` on Render, Railway, Fly.io, or a VPS.
 
 ```bash
 npm run lint
-node --experimental-strip-types --test server/*.test.ts src/**/*.test.ts
+npm test
 ```
 
-## Portability, Persistence & Local LLM Setup
+## Portability, Persistence & Commercial License Compliance
 
-See [PORTABILITY.md](./PORTABILITY.md) for complete instructions on:
+See [PORTABILITY.md](./PORTABILITY.md) and [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) for complete instructions on:
 - Persistent volume configuration (`AETHER_DATA_DIR`, `AETHER_MODELS_DIR`, `AETHER_RUNTIME_DIR`) across cloud hosts (Render, Railway, Fly.io, Cloud Run)
-- Automatic `llama.cpp` + SHA-256-verified GGUF recovery via `local-models.manifest.json`
+- Commercial-clean runtime manifest (`local-models.manifest.json`, third-party open-weight downloads disabled)
 - Permanent Firebase Auth / Firestore / Storage hybrid sync (`firebase-applet-config.json` & `firestore.rules`)
 - Permanent SQLite v2 Knowledge Learning & RAG (`knowledge_entries`, `knowledge_chunks`, `learning_jobs`)
 

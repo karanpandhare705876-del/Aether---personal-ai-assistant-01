@@ -11,7 +11,7 @@ import {
   type SupportedSpeechLocale,
 } from "./languageEngine.ts";
 
-export type VoiceIdentityId = "aether" | "aeris" | "mikasa" | "hinata" | "itachi";
+export type VoiceIdentityId = "aether" | "aeris" | "lyra" | "sera" | "orion";
 export type VoiceProviderId =
   | "auto"
   | "gemini-tts"
@@ -29,7 +29,7 @@ export type VoiceEmotion =
 
 export interface PersistedVoiceProfile {
   id: VoiceIdentityId;
-  name: "AETHER" | "AERIS" | "MIKASA" | "HINATA" | "ITACHI";
+  name: "AETHER" | "AERIS" | "LYRA" | "SERA" | "ORION";
   belongsTo: "AETHER" | "AERIS" | "AETHER & AERIS";
   voiceType: "Male" | "Female";
   speed: number;
@@ -49,9 +49,9 @@ export interface PersistedVoiceSettings {
   profiles: {
     aether: PersistedVoiceProfile;
     aeris: PersistedVoiceProfile;
-    mikasa: PersistedVoiceProfile;
-    hinata: PersistedVoiceProfile;
-    itachi: PersistedVoiceProfile;
+    lyra: PersistedVoiceProfile;
+    sera: PersistedVoiceProfile;
+    orion: PersistedVoiceProfile;
   };
 }
 
@@ -62,9 +62,9 @@ export function normalizeServerVoiceId(raw?: string | null): VoiceIdentityId {
   const clean = typeof raw === "string" ? raw.trim().toLowerCase() : "";
   if (clean === "aether") return "aether";
   if (clean === "aeris") return "aeris";
-  if (clean === "mikasa") return "mikasa";
-  if (clean === "hinata") return "hinata";
-  if (clean === "itachi") return "itachi";
+  if (clean === "lyra") return "lyra";
+  if (clean === "sera") return "sera";
+  if (clean === "orion") return "orion";
   return "aeris";
 }
 
@@ -106,9 +106,9 @@ export const DEFAULT_PERSISTED_VOICE_SETTINGS: PersistedVoiceSettings = {
       emotion: "warm",
       customElevenLabsVoiceId: "",
     },
-    mikasa: {
-      id: "mikasa",
-      name: "MIKASA",
+    lyra: {
+      id: "lyra",
+      name: "LYRA",
       belongsTo: "AETHER & AERIS",
       voiceType: "Female",
       speed: 0.97,
@@ -118,9 +118,9 @@ export const DEFAULT_PERSISTED_VOICE_SETTINGS: PersistedVoiceSettings = {
       emotion: "calm",
       customElevenLabsVoiceId: "",
     },
-    hinata: {
-      id: "hinata",
-      name: "HINATA",
+    sera: {
+      id: "sera",
+      name: "SERA",
       belongsTo: "AETHER & AERIS",
       voiceType: "Female",
       speed: 0.94,
@@ -130,9 +130,9 @@ export const DEFAULT_PERSISTED_VOICE_SETTINGS: PersistedVoiceSettings = {
       emotion: "warm",
       customElevenLabsVoiceId: "",
     },
-    itachi: {
-      id: "itachi",
-      name: "ITACHI",
+    orion: {
+      id: "orion",
+      name: "ORION",
       belongsTo: "AETHER & AERIS",
       voiceType: "Male",
       speed: 0.9,
@@ -212,9 +212,9 @@ export function normalizePersistedVoiceSettings(
     profiles: {
       aether: sanitizeProfile("aether", rawProfiles.aether),
       aeris: sanitizeProfile("aeris", rawProfiles.aeris),
-      mikasa: sanitizeProfile("mikasa", rawProfiles.mikasa),
-      hinata: sanitizeProfile("hinata", rawProfiles.hinata),
-      itachi: sanitizeProfile("itachi", rawProfiles.itachi),
+      lyra: sanitizeProfile("lyra", rawProfiles.lyra),
+      sera: sanitizeProfile("sera", rawProfiles.sera),
+      orion: sanitizeProfile("orion", rawProfiles.orion),
     },
   };
 }
@@ -246,7 +246,7 @@ export function savePersistedVoiceSettings(
 
 export interface VoiceIdentityDescriptor {
   id: VoiceIdentityId;
-  name: "AETHER" | "AERIS" | "MIKASA" | "HINATA" | "ITACHI";
+  name: "AETHER" | "AERIS" | "LYRA" | "SERA" | "ORION";
   belongsTo: "AETHER" | "AERIS" | "AETHER & AERIS";
   voiceType: "Male" | "Female";
   voiceAuthenticity: "native-ai" | "similar-style";
@@ -302,39 +302,39 @@ export const VOICE_IDENTITIES: Record<VoiceIdentityId, VoiceIdentityDescriptor> 
     sampleTextHi:
       "Hello! Main AERIS hoon, AETHER ki AI companion. Bataiye aaj kis cheez mein madad karoon?",
   },
-  mikasa: {
-    id: "mikasa",
-    name: "MIKASA",
+  lyra: {
+    id: "lyra",
+    name: "LYRA",
     belongsTo: "AETHER & AERIS",
     voiceType: "Female",
     voiceAuthenticity: "similar-style",
-    authenticityLabel: "Inspired / Synthesized Preset",
+    authenticityLabel: "Original AETHER Preset",
     geminiVoice: "Leda",
     openaiVoice: "sage",
     openaiLegacyVoice: "alloy",
     elevenLabsVoiceId: "XB0fDUnXU5powFXDhCwa",
     personalitySummary:
-      "Composed, steadfast, focused female vocal style inspired by Mikasa — crisp articulation, understated emotion, and calm protective resolve.",
+      "Composed, steadfast, focused female vocal profile for AETHER & AERIS — crisp articulation, understated emotion, and calm resolve.",
     baseStylePrompt:
-      "Calm, steadfast, focused mature female voice with understated emotional restraint, crisp articulation, steady low-warm register without shrillness, subtle protective resolve, and natural English and Hindi phrasing.",
+      "Calm, steadfast, focused mature female voice with understated emotional restraint, crisp articulation, steady low-warm register without shrillness, subtle resolve, and natural English and Hindi phrasing.",
     sampleTextEn:
       "Stay calm and focused. Tell me the objective, and I will see it through cleanly.",
     sampleTextHi:
       "शांत और केंद्रित रहें। बस मुझे लक्ष्य बताइए, हम इसे पूरी स्पष्टता से पूरा करेंगे।",
   },
-  hinata: {
-    id: "hinata",
-    name: "HINATA",
+  sera: {
+    id: "sera",
+    name: "SERA",
     belongsTo: "AETHER & AERIS",
     voiceType: "Female",
     voiceAuthenticity: "similar-style",
-    authenticityLabel: "Inspired / Synthesized Preset",
+    authenticityLabel: "Original AETHER Preset",
     geminiVoice: "Aoede",
     openaiVoice: "shimmer",
     openaiLegacyVoice: "shimmer",
     elevenLabsVoiceId: "EXAVITQu4vr4xnSDxMaL",
     personalitySummary:
-      "Gentle, sincere, softly expressive female vocal style inspired by Hinata — polite warmth, reassuring cadence, and soft clear rhythm.",
+      "Gentle, sincere, softly expressive female vocal profile for AETHER & AERIS — polite warmth, reassuring cadence, and soft clear rhythm.",
     baseStylePrompt:
       "Gentle, warm, sincere soft female voice with delicate breathiness, kind empathy, unhurried polite cadence, expressive subtle pauses, and smooth fluent English and Hindi delivery.",
     sampleTextEn:
@@ -342,19 +342,19 @@ export const VOICE_IDENTITIES: Record<VoiceIdentityId, VoiceIdentityDescriptor> 
     sampleTextHi:
       "मैं यहीं आपके साथ हूँ। आराम से बताइए, हम हर विचार पर एक-एक करके साथ काम करेंगे।",
   },
-  itachi: {
-    id: "itachi",
-    name: "ITACHI",
+  orion: {
+    id: "orion",
+    name: "ORION",
     belongsTo: "AETHER & AERIS",
     voiceType: "Male",
     voiceAuthenticity: "similar-style",
-    authenticityLabel: "Inspired / Synthesized Preset",
+    authenticityLabel: "Original AETHER Preset",
     geminiVoice: "Orus",
     openaiVoice: "ash",
     openaiLegacyVoice: "echo",
     elevenLabsVoiceId: "N2lVS1w4EtoT3dr4eOWO",
     personalitySummary:
-      "Deep, quiet, philosophical male vocal style inspired by Itachi — deliberate measured pauses, calm low baritone, and stoic clarity.",
+      "Deep, quiet, analytical male vocal profile for AETHER & AERIS — deliberate measured pauses, calm low baritone, and stoic clarity.",
     baseStylePrompt:
       "Deep, calm, reflective baritone male voice with quiet authority, unhurried deliberate pauses between thoughts, subtle stoic composure without theatrical shouting, and natural Indian English and Hindi pronunciation.",
     sampleTextEn:
@@ -403,17 +403,17 @@ export function shapeSpeechProsody(
     .replace(/\s*—\s*/g, ", ")
     .replace(/\s*:\s+/g, ": ");
 
-  if (identity === "itachi") {
+  if (identity === "orion") {
     // Deliberate reflective cadence with gentle sentence breathing space
     shaped = shaped.replace(/([।.])\s+/g, "$1 ... ");
-  } else if (identity === "hinata") {
+  } else if (identity === "sera") {
     // Soft polite phrasing before conjunctions in Hindi/English
     if (language === "hi-IN") {
       shaped = shaped.replace(/\s+(और|लेकिन|क्योंकि)\s+/g, ", $1 ");
     } else {
       shaped = shaped.replace(/\s+(however|because|therefore)\s+/gi, ", $1 ");
     }
-  } else if (identity === "mikasa") {
+  } else if (identity === "lyra") {
     // Crisp, grounded statements
     shaped = shaped.replace(/;\s+/g, ". ");
   }
@@ -479,9 +479,9 @@ export function getVoiceSystemStatus(): {
     identities: [
       VOICE_IDENTITIES.aeris,
       VOICE_IDENTITIES.aether,
-      VOICE_IDENTITIES.mikasa,
-      VOICE_IDENTITIES.hinata,
-      VOICE_IDENTITIES.itachi,
+      VOICE_IDENTITIES.lyra,
+      VOICE_IDENTITIES.sera,
+      VOICE_IDENTITIES.orion,
     ],
   };
 }
@@ -640,9 +640,9 @@ export async function synthesizeVoiceSpeech(params: {
       const interactionVoices: Record<VoiceIdentityId, "Charon" | "Kore" | "Zephyr" | "Aoede" | "Fenrir"> = {
         aether: "Charon",
         aeris: "Kore",
-        mikasa: "Zephyr",
-        hinata: "Aoede",
-        itachi: "Fenrir",
+        lyra: "Zephyr",
+        sera: "Aoede",
+        orion: "Fenrir",
       };
       try {
         const interaction = await ttsAi.interactions.create({
@@ -794,15 +794,15 @@ export async function synthesizeVoiceSpeech(params: {
               model_id: rec.modelName || "eleven_multilingual_v2",
               voice_settings: {
                 stability:
-                  identity === "itachi"
+                  identity === "orion"
                     ? 0.72
-                    : identity === "mikasa"
+                    : identity === "lyra"
                     ? 0.64
-                    : identity === "hinata"
+                    : identity === "sera"
                     ? 0.48
                     : 0.54,
                 similarity_boost: 0.82,
-                style: emotion === "calm" || identity === "itachi" ? 0.18 : 0.42,
+                style: emotion === "calm" || identity === "orion" ? 0.18 : 0.42,
                 use_speaker_boost: true,
                 speed,
               },

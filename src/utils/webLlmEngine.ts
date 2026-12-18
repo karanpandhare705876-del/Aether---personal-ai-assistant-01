@@ -19,15 +19,16 @@ type NavigatorWithGpuAndMem = Navigator & {
 };
 
 let statusState: WebLlmRuntimeStatus = {
-  phase: "unsupported",
+  state: "unloaded",
   activeModelId: null,
-  activeModelName: null,
   progress: 0,
-  statusText:
+  progressText:
     "Third-party browser open-weight engine (@mlc-ai/web-llm & Llama/Gemma/Qwen catalogs) removed for independent commercial distribution. Use AETHER Built-In Neural Core or your configured API/local endpoint.",
-  isCachedModelAvailable: false,
-  autoRestoreEnabled: false,
-  error: null,
+  lastError: null,
+  tokensPerSec: null,
+  lastLoadMs: null,
+  lastLatencyMs: null,
+  measuredHeapMb: null,
 };
 
 const listeners = new Set<(status: WebLlmRuntimeStatus) => void>();
@@ -154,17 +155,18 @@ export async function inspectWebGpuHardware(_forceRefresh = false): Promise<WebG
   };
 }
 
-export async function listWebLlmCatalog(): Promise<WebLlmCatalogModel[]> {
+export async function listWebLlmCatalog(
+  _hardware?: WebGpuHardwareReport
+): Promise<WebLlmCatalogModel[]> {
   return [];
 }
 
 export async function loadWebLlmModel(_modelId: string): Promise<boolean> {
   statusState = {
     ...statusState,
-    phase: "unsupported",
+    state: "error",
     activeModelId: null,
-    activeModelName: null,
-    error:
+    lastError:
       "Third-party WebLLM open-weight models (Llama, Gemma, Qwen, DeepSeek) have been removed for commercial IP compliance.",
   };
   notifyListeners();
@@ -203,6 +205,7 @@ export async function interruptWebLlmGeneration(): Promise<void> {
 export async function generateWithWebLlmStream(_params: {
   messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
   systemInstruction?: string;
+  signal?: AbortSignal;
   onChunk?: (chunk: string) => void;
 }): Promise<{ ok: boolean; reply: string; modelId: string | null; error?: string }> {
   return {

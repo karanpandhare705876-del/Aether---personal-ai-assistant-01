@@ -43,7 +43,7 @@ const PROVIDER_LABELS: Record<VoiceProviderId, string> = {
   "browser-speech": "Browser Native Speech",
 };
 
-const VOICE_ORDER: VoiceIdentityId[] = ["aeris", "aether", "mikasa", "hinata", "itachi"];
+const VOICE_ORDER: VoiceIdentityId[] = ["aeris", "aether", "lyra", "sera", "orion"];
 
 export const VoiceSettingsView: React.FC<VoiceSettingsViewProps> = ({
   settings,
@@ -429,7 +429,7 @@ export const VoiceSettingsView: React.FC<VoiceSettingsViewProps> = ({
         )}
       </section>
 
-      {/* Selectable Voice Identity Cards: AERIS, AETHER, MIKASA, HINATA, ITACHI */}
+      {/* Selectable Voice Identity Cards: AERIS, AETHER, LYRA, SERA, ORION */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
         {VOICE_ORDER.map((id) => {
           const meta = VOICE_IDENTITY_METADATA[id];

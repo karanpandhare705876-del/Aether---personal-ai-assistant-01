@@ -42,10 +42,8 @@ import {
   deleteWebLlmCachedModel,
   getWebLlmStatus,
   inspectWebGpuHardware,
-  isWebLlmAutoRestoreEnabled,
   listWebLlmCatalog,
   loadWebLlmModel,
-  setWebLlmAutoRestoreEnabled,
   subscribeWebLlmStatus,
 } from "../utils/webLlmEngine";
 
@@ -169,9 +167,6 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
   const [webLlmCatalog, setWebLlmCatalog] = useState<WebLlmCatalogModel[]>([]);
   const [webLlmStatus, setWebLlmStatus] = useState<WebLlmRuntimeStatus>(() => getWebLlmStatus());
   const [webLlmBusyId, setWebLlmBusyId] = useState<string | null>(null);
-  const [webLlmAutoRestore, setWebLlmAutoRestore] = useState<boolean>(() =>
-    isWebLlmAutoRestoreEnabled()
-  );
 
   const [localDiag, setLocalDiag] = useState<LocalLlmDiagnosticsReport | null>(null);
   const [localBusyId, setLocalBusyId] = useState<string | null>(null);
@@ -1483,19 +1478,6 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
                 <p className="text-[11px] text-neutral-400">
                   {hardwareReport.compatibilitySummary}
                 </p>
-                <label className="inline-flex items-center gap-1.5 text-[11px] text-neutral-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={webLlmAutoRestore}
-                    onChange={(e) => {
-                      const next = e.target.checked;
-                      setWebLlmAutoRestore(next);
-                      setWebLlmAutoRestoreEnabled(next);
-                    }}
-                    className="h-3.5 w-3.5 accent-white"
-                  />
-                  <span>Auto-restore cached WebLLM on reload</span>
-                </label>
               </div>
             </div>
           )}

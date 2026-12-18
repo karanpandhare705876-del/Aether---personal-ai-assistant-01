@@ -710,7 +710,7 @@ async function createApp(): Promise<express.Express> {
     }
   );
 
-  // Unified AERIS Voice System Status & Disk Persistence (MIKASA / HINATA / ITACHI)
+  // Unified AERIS Voice System Status & Disk Persistence (LYRA / SERA / ORION)
   app.get("/api/voice/status", (_req, res) => {
     res.json({
       ok: true,
@@ -870,7 +870,7 @@ async function createApp(): Promise<express.Express> {
         userProfile,
         modelRouterPref,
         forceOffline = false,
-        voiceIdentity = "mikasa",
+        voiceIdentity = "aeris",
         activeCompanion = "aeris",
       } = req.body as {
         requestId?: string;
@@ -1196,7 +1196,7 @@ async function createApp(): Promise<express.Express> {
       }
 
       const resolvedIdentity: VoiceIdentityId = normalizeServerVoiceId(
-        voiceIdentity || (voiceName === "Charon" ? "aether" : voiceName === "Aoede" ? "hinata" : "aeris")
+        voiceIdentity || (voiceName === "Charon" ? "aether" : voiceName === "Aoede" ? "sera" : "aeris")
       );
 
       const result = await synthesizeVoiceSpeech({
@@ -3144,7 +3144,7 @@ async function createApp(): Promise<express.Express> {
         userProfile,
         modelRouterPref,
         forceOffline = false,
-        voiceIdentity = "mikasa",
+        voiceIdentity = "aeris",
         activeCompanion = "aeris",
       } = req.body as {
         messages?: ChatMessageInput[];
@@ -4459,7 +4459,7 @@ async function createApp(): Promise<express.Express> {
   if (IS_PROD) {
     const distDir = path.resolve(process.cwd(), "dist");
     app.use(express.static(distDir));
-    app.get("/{*splat}", (_req, res) => {
+    app.get("*", (_req, res) => {
       res.sendFile(path.join(distDir, "index.html"));
     });
   } else {

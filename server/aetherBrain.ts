@@ -2032,6 +2032,8 @@ export async function executeAetherBrainTurn(
     personalityMode: params.userProfile?.personalityMode,
     manualPreferredLocale: params.userProfile?.preferredLanguage,
     history: historyTurns,
+    memoryContext: params.memoryContext,
+    knowledgeContext: params.knowledgeContext,
   });
 
   if (!hasStreamedAnyChunk && (!localUtility || localUtility.origin === "missing_llm_fallback")) {
@@ -2042,6 +2044,8 @@ export async function executeAetherBrainTurn(
       allowCloudLlm: false,
       strictOffline: true,
       recordGapIfUnfound: true,
+      memoryContext: params.memoryContext,
+      knowledgeContext: params.knowledgeContext,
     });
     if (selfAns.answered && selfAns.answer) {
       const replyWithHonestNote = selfAns.answer;
