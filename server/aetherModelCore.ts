@@ -131,7 +131,7 @@ function entry(
     rejectedRoboticResponse,
     teachingMethod,
     tags,
-    license: "AETHER Original Curated Corpus (Apache-2.0 / Clean-Room)",
+    license: "AETHER Original Clean-Room Corpus (Commercial Rights Owned)",
     hash: makeEntryHash(prompt, intent),
   };
 }

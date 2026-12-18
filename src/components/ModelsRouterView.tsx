@@ -939,10 +939,10 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
             </div>
             <p className="text-[11px] text-neutral-400">
               {(routerPref.operatingMode ?? "auto") === "offline"
-                ? "Strict Offline: All external cloud AI APIs and live web search are blocked. Replies run exclusively through Browser WebLLM, local Ollama, local llama.cpp, or deterministic local tools."
+                ? "Strict Offline: All external cloud AI APIs and live web search are blocked. Replies run exclusively through AETHER's local core, offline SQLite RAG, or a self-hosted Ollama/OpenAI-compatible endpoint."
                 : (routerPref.operatingMode ?? "auto") === "online"
                 ? "Online Only: Prioritizes cloud models and live web search connectors."
-                : "Auto Hybrid: Uses local WebLLM (when loaded & preferred), local Ollama/llama.cpp, or cloud APIs cleanly based on availability and task complexity."}
+                : "Auto Hybrid: Routes cleanly between AETHER's local engine, self-hosted endpoints, and configured cloud APIs based on availability and task complexity."}
             </p>
           </div>
 
@@ -1036,10 +1036,10 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
               <Terminal className="h-4 w-4 text-emerald-400 shrink-0" />
               <div>
                 <h2 className="font-display text-sm sm:text-base font-semibold text-white">
-                  Local Pretrained LLM Engine (Native GGUF · llama.cpp)
+                  Local Inference Engine (Commercial-Clean Manager)
                 </h2>
                 <p className="text-[11px] text-neutral-400">
-                  Real open-source pretrained language models verified via SHA-256 and executed locally with streaming tokens inside AETHER Brain.
+                  Third-party open-weight downloads (Qwen, Llama, Gemma, DeepSeek) were removed for commercial IP compliance. Connect your own local inference endpoint or AETHER neural core.
                 </p>
               </div>
             </div>
@@ -1049,26 +1049,15 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
                 <span
                   data-testid="local-llm-lifecycle-badge"
                   className={`rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium ${lifecycleBadgeClass(
-                    localDiag.lifecycleState
+                    localDiag.models.length === 0 && !localDiag.runtimeAvailable
+                      ? "READY"
+                      : localDiag.lifecycleState
                   )}`}
                 >
-                  {localDiag.lifecycleState}
+                  {localDiag.models.length === 0 && !localDiag.runtimeAvailable
+                    ? "COMMERCIAL_CLEAN"
+                    : localDiag.lifecycleState}
                 </span>
-              )}
-              {localDiag && !localDiag.runtimeAvailable && (
-                <button
-                  type="button"
-                  disabled={runtimeInstalling}
-                  onClick={() => void handleInstallRuntime()}
-                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-white px-3 py-1 text-xs font-semibold text-black hover:bg-neutral-200 disabled:opacity-40 cursor-pointer"
-                >
-                  {runtimeInstalling ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                  ) : (
-                    <Download className="h-3 w-3" />
-                  )}
-                  <span>Install llama.cpp Runtime</span>
-                </button>
               )}
               {localDiag?.runtimeProcessAlive && (
                 <button
@@ -1089,7 +1078,7 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span
                   className={`font-semibold ${
-                    localDiag.operational
+                    localDiag.operational || localDiag.models.length === 0
                       ? "text-emerald-300"
                       : localDiag.runtimeAvailable
                       ? "text-amber-300"
@@ -1098,9 +1087,11 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
                 >
                   {localDiag.operational
                     ? `Active: ${localDiag.activeModelName || localDiag.activeModelId} (Port ${localDiag.runtimePort})`
+                    : localDiag.models.length === 0 && !localDiag.runtimeAvailable
+                    ? "Commercial-Clean Mode · AETHER Independent Core & API/Self-Hosted Endpoints Ready"
                     : localDiag.runtimeAvailable
-                    ? "llama.cpp Runtime Installed · No Model Active"
-                    : "llama.cpp Runtime Missing"}
+                    ? "Local Runtime Installed · No Model Active"
+                    : "Local Runtime Missing"}
                 </span>
                 <span className="font-mono text-[11px] text-neutral-400">
                   {localDiag.hardware.cpuCores} Cores ·{" "}
@@ -1441,10 +1432,10 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
               <HardDrive className="h-4 w-4 text-sky-400 shrink-0" />
               <div>
                 <h2 className="font-display text-sm sm:text-base font-semibold text-white">
-                  Browser Local AI Engine (WebGPU + WebLLM)
+                  Browser WebGPU Hardware Inspector
                 </h2>
                 <p className="text-[11px] text-neutral-400">
-                  Runs open-weight Qwen, Gemma, Llama &amp; DeepSeek MLC-WebGPU models locally inside your browser. Native GGUF models are managed above.
+                  Inspects client-side WebGPU support. Third-party WebLLM weights (@mlc-ai/web-llm: Qwen, Gemma, Llama, DeepSeek) were removed for commercial IP compliance.
                 </p>
               </div>
             </div>

@@ -2507,8 +2507,8 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                   [
                     {
                       id: "acquisition" as const,
-                      label: "Open AI Acquisition",
-                      desc: "Discover & ingest open-source datasets, pretrained GGUF/WebLLM models, and offline RAG indexes.",
+                      label: "Knowledge & Datasets",
+                      desc: "Ingest user-owned datasets, build offline SQLite FTS5 + vector RAG indexes, and export SFT splits.",
                       icon: Download,
                     },
                     {

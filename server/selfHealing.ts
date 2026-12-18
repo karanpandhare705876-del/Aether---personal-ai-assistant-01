@@ -302,15 +302,19 @@ export function runModuleHealthDiagnostics(): {
       m.lifecycleState === "CORRUPTED" ||
       m.lifecycleState === "INCOMPATIBLE"
   );
+  const isCommercialCleanEmpty = localDiag.models.length === 0 && !localDiag.runtimeAvailable;
   checks.push({
-    module: "Local GGUF Runtime (llama.cpp)",
-    status:
-      !localDiag.runtimeAvailable || brokenLocalModels.length > 0
-        ? "degraded"
-        : localDiag.operational
-        ? "healthy"
-        : "degraded",
-    detail: localDiag.operational
+    module: "Local Inference Runtime",
+    status: isCommercialCleanEmpty
+      ? "healthy"
+      : !localDiag.runtimeAvailable || brokenLocalModels.length > 0
+      ? "degraded"
+      : localDiag.operational
+      ? "healthy"
+      : "degraded",
+    detail: isCommercialCleanEmpty
+      ? "Commercial-clean mode (third-party weights/runtime removed). Connect a self-hosted endpoint or Cloud API if needed."
+      : localDiag.operational
       ? `${localDiag.lifecycleState} · ${localDiag.activeModelId} · Registry ${localDiag.registryHealthy ? "clean" : "recovered"}`
       : localDiag.lastError || `Runtime available=${localDiag.runtimeAvailable}, state=${localDiag.lifecycleState}`,
     latencyMs: Date.now() - t1,

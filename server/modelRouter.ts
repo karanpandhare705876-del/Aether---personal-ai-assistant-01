@@ -667,15 +667,14 @@ export function describeMissingLlmDependency(operatingMode: RouterOperatingMode)
   const localDiag = getLocalLlmDiagnostics();
   const localDetail = localDiag.activeModelId
     ? `Local model '${localDiag.activeModelId}' is in state '${localDiag.lifecycleState}'${localDiag.lastError ? ` (${localDiag.lastError})` : ""}`
-    : `No local GGUF model installed in .aether-models/ (runtime state: ${localDiag.lifecycleState})`;
+    : "No self-hosted local inference endpoint is configured";
 
   if (operatingMode === "offline") {
     return {
-      summary: `No local generative LLM is ready in Offline mode. ${localDetail}. Install/initialize a local GGUF model in AI Models & Smart Router, load Browser WebLLM, or configure Ollama.`,
+      summary: `No local generative LLM is ready in Offline mode. ${localDetail}. Configure a self-hosted Ollama or OpenAI-compatible localhost server in Plugins & APIs.`,
       missingItems: [
-        "Local GGUF model (llama.cpp in AI Models & Smart Router)",
-        "Browser WebLLM (load weights in AI Models & Smart Router)",
         "Ollama localhost server (OLLAMA_BASE_URL or Plugins & APIs)",
+        "Self-hosted OpenAI-compatible local endpoint (LLAMA_CPP_BASE_URL or Plugins & APIs)",
       ],
     };
   }
@@ -692,9 +691,8 @@ export function describeMissingLlmDependency(operatingMode: RouterOperatingMode)
   return {
     summary: `No active generative LLM is ready. ${localDetail} and no Cloud LLM API key is configured.`,
     missingItems: [
-      "Local GGUF model (llama.cpp in AI Models & Smart Router)",
       "Cloud LLM API key (GEMINI_API_KEY or OpenAI/Anthropic/Groq/OpenRouter/DeepSeek in Plugins & APIs)",
-      "OR Browser WebLLM / Ollama",
+      "OR self-hosted Ollama / OpenAI-compatible endpoint",
     ],
   };
 }

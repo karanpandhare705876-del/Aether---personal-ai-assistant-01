@@ -2122,8 +2122,22 @@ function synthesizeGeneralAnswer(
     analysis.normalizedPrompt
   );
   const relaxedHits = isComparisonQuery ? [] : searchUniversalKnowledge(subject, 2);
-  if (relaxedHits.length > 0 && relaxedHits[0].score >= 0.06) {
-    const hit = relaxedHits[0];
+  const queryTerms = subject
+    .toLowerCase()
+    .replace(/[^a-z0-9\u0900-\u097f\s]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 4 && !/^(what|does|this|that|with|from|into|during|about|explain|which|where)$/.test(w));
+  const bestHit = relaxedHits[0];
+  const bestHay = bestHit
+    ? `${bestHit.entry.title} ${bestHit.entry.domain} ${bestHit.entry.tags.join(" ")} ${bestHit.entry.content}`.toLowerCase()
+    : "";
+  const termMatchCount = queryTerms.filter((t) => bestHay.includes(t)).length;
+  if (
+    bestHit &&
+    bestHit.score >= 0.42 &&
+    (queryTerms.length === 0 || termMatchCount >= 1)
+  ) {
+    const hit = bestHit;
     if (isHin) {
       return {
         content: `**${hit.entry.title}** (${hit.entry.domain}) ke context mein main point ye hai:\n\n${hit.entry.content}\n\n_(Source: ${hit.entry.citation})_`,

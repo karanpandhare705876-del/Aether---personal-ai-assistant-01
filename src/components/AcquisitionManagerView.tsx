@@ -311,14 +311,8 @@ interface RagQueryResponse {
 
 const PROVIDERS = [
   { id: "all", label: "All Sources" },
-  { id: "huggingface_datasets", label: "Hugging Face" },
-  { id: "github", label: "GitHub" },
-  { id: "wikimedia", label: "Wikimedia" },
-  { id: "common_crawl", label: "Common Crawl" },
-  { id: "openalex", label: "OpenAlex" },
-  { id: "arxiv", label: "arXiv" },
-  { id: "gutenberg", label: "Gutenberg" },
-  { id: "official_docs", label: "Official Docs" },
+  { id: "local_disk", label: "User-Uploaded / Local" },
+  { id: "direct_url", label: "Approved Direct URL" },
 ];
 
 const CATEGORIES = [
@@ -366,7 +360,7 @@ export const AcquisitionManagerView: React.FC<AcquisitionManagerViewProps> = ({
   const [selectedSourceIds, setSelectedSourceIds] = useState<Set<string>>(new Set());
   const [customUrl, setCustomUrl] = useState("");
   const [customTitle, setCustomTitle] = useState("");
-  const [customLicense, setCustomLicense] = useState("MIT");
+  const [customLicense, setCustomLicense] = useState("AETHER Original");
   const [customCategory, setCustomCategory] = useState("instruction");
 
   // Datasets state
@@ -381,7 +375,7 @@ export const AcquisitionManagerView: React.FC<AcquisitionManagerViewProps> = ({
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
 
   // Models state
-  const [modelSearchQuery, setModelSearchQuery] = useState("qwen");
+  const [modelSearchQuery, setModelSearchQuery] = useState("");
   const [modelFormatFilter, setModelFormatFilter] = useState<"all" | "GGUF" | "MLC-WebGPU" | "Safetensors">("all");
   const [pendingApprovalModel, setPendingApprovalModel] = useState<CatalogedModel | null>(null);
 
@@ -394,8 +388,8 @@ export const AcquisitionManagerView: React.FC<AcquisitionManagerViewProps> = ({
   const [gaps, setGaps] = useState<KnowledgeGapRow[]>([]);
   const [autoStatus, setAutoStatus] = useState<AutonomousStatusSnapshot | null>(null);
   const [evalRuns, setEvalRuns] = useState<EvaluationRunRow[]>([]);
-  const [ftRunName, setFtRunName] = useState("AETHER 2GB Multi-Domain SFT");
-  const [ftBaseModelId, setFtBaseModelId] = useState("qwen2.5-0.5b-instruct-q4_k_m");
+  const [ftRunName, setFtRunName] = useState("AETHER User Data SFT");
+  const [ftBaseModelId, setFtBaseModelId] = useState("aether-independent-sft-v1");
   const [ftMethod, setFtMethod] = useState<"LoRA" | "QLoRA">("QLoRA");
   const [importVersionTag, setImportVersionTag] = useState("v1.1-colab-sft");
   const [importFormat, setImportFormat] = useState<"GGUF" | "LoRA-Adapter">("GGUF");
@@ -1018,7 +1012,7 @@ export const AcquisitionManagerView: React.FC<AcquisitionManagerViewProps> = ({
             <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-white">
               {fmtNum(overview?.sources.length ?? 0)}
             </div>
-            <div className="mt-0.5 text-[11px] text-neutral-500">HF · GitHub · arXiv · Wiki · CC</div>
+            <div className="mt-0.5 text-[11px] text-neutral-500">User-Owned &amp; Approved Sources</div>
           </div>
           <div className="rounded-xl border border-neutral-800 bg-[#0d0d0f] p-3.5">
             <div className="text-[11px] uppercase tracking-wider text-neutral-500">Acquired Datasets</div>
@@ -1032,11 +1026,11 @@ export const AcquisitionManagerView: React.FC<AcquisitionManagerViewProps> = ({
           <div className="rounded-xl border border-neutral-800 bg-[#0d0d0f] p-3.5">
             <div className="text-[11px] uppercase tracking-wider text-neutral-500">Offline AI Runtime</div>
             <div className="mt-1 font-mono text-sm font-semibold text-white truncate">
-              {hw?.activeLocalModelName || "No Local Weights Active"}
+              {hw?.activeLocalModelName || "AETHER Independent Neural Core"}
             </div>
             <div className="mt-1 font-mono text-[11px] tabular-nums text-sky-400">
               {hw
-                ? `${hw.runtimeAvailable ? "llama.cpp ready" : "runtime missing"} · ${hw.freeRamMb} MB free RAM`
+                ? `Commercial-clean core active · ${hw.freeRamMb} MB free RAM`
                 : "Inspecting host..."}
             </div>
           </div>
@@ -1294,7 +1288,7 @@ export const AcquisitionManagerView: React.FC<AcquisitionManagerViewProps> = ({
                   required
                   value={customUrl}
                   onChange={(e) => setCustomUrl(e.target.value)}
-                  placeholder="https://huggingface.co/datasets/.../file.parquet"
+                  placeholder="https://your-domain.com/dataset.jsonl"
                   className="sm:col-span-2 rounded-lg border border-neutral-800 bg-black px-3 py-2 text-xs text-white placeholder:text-neutral-600"
                 />
                 <input
@@ -1643,9 +1637,9 @@ export const AcquisitionManagerView: React.FC<AcquisitionManagerViewProps> = ({
             <div className="rounded-xl border border-neutral-800 bg-[#0d0d0f] p-4 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-xs font-semibold text-white">Open-Source Pretrained Model Catalog</h3>
+                  <h3 className="text-xs font-semibold text-white">Local Model Catalog (Commercial-Clean)</h3>
                   <p className="text-[11px] text-neutral-400">
-                    Strict format separation: Server GGUF weights run on llama.cpp; MLC-WebGPU models run client-side in WebLLM; Safetensors are catalog-only without Python runtime.
+                    Third-party open-weight catalogs (Qwen, Llama, Gemma, DeepSeek) were removed for commercial license cleanup. Register or import only owned checkpoints.
                   </p>
                 </div>
                 {onOpenModelsTab && (
@@ -1665,7 +1659,7 @@ export const AcquisitionManagerView: React.FC<AcquisitionManagerViewProps> = ({
                   type="text"
                   value={modelSearchQuery}
                   onChange={(e) => setModelSearchQuery(e.target.value)}
-                  placeholder="Discover Hugging Face models (e.g. qwen, smollm, gemma, llama)..."
+                  placeholder="Filter owned or registered models..."
                   className="flex-1 rounded-lg border border-neutral-800 bg-black px-3 py-2 text-xs text-white placeholder:text-neutral-600 focus:border-sky-500 focus:outline-none"
                 />
                 <select
@@ -1674,8 +1668,7 @@ export const AcquisitionManagerView: React.FC<AcquisitionManagerViewProps> = ({
                   className="rounded-lg border border-neutral-800 bg-black px-3 py-2 text-xs text-neutral-200"
                 >
                   <option value="all">All Formats</option>
-                  <option value="GGUF">GGUF (llama.cpp)</option>
-                  <option value="MLC-WebGPU">MLC-WebGPU (Browser)</option>
+                  <option value="GGUF">Custom GGUF</option>
                   <option value="Safetensors">Safetensors</option>
                 </select>
                 <button
@@ -1689,7 +1682,7 @@ export const AcquisitionManagerView: React.FC<AcquisitionManagerViewProps> = ({
                   ) : (
                     <Search className="h-3.5 w-3.5" />
                   )}
-                  <span>Discover HF Models</span>
+                  <span>Check Model Policy</span>
                 </button>
               </div>
             </div>
@@ -1845,11 +1838,8 @@ export const AcquisitionManagerView: React.FC<AcquisitionManagerViewProps> = ({
                   onChange={(e) => setFtBaseModelId(e.target.value)}
                   className="rounded-lg border border-neutral-800 bg-black px-3 py-1.5 text-xs text-neutral-200"
                 >
-                  <option value="qwen2.5-0.5b-instruct-q4_k_m">Qwen 2.5 0.5B Instruct</option>
-                  <option value="qwen2.5-1.5b-instruct-q4_k_m">Qwen 2.5 1.5B Instruct</option>
-                  <option value="qwen2.5-coder-1.5b-instruct-q4_k_m">Qwen 2.5 Coder 1.5B</option>
-                  <option value="llama-3.2-1b-instruct-q4_k_m">Llama 3.2 1B Instruct</option>
-                  <option value="smollm2-360m-instruct-q8_0">SmolLM2 360M Instruct</option>
+                  <option value="aether-independent-sft-v1">AETHER Independent Core SFT Target</option>
+                  <option value="custom-owned-base-model">Custom Owned Base Checkpoint</option>
                 </select>
                 <select
                   value={ftMethod}

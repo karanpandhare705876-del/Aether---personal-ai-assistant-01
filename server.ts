@@ -210,6 +210,7 @@ import {
 import {
   deleteDatasetRecordById,
   getOpenDatasetById,
+  listDatasetInventoryFiles,
   listDatasetQualityStats,
   listDatasetRecordsByDataset,
   listEvaluationRuns,
@@ -228,6 +229,13 @@ import {
   startFineTuningRun,
 } from "./server/fineTuningPipeline.ts";
 import { answerWithSelfAnsweringEngine } from "./server/selfAnsweringEngine.ts";
+import {
+  downloadAndProcessCuratedDatasets,
+  getKnowledgePipelineReport,
+  inspectAndIndexNewDownloadedDatasets,
+  inspectDownloadedDatasets,
+  runOpenSourceKnowledgePipeline,
+} from "./server/openSourceKnowledgePipeline.ts";
 import {
   getAutonomousAcquisitionStatus,
   initializeAutonomousAcquisitionScheduler,
@@ -4201,8 +4209,9 @@ async function createApp(): Promise<express.Express> {
 
   app.post("/api/acquisition/self-answer", async (req, res) => {
     try {
-      const { query, allowLocalLlm, allowCloudLlm, strictOffline, recordGapIfUnfound } = req.body as {
+      const { query, history, allowLocalLlm, allowCloudLlm, strictOffline, recordGapIfUnfound } = req.body as {
         query?: string;
+        history?: Array<{ role: "user" | "assistant"; content: string }>;
         allowLocalLlm?: boolean;
         allowCloudLlm?: boolean;
         strictOffline?: boolean;
@@ -4210,6 +4219,7 @@ async function createApp(): Promise<express.Express> {
       };
       const out = await answerWithSelfAnsweringEngine({
         query: query || "",
+        history,
         allowLocalLlm,
         allowCloudLlm,
         strictOffline,
@@ -4218,6 +4228,60 @@ async function createApp(): Promise<express.Express> {
       res.json({ ok: true, ...out });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "Self-answering failed." });
+    }
+  });
+
+  app.get("/api/acquisition/pipeline/inventory", (_req, res) => {
+    res.json({ ok: true, files: listDatasetInventoryFiles(500) });
+  });
+
+  app.post("/api/acquisition/pipeline/inspect", async (req, res) => {
+    try {
+      const { extraDirs } = (req.body ?? {}) as { extraDirs?: string[] };
+      const files = await inspectDownloadedDatasets({ extraDirs });
+      res.json({ ok: true, count: files.length, files });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "Dataset inspection failed." });
+    }
+  });
+
+  app.post("/api/acquisition/pipeline/run", async (req, res) => {
+    try {
+      const { extraDirs, forceReindex } = (req.body ?? {}) as {
+        extraDirs?: string[];
+        forceReindex?: boolean;
+      };
+      const report = await runOpenSourceKnowledgePipeline({ extraDirs, forceReindex });
+      res.json({ ok: true, report });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "Pipeline execution failed." });
+    }
+  });
+
+  app.get("/api/acquisition/pipeline/report", (_req, res) => {
+    try {
+      const report = getKnowledgePipelineReport();
+      res.json({ ok: true, report });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "Pipeline report failed." });
+    }
+  });
+
+  app.post("/api/acquisition/pipeline/download-curated", async (req, res) => {
+    try {
+      const { maxDatasets, includeLargeShards, sourceIds } = (req.body ?? {}) as {
+        maxDatasets?: number;
+        includeLargeShards?: boolean;
+        sourceIds?: string[];
+      };
+      const out = await downloadAndProcessCuratedDatasets({
+        maxDatasets,
+        includeLargeShards,
+        sourceIds,
+      });
+      res.json({ ok: true, ...out });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "Curated dataset ingestion failed." });
     }
   });
 
@@ -4390,6 +4454,7 @@ async function createApp(): Promise<express.Express> {
   startProactiveScheduler();
   void bootstrapLocalLlmOnStartup();
   void recoverAcquisitionQueueOnStartup();
+  void inspectAndIndexNewDownloadedDatasets().catch(() => {});
 
   if (IS_PROD) {
     const distDir = path.resolve(process.cwd(), "dist");

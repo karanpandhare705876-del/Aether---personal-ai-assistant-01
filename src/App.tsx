@@ -1793,7 +1793,7 @@ export default function App() {
               builtMemoryContext ? `Shared Memory:\n${builtMemoryContext}` : "",
               knowledgeContext ? `Knowledge Base Matches:\n${knowledgeContext}` : "",
               feedbackGuidance ? `Quality Guidance:\n${feedbackGuidance}` : "",
-              "Runtime: Browser WebGPU (WebLLM) local inference.",
+              "Runtime: Browser WebGPU local inference.",
             ]
               .filter(Boolean)
               .join("\n\n");
@@ -1839,10 +1839,10 @@ export default function App() {
           if (isCurrentRequest()) {
             patchAssistant((m) => ({
               ...m,
-              activeProvider: "webllm",
-              activeProviderName: "Browser WebLLM (WebGPU Local)",
+              activeProvider: "builtin",
+              activeProviderName: "AETHER Local WebGPU",
               activeModel: webResult.modelId,
-              runtime: "WebGPU (WebLLM)",
+              runtime: "WebGPU Local",
               operatingMode,
               usedFallback: false,
               fallbackReason: undefined,
@@ -1851,8 +1851,8 @@ export default function App() {
               reasoningMeta: preparedReasoning ?? m.reasoningMeta,
               enginesUsed:
                 preparedEngines.length > 0
-                  ? [...new Set([...preparedEngines, "WebLLM-WebGPU"])]
-                  : ["WebLLM-WebGPU", "AETHER Central Brain"],
+                  ? [...new Set([...preparedEngines, "AETHER Central Brain"])]
+                  : ["AETHER Central Brain"],
             }));
             performanceManager.recordTotalStream(performance.now() - startedPerf);
           }

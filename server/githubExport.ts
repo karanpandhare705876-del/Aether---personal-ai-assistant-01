@@ -189,7 +189,7 @@ export async function buildFullGithubSourceZipBuffer(
     runtime: "node>=22",
     exportedAt: new Date().toISOString(),
     fileCount: addedPaths.length + 2,
-    enginesSupported: ["webllm-webgpu", "ollama", "llama_cpp", "gemini", "openai", "anthropic"],
+    enginesSupported: ["aether-neural-core", "ollama", "llama_cpp", "gemini", "openai", "anthropic"],
     secretsExcluded: true,
   };
 

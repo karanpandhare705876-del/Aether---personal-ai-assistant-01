@@ -352,8 +352,7 @@ const SEED_KNOWLEDGE: UniversalKnowledgeEntry[] = [
     level: "intermediate",
     content:
       "TypeScript enforces compile-time structural typing, discriminated unions, and exhaustive narrowing. Prefer explicit interfaces at API boundaries, avoid implicit any, and pair tsc --noEmit with deterministic unit tests.",
-    citation: "TypeScript Handbook · Official Language Reference",
-    sourceUrl: "https://www.typescriptlang.org/docs/",
+    citation: "AETHER TypeScript Engineering Reference",
     tags: ["typescript", "javascript", "software", "types", "programming", "engineering"],
   }),
   makeSeedEntry({

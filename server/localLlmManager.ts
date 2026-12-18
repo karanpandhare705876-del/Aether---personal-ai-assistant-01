@@ -194,123 +194,7 @@ export interface LocalLlmDiagnosticsReport {
   models: LocalModelView[];
 }
 
-export const LOCAL_MODEL_CATALOG: LocalModelCatalogEntry[] = [
-  {
-    id: "qwen2.5-1.5b-instruct-q4_k_m",
-    name: "Qwen 2.5 1.5B Instruct (Q4_K_M)",
-    family: "Qwen",
-    parameterCount: "1.5B",
-    quantization: "Q4_K_M",
-    format: "GGUF",
-    runtime: "llama.cpp",
-    repoId: "Qwen/Qwen2.5-1.5B-Instruct-GGUF",
-    fileName: "qwen2.5-1.5b-instruct-q4_k_m.gguf",
-    downloadUrl:
-      "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
-    expectedBytes: 1117320736,
-    expectedSha256: "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
-    license: "Apache-2.0",
-    licenseUrl: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/blob/main/LICENSE",
-    contextWindow: 4096,
-    minRamMb: 1800,
-    recommendedRamMb: 2800,
-    capabilities: ["General Reasoning", "Multilingual / Hinglish", "Coding", "Instruction Following"],
-    description:
-      "Balanced open-weight model with strong English, Hinglish, Hindi, and coding generation in ~1.04 GB.",
-  },
-  {
-    id: "qwen2.5-0.5b-instruct-q4_k_m",
-    name: "Qwen 2.5 0.5B Instruct (Q4_K_M)",
-    family: "Qwen",
-    parameterCount: "0.5B",
-    quantization: "Q4_K_M",
-    format: "GGUF",
-    runtime: "llama.cpp",
-    repoId: "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
-    fileName: "qwen2.5-0.5b-instruct-q4_k_m.gguf",
-    downloadUrl:
-      "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
-    expectedBytes: 491400032,
-    expectedSha256: "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db",
-    license: "Apache-2.0",
-    licenseUrl: "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/blob/main/LICENSE",
-    contextWindow: 4096,
-    minRamMb: 900,
-    recommendedRamMb: 1500,
-    capabilities: ["Fast CPU Inference", "Multilingual / Hinglish", "Low-RAM Safe"],
-    description:
-      "Ultra-fast 469 MB model built for constrained 2–4 GB RAM hardware and instant CPU responses.",
-  },
-  {
-    id: "qwen2.5-coder-1.5b-instruct-q4_k_m",
-    name: "Qwen 2.5 Coder 1.5B Instruct (Q4_K_M)",
-    family: "Qwen",
-    parameterCount: "1.5B",
-    quantization: "Q4_K_M",
-    format: "GGUF",
-    runtime: "llama.cpp",
-    repoId: "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF",
-    fileName: "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
-    downloadUrl:
-      "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
-    expectedBytes: 1117320768,
-    expectedSha256: "cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046",
-    license: "Apache-2.0",
-    licenseUrl: "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/blob/main/LICENSE",
-    contextWindow: 4096,
-    minRamMb: 1800,
-    recommendedRamMb: 2800,
-    capabilities: ["Code Generation", "Debugging", "Python / JS / TS", "Technical Explanations"],
-    description:
-      "Code-specialized Qwen 2.5 model tuned for programming explanations, syntax accuracy, and algorithms.",
-  },
-  {
-    id: "llama-3.2-1b-instruct-q4_k_m",
-    name: "Llama 3.2 1B Instruct (Q4_K_M)",
-    family: "Llama",
-    parameterCount: "1B",
-    quantization: "Q4_K_M",
-    format: "GGUF",
-    runtime: "llama.cpp",
-    repoId: "bartowski/Llama-3.2-1B-Instruct-GGUF",
-    fileName: "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
-    downloadUrl:
-      "https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf",
-    expectedBytes: 807694464,
-    expectedSha256: "6f85a640a97cf2bf5b8e764087b1e83da0fdb51d7c9fab7d0fece9385611df83",
-    license: "Llama 3.2 Community License",
-    licenseUrl: "https://huggingface.co/meta-llama/Llama-3.2-1B-Instruct/blob/main/LICENSE.txt",
-    contextWindow: 4096,
-    minRamMb: 1400,
-    recommendedRamMb: 2200,
-    capabilities: ["Conversational Chat", "Summarization", "Q&A"],
-    description:
-      "Meta's compact 1B instruction-tuned Llama 3.2 model in 770 MB Q4_K_M quantization.",
-  },
-  {
-    id: "smollm2-360m-instruct-q8_0",
-    name: "SmolLM2 360M Instruct (Q8_0)",
-    family: "SmolLM",
-    parameterCount: "360M",
-    quantization: "Q8_0",
-    format: "GGUF",
-    runtime: "llama.cpp",
-    repoId: "HuggingFaceTB/SmolLM2-360M-Instruct-GGUF",
-    fileName: "smollm2-360m-instruct-q8_0.gguf",
-    downloadUrl:
-      "https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/resolve/main/smollm2-360m-instruct-q8_0.gguf",
-    expectedBytes: 386404992,
-    expectedSha256: "48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201",
-    license: "Apache-2.0",
-    licenseUrl: "https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF",
-    contextWindow: 2048,
-    minRamMb: 700,
-    recommendedRamMb: 1200,
-    capabilities: ["Ultra-Light", "Edge / Mobile Companion", "Fast Response"],
-    description:
-      "HuggingFace SmolLM2 360M high-precision Q8_0 model (368 MB) for very tight memory environments.",
-  },
-];
+export const LOCAL_MODEL_CATALOG: LocalModelCatalogEntry[] = [];
 
 const DEFAULT_LOCAL_MODEL_CATALOG: LocalModelCatalogEntry[] = LOCAL_MODEL_CATALOG;
 
@@ -330,32 +214,28 @@ function loadLocalManifestFromDisk(): {
   try {
     if (fs.existsSync(manifestPath)) {
       const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as LocalManifestDisk;
-      if (Array.isArray(parsed.models) && parsed.models.length > 0) {
+      if (Array.isArray(parsed.models)) {
         return {
-          manifestVersion: parsed.manifestVersion || "1.0.0",
-          releaseVersion: parsed.runtime?.version || "b13382",
-          archiveUrl:
-            parsed.runtime?.archiveUrl ||
-            "https://github.com/ggml-org/llama.cpp/releases/download/b13382/llama-b13382-bin-ubuntu-x64.tar.gz",
+          manifestVersion: parsed.manifestVersion || "2.0.0",
+          releaseVersion: parsed.runtime?.version || "2.0.0",
+          archiveUrl: parsed.runtime?.archiveUrl || "",
           models: parsed.models,
         };
       }
     }
   } catch {
-    // Fall back safely to bundled catalog if manifest is malformed
+    // Fall back safely to empty commercial-clean catalog
   }
   return {
-    manifestVersion: "1.0.0-bundled",
-    releaseVersion: "b13382",
-    archiveUrl:
-      "https://github.com/ggml-org/llama.cpp/releases/download/b13382/llama-b13382-bin-ubuntu-x64.tar.gz",
+    manifestVersion: "2.0.0-clean",
+    releaseVersion: "2.0.0",
+    archiveUrl: "",
     models: DEFAULT_LOCAL_MODEL_CATALOG,
   };
 }
 
 const LOADED_MANIFEST = loadLocalManifestFromDisk();
 const LOCAL_MANIFEST_VERSION = LOADED_MANIFEST.manifestVersion;
-// Sync catalog entries from manifest if present
 if (LOADED_MANIFEST.models !== DEFAULT_LOCAL_MODEL_CATALOG) {
   LOCAL_MODEL_CATALOG.splice(0, LOCAL_MODEL_CATALOG.length, ...LOADED_MANIFEST.models);
 }
@@ -374,18 +254,9 @@ const CURRENT_SCHEMA_VERSION = 2;
 const LLAMA_CPP_RELEASE_VERSION = LOADED_MANIFEST.releaseVersion;
 const LLAMA_CPP_LINUX_X64_ARCHIVE_URL = LOADED_MANIFEST.archiveUrl;
 
-const ALLOWED_DOWNLOAD_HOSTS = new Set([
-  "huggingface.co",
-  "cdn-lfs.huggingface.co",
-  "cdn-lfs-us-1.huggingface.co",
-  "cdn-lfs-eu-1.huggingface.co",
-]);
+const ALLOWED_DOWNLOAD_HOSTS = new Set<string>();
 
-const ALLOWED_RUNTIME_DOWNLOAD_HOSTS = new Set([
-  "github.com",
-  "objects.githubusercontent.com",
-  "release-assets.githubusercontent.com",
-]);
+const ALLOWED_RUNTIME_DOWNLOAD_HOSTS = new Set<string>();
 
 function getModelsBaseDir(): string {
   return process.env.AETHER_MODELS_DIR?.trim()
@@ -659,6 +530,16 @@ export async function installLlamaCppRuntime(options?: {
         alreadyInstalled: true,
       };
     }
+  }
+
+  if (!LLAMA_CPP_LINUX_X64_ARCHIVE_URL) {
+    return {
+      ok: false,
+      runtimePath: null,
+      version: null,
+      error:
+        "Automated third-party runtime downloader (llama.cpp) was removed during AETHER commercial license cleanup. Connect your own local inference endpoint or API integration instead.",
+    };
   }
 
   const parsedUrl = new URL(LLAMA_CPP_LINUX_X64_ARCHIVE_URL);

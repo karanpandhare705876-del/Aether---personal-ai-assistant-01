@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync, backup } from "node:sqlite";
+import { cosineSimilarity } from "./semanticEmbeddings.ts";
 
 export interface MigrationRecord {
   version: number;
@@ -337,6 +338,38 @@ export interface DbEvaluationRunRow {
   hallucinationRate: number;
   resultsJson: string;
   createdAt: number;
+}
+
+export interface DbDatasetInventoryFileRow {
+  id: string;
+  filePath: string;
+  fileName: string;
+  folderGroup: string;
+  detectedFormat: string;
+  magicSignature: string;
+  sizeBytes: number;
+  detectedLanguagesJson: string;
+  contentPreview: string;
+  status: "indexed" | "pending" | "unsupported" | "failed" | "corrupted" | "skipped_duplicate";
+  datasetId: string | null;
+  extractedRecords: number;
+  indexedChunks: number;
+  license: string;
+  errorReason: string | null;
+  fileSha256: string;
+  fileMtimeMs: number;
+  lastInspectedAt: number;
+}
+
+export interface EnrichedDatasetRecord extends DbDatasetRecordRow {
+  datasetTitle: string;
+  datasetLicense: string;
+  datasetUrl: string;
+  datasetSource: string;
+  datasetVersion: string;
+  datasetAttribution: string;
+  ftsRank?: number;
+  semanticScore?: number;
 }
 
 interface MigrationDefinition {
@@ -768,6 +801,34 @@ const MIGRATIONS: MigrationDefinition[] = [
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_eval_runs_created ON evaluation_runs(created_at DESC);
+    `,
+  },
+  {
+    version: 5,
+    name: "005_knowledge_pipeline_inventory",
+    sql: `
+      CREATE TABLE IF NOT EXISTS dataset_inventory_files (
+        id TEXT PRIMARY KEY,
+        file_path TEXT UNIQUE NOT NULL,
+        file_name TEXT NOT NULL,
+        folder_group TEXT NOT NULL DEFAULT 'datasets',
+        detected_format TEXT NOT NULL,
+        magic_signature TEXT NOT NULL DEFAULT '',
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        detected_languages_json TEXT NOT NULL DEFAULT '[]',
+        content_preview TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL,
+        dataset_id TEXT,
+        extracted_records INTEGER NOT NULL DEFAULT 0,
+        indexed_chunks INTEGER NOT NULL DEFAULT 0,
+        license TEXT NOT NULL DEFAULT 'unknown',
+        error_reason TEXT,
+        file_sha256 TEXT NOT NULL DEFAULT '',
+        file_mtime_ms INTEGER NOT NULL DEFAULT 0,
+        last_inspected_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_inventory_status ON dataset_inventory_files(status, last_inspected_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_inventory_sha ON dataset_inventory_files(file_sha256);
     `,
   },
 ];
@@ -2417,6 +2478,7 @@ export function getDatabaseStatusSnapshot(): DatabaseStatusSnapshot {
       "fine_tune_runs",
       "model_versions",
       "evaluation_runs",
+      "dataset_inventory_files",
     ];
     const tableCounts: Record<string, number> = {};
     for (const tbl of tables) {
@@ -3047,28 +3109,20 @@ export function listDatasetRecordsByDataset(
 export function searchDatasetRecordsFts(
   tokens: string[],
   limit = 20
-): Array<
-  DbDatasetRecordRow & {
-    datasetTitle: string;
-    datasetLicense: string;
-    datasetUrl: string;
-    datasetSource: string;
-    datasetVersion: string;
-    datasetAttribution: string;
-  }
-> {
+): EnrichedDatasetRecord[] {
   const cleanTokens = tokens
-    .map((t) => t.replace(/[^a-zA-Z0-9_\u0900-\u097F-]/g, "").trim())
+    .map((t) => t.replace(/[^\p{L}\p{N}_-]/gu, "").trim())
     .filter((t) => t.length >= 2)
-    .slice(0, 8);
+    .slice(0, 16);
   if (cleanTokens.length === 0) return [];
   try {
     const db = getAetherDatabase();
     const ftsQuery = cleanTokens.map((t) => `"${t}"`).join(" OR ");
-    const safeLimit = Math.min(40, Math.max(1, limit));
+    const safeLimit = Math.min(60, Math.max(1, limit));
     const rows = db
       .prepare(
         `SELECT dr.*,
+                bm25(dataset_records_fts) AS fts_rank,
                 od.title AS dataset_title,
                 od.license AS dataset_license,
                 od.source_url AS dataset_url,
@@ -3109,10 +3163,257 @@ export function searchDatasetRecordsFts(
       datasetSource: String(r.dataset_source || "open_source"),
       datasetVersion: String(r.dataset_version || "1.0"),
       datasetAttribution: String(r.dataset_attribution || ""),
+      ftsRank: typeof r.fts_rank === "number" ? r.fts_rank : Number(r.fts_rank ?? 0),
     }));
   } catch (err) {
     lastDbError = err instanceof Error ? err.message : String(err);
     return [];
+  }
+}
+
+export function searchDatasetRecordsSemanticCandidates(
+  queryVector: number[],
+  options?: {
+    limit?: number;
+    minScore?: number;
+    excludeIds?: Set<string>;
+    maxScan?: number;
+  }
+): EnrichedDatasetRecord[] {
+  if (!Array.isArray(queryVector) || queryVector.length === 0) return [];
+  try {
+    const db = getAetherDatabase();
+    const maxScan = Math.min(8000, Math.max(100, options?.maxScan ?? 3500));
+    const limit = Math.min(40, Math.max(1, options?.limit ?? 12));
+    const minScore = options?.minScore ?? 0.16;
+
+    const rows = db
+      .prepare(
+        `SELECT dr.*,
+                od.title AS dataset_title,
+                od.license AS dataset_license,
+                od.source_url AS dataset_url,
+                od.source_provider AS dataset_source,
+                od.version AS dataset_version,
+                od.license_restrictions AS dataset_attribution
+         FROM dataset_records dr
+         JOIN open_datasets od ON od.id = dr.dataset_id
+         WHERE od.status != 'deleted'
+           AND od.status != 'duplicate'
+           AND od.duplicate_of IS NULL
+           AND dr.quality_score >= 0.35
+         ORDER BY dr.quality_score DESC, dr.created_at DESC
+         LIMIT ?`
+      )
+      .all(maxScan) as Array<Record<string, unknown>>;
+
+    const scored: Array<{ score: number; row: EnrichedDatasetRecord }> = [];
+    for (const r of rows) {
+      const id = String(r.id);
+      if (options?.excludeIds?.has(id)) continue;
+      let recVec: number[] = [];
+      try {
+        recVec = JSON.parse(String(r.vector_json || "[]")) as number[];
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(recVec) || recVec.length === 0) continue;
+      const sim = cosineSimilarity(queryVector, recVec);
+      if (sim < minScore) continue;
+      scored.push({
+        score: sim,
+        row: {
+          id,
+          datasetId: String(r.dataset_id),
+          recordIndex: Number(r.record_index ?? 0),
+          category: String(r.category),
+          title: String(r.title),
+          instruction: String(r.instruction || ""),
+          inputText: String(r.input_text || ""),
+          outputText: String(r.output_text || ""),
+          contentText: String(r.content_text),
+          language: String(r.language || "en"),
+          qualityScore: Number(r.quality_score ?? 0.8),
+          contentHash: String(r.content_hash),
+          metadataJson: String(r.metadata_json || "{}"),
+          vectorJson: String(r.vector_json || "[]"),
+          createdAt: Number(r.created_at ?? 0),
+          datasetTitle: String(r.dataset_title || "Open Dataset"),
+          datasetLicense: String(r.dataset_license || "unknown"),
+          datasetUrl: String(r.dataset_url || ""),
+          datasetSource: String(r.dataset_source || "open_source"),
+          datasetVersion: String(r.dataset_version || "1.0"),
+          datasetAttribution: String(r.dataset_attribution || ""),
+          semanticScore: Number(sim.toFixed(4)),
+        },
+      });
+    }
+    scored.sort((a, b) => b.score - a.score);
+    return scored.slice(0, limit).map((s) => s.row);
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return [];
+  }
+}
+
+export function getDatasetRecordNeighbors(
+  datasetId: string,
+  recordIndex: number
+): { prev?: DbDatasetRecordRow; next?: DbDatasetRecordRow } {
+  try {
+    const db = getAetherDatabase();
+    const rows = db
+      .prepare(
+        `SELECT * FROM dataset_records
+         WHERE dataset_id = ? AND record_index IN (?, ?)
+         ORDER BY record_index ASC`
+      )
+      .all(datasetId, recordIndex - 1, recordIndex + 1) as Array<Record<string, unknown>>;
+    const mapRow = (r: Record<string, unknown>): DbDatasetRecordRow => ({
+      id: String(r.id),
+      datasetId: String(r.dataset_id),
+      recordIndex: Number(r.record_index ?? 0),
+      category: String(r.category),
+      title: String(r.title),
+      instruction: String(r.instruction || ""),
+      inputText: String(r.input_text || ""),
+      outputText: String(r.output_text || ""),
+      contentText: String(r.content_text),
+      language: String(r.language || "en"),
+      qualityScore: Number(r.quality_score ?? 0.8),
+      contentHash: String(r.content_hash),
+      metadataJson: String(r.metadata_json || "{}"),
+      vectorJson: String(r.vector_json || "[]"),
+      createdAt: Number(r.created_at ?? 0),
+    });
+    const out: { prev?: DbDatasetRecordRow; next?: DbDatasetRecordRow } = {};
+    for (const r of rows) {
+      const mapped = mapRow(r);
+      if (mapped.recordIndex === recordIndex - 1) out.prev = mapped;
+      else if (mapped.recordIndex === recordIndex + 1) out.next = mapped;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function upsertDatasetInventoryFile(row: DbDatasetInventoryFileRow): boolean {
+  try {
+    const db = getAetherDatabase();
+    db.prepare(
+      `INSERT INTO dataset_inventory_files (
+        id, file_path, file_name, folder_group, detected_format, magic_signature,
+        size_bytes, detected_languages_json, content_preview, status, dataset_id,
+        extracted_records, indexed_chunks, license, error_reason, file_sha256,
+        file_mtime_ms, last_inspected_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(file_path) DO UPDATE SET
+        file_name = excluded.file_name,
+        folder_group = excluded.folder_group,
+        detected_format = excluded.detected_format,
+        magic_signature = excluded.magic_signature,
+        size_bytes = excluded.size_bytes,
+        detected_languages_json = excluded.detected_languages_json,
+        content_preview = excluded.content_preview,
+        status = excluded.status,
+        dataset_id = excluded.dataset_id,
+        extracted_records = excluded.extracted_records,
+        indexed_chunks = excluded.indexed_chunks,
+        license = excluded.license,
+        error_reason = excluded.error_reason,
+        file_sha256 = excluded.file_sha256,
+        file_mtime_ms = excluded.file_mtime_ms,
+        last_inspected_at = excluded.last_inspected_at`
+    ).run(
+      row.id,
+      row.filePath,
+      row.fileName,
+      row.folderGroup,
+      row.detectedFormat,
+      row.magicSignature,
+      row.sizeBytes,
+      row.detectedLanguagesJson,
+      row.contentPreview.slice(0, 600),
+      row.status,
+      row.datasetId,
+      row.extractedRecords,
+      row.indexedChunks,
+      row.license,
+      row.errorReason ? row.errorReason.slice(0, 500) : null,
+      row.fileSha256,
+      row.fileMtimeMs,
+      row.lastInspectedAt
+    );
+    return true;
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return false;
+  }
+}
+
+export function listDatasetInventoryFiles(limit = 300): DbDatasetInventoryFileRow[] {
+  try {
+    const db = getAetherDatabase();
+    const safeLimit = Math.min(500, Math.max(1, limit));
+    const rows = db
+      .prepare("SELECT * FROM dataset_inventory_files ORDER BY last_inspected_at DESC LIMIT ?")
+      .all(safeLimit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      filePath: String(r.file_path),
+      fileName: String(r.file_name),
+      folderGroup: String(r.folder_group || "datasets"),
+      detectedFormat: String(r.detected_format || "unknown"),
+      magicSignature: String(r.magic_signature || ""),
+      sizeBytes: Number(r.size_bytes ?? 0),
+      detectedLanguagesJson: String(r.detected_languages_json || "[]"),
+      contentPreview: String(r.content_preview || ""),
+      status: String(r.status || "failed") as DbDatasetInventoryFileRow["status"],
+      datasetId: r.dataset_id ? String(r.dataset_id) : null,
+      extractedRecords: Number(r.extracted_records ?? 0),
+      indexedChunks: Number(r.indexed_chunks ?? 0),
+      license: String(r.license || "unknown"),
+      errorReason: r.error_reason ? String(r.error_reason) : null,
+      fileSha256: String(r.file_sha256 || ""),
+      fileMtimeMs: Number(r.file_mtime_ms ?? 0),
+      lastInspectedAt: Number(r.last_inspected_at ?? 0),
+    }));
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return [];
+  }
+}
+
+export function getDatasetInventoryFileByPath(filePath: string): DbDatasetInventoryFileRow | null {
+  try {
+    const db = getAetherDatabase();
+    const r = db
+      .prepare("SELECT * FROM dataset_inventory_files WHERE file_path = ?")
+      .get(filePath) as Record<string, unknown> | undefined;
+    if (!r) return null;
+    return {
+      id: String(r.id),
+      filePath: String(r.file_path),
+      fileName: String(r.file_name),
+      folderGroup: String(r.folder_group || "datasets"),
+      detectedFormat: String(r.detected_format || "unknown"),
+      magicSignature: String(r.magic_signature || ""),
+      sizeBytes: Number(r.size_bytes ?? 0),
+      detectedLanguagesJson: String(r.detected_languages_json || "[]"),
+      contentPreview: String(r.content_preview || ""),
+      status: String(r.status || "failed") as DbDatasetInventoryFileRow["status"],
+      datasetId: r.dataset_id ? String(r.dataset_id) : null,
+      extractedRecords: Number(r.extracted_records ?? 0),
+      indexedChunks: Number(r.indexed_chunks ?? 0),
+      license: String(r.license || "unknown"),
+      errorReason: r.error_reason ? String(r.error_reason) : null,
+      fileSha256: String(r.file_sha256 || ""),
+      fileMtimeMs: Number(r.file_mtime_ms ?? 0),
+      lastInspectedAt: Number(r.last_inspected_at ?? 0),
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -3242,6 +3543,21 @@ export function listAcquisitionModels(formatFilter?: string): DbAcquisitionModel
   } catch (err) {
     lastDbError = err instanceof Error ? err.message : String(err);
     return [];
+  }
+}
+
+export function clearAcquisitionCatalogEntries(): { clearedSources: number; clearedModels: number } {
+  try {
+    const db = getAetherDatabase();
+    const srcInfo = db.prepare("DELETE FROM acquisition_sources").run();
+    const modInfo = db.prepare("DELETE FROM acquisition_models").run();
+    return {
+      clearedSources: Number(srcInfo.changes ?? 0),
+      clearedModels: Number(modInfo.changes ?? 0),
+    };
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return { clearedSources: 0, clearedModels: 0 };
   }
 }
 

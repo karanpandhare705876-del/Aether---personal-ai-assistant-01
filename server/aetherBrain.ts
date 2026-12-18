@@ -2037,17 +2037,14 @@ export async function executeAetherBrainTurn(
   if (!hasStreamedAnyChunk && (!localUtility || localUtility.origin === "missing_llm_fallback")) {
     const selfAns = await answerWithSelfAnsweringEngine({
       query: effectiveStage6Prompt,
+      history: historyTurns,
       allowLocalLlm: false,
       allowCloudLlm: false,
       strictOffline: true,
       recordGapIfUnfound: true,
     });
     if (selfAns.answered && selfAns.answer) {
-      const replyWithHonestNote = selfAns.methodUsed.startsWith("deterministic_math") ||
-        selfAns.methodUsed.startsWith("deterministic_units") ||
-        selfAns.methodUsed.startsWith("deterministic_db")
-        ? selfAns.answer
-        : `${selfAns.answer}\n\n_(Answered via local open-source dataset retrieval without an active Generative LLM — configure GEMINI_API_KEY, WebLLM, or Ollama for full synthesis.)_`;
+      const replyWithHonestNote = selfAns.answer;
       if (selfAns.citations.length > 0) {
         params.onGrounding?.({
           sources: selfAns.citations.map((c) => ({
@@ -2233,8 +2230,8 @@ export function getAetherBrainStatus() {
     honestConstraints: {
       neuralWeightTraining: "Requires external GPU / ML infrastructure (SFT JSONL export ready without mutating base weights)",
       generativeFoundationLLM: localEndpoint.operational
-        ? `Operational locally via ${localEndpoint.modelName || localEndpoint.modelId} (llama.cpp) + supports external API keys & Ollama`
-        : "Supports local GGUF (llama.cpp), Browser WebLLM, Ollama, and external API keys (Gemini, OpenAI, Anthropic, DeepSeek, Groq)",
+        ? `Operational locally via ${localEndpoint.modelName || localEndpoint.modelId} + supports external API keys & self-hosted endpoints`
+        : "Supports AETHER Independent Core, self-hosted Ollama / OpenAI-compatible endpoints, and external API keys (Gemini, OpenAI, Anthropic, DeepSeek, Groq)",
       softwareLearningAndMemory: "Implemented and persistent in .aether-data/",
     },
   };

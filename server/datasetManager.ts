@@ -4,7 +4,6 @@ import path from "node:path";
 import readline from "node:readline";
 import { Readable } from "node:stream";
 import zlib from "node:zlib";
-import { asyncBufferFromFile, parquetMetadataAsync, parquetReadObjects } from "hyparquet";
 import JSZip from "jszip";
 import {
   classifyDatasetCategory,
@@ -37,10 +36,10 @@ import {
   upsertOpenDataset,
 } from "./database.ts";
 import { detectPromptInjection, recordSecurityAudit, redactSensitiveTokens } from "./safetyGuardian.ts";
+import { computeMultilingualEmbedding, detectTextLanguageDetailed } from "./semanticEmbeddings.ts";
 import { validatePublicHttpUrl } from "./webSearch.ts";
 
 const BATCH_SIZE = 200;
-const PARQUET_BATCH_SIZE = 250;
 const MAX_SINGLE_FILE_BYTES = 250 * 1024 * 1024; // 250 MB safety limit per downloaded dataset file
 const MAX_ZIP_UNCOMPRESSED_BYTES = 128 * 1024 * 1024;
 const MAX_RECORDS_PER_DATASET = 50_000;
@@ -286,37 +285,223 @@ export function estimateDatasetStorageFit(estimatedBytes: number): {
   };
 }
 
-function computeOfflineHashVector(text: string, dims = 128): number[] {
-  const vec = new Array<number>(dims).fill(0);
-  const tokens = text
-    .toLowerCase()
-    .replace(/[^a-z0-9\u0900-\u097f\s]/g, " ")
-    .split(/\s+/)
-    .filter((w) => w.length >= 2)
-    .slice(0, 120);
-  for (const tok of tokens) {
-    let h = 2166136261;
-    for (let i = 0; i < tok.length; i++) {
-      h ^= tok.charCodeAt(i);
-      h = Math.imul(h, 16777619);
-    }
-    const idx = Math.abs(h) % dims;
-    vec[idx] += 1;
+export function isCorruptedTextRecord(text: string): { corrupted: boolean; reason?: string } {
+  if (!text || !text.trim()) {
+    return { corrupted: true, reason: "empty_text" };
   }
-  const norm = Math.sqrt(vec.reduce((acc, v) => acc + v * v, 0));
-  if (norm === 0) return vec;
-  return vec.map((v) => Number((v / norm).toFixed(4)));
+  if (text.includes("\0")) {
+    return { corrupted: true, reason: "null_bytes" };
+  }
+  const len = text.length;
+  let replacementCount = 0;
+  let controlCount = 0;
+  let readableCount = 0;
+  const sampleLen = Math.min(len, 4000);
+  for (let i = 0; i < sampleLen; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 0xfffd) {
+      replacementCount++;
+    } else if (
+      (code >= 0x00 && code <= 0x08) ||
+      code === 0x0b ||
+      code === 0x0c ||
+      (code >= 0x0e && code <= 0x1f) ||
+      code === 0x7f
+    ) {
+      controlCount++;
+    } else if (
+      (code >= 0x30 && code <= 0x39) ||
+      (code >= 0x41 && code <= 0x5a) ||
+      (code >= 0x61 && code <= 0x7a) ||
+      code >= 0x00c0
+    ) {
+      readableCount++;
+    }
+  }
+  if (replacementCount / sampleLen > 0.03) {
+    return { corrupted: true, reason: "excessive_utf8_replacement_chars" };
+  }
+  if (controlCount / sampleLen > 0.04) {
+    return { corrupted: true, reason: "binary_control_noise" };
+  }
+  if (sampleLen >= 32 && readableCount / sampleLen < 0.25) {
+    return { corrupted: true, reason: "non_textual_noise" };
+  }
+  return { corrupted: false };
 }
 
-function detectLanguageSimple(text: string): string {
-  if (/[\u0900-\u097F]/.test(text)) return "hi";
-  if (/[\u4E00-\u9FFF]/.test(text)) return "zh";
-  if (/[\u3040-\u30FF]/.test(text)) return "ja";
-  if (/[\u0600-\u06FF]/.test(text)) return "ar";
-  return "en";
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const n = Number(dec);
+      return Number.isFinite(n) && n > 0 && n < 0x10ffff ? String.fromCodePoint(n) : " ";
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
+      const n = Number.parseInt(hex, 16);
+      return Number.isFinite(n) && n > 0 && n < 0x10ffff ? String.fromCodePoint(n) : " ";
+    });
 }
 
-function inspectSafetyBufferForMalware(buf: Buffer, fileName: string): { safe: boolean; reason?: string } {
+export function extractStructuredHtmlText(html: string): { title: string; text: string } {
+  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const title = titleMatch ? decodeHtmlEntities(titleMatch[1].replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim() : "";
+
+  let cleaned = html
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<(script|style|noscript|svg|canvas|template|iframe)[^>]*>[\s\S]*?<\/\1>/gi, "\n");
+
+  // Preserve headings as Markdown-style sections so chunking keeps document structure
+  for (let level = 1; level <= 6; level++) {
+    const prefix = "#".repeat(level);
+    const re = new RegExp(`<h${level}[^>]*>([\\s\\S]*?)<\\/h${level}>`, "gi");
+    cleaned = cleaned.replace(re, (_m, inner) => {
+      const h = decodeHtmlEntities(String(inner).replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
+      return h ? `\n\n${prefix} ${h}\n\n` : "\n\n";
+    });
+  }
+
+  cleaned = cleaned
+    .replace(/<(?:br|hr)\s*\/?>/gi, "\n")
+    .replace(/<\/(?:p|div|section|article|main|header|footer|aside|li|tr|dt|dd|blockquote|pre)>/gi, "\n\n")
+    .replace(/<(?:li)[^>]*>/gi, "\n- ")
+    .replace(/<t[dh][^>]*>/gi, " | ")
+    .replace(/<[^>]+>/g, " ");
+
+  const decoded = decodeHtmlEntities(cleaned)
+    .replace(/\r\n/g, "\n")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  return { title, text: decoded };
+}
+
+export interface DocumentChunkItem {
+  title: string;
+  parentDocumentId: string;
+  parentTitle: string;
+  sectionHeading: string;
+  chunkIndex: number;
+  totalChunks: number;
+  content: string;
+}
+
+export function chunkStructuredDocument(
+  docTitle: string,
+  rawText: string,
+  opts?: { targetChars?: number; overlapChars?: number; maxChunks?: number }
+): DocumentChunkItem[] {
+  const targetChars = opts?.targetChars ?? 1100;
+  const overlapChars = opts?.overlapChars ?? 160;
+  const maxChunks = opts?.maxChunks ?? 2000;
+  const parentTitle = docTitle.trim() || "Document";
+  const parentDocumentId = `doc-${crypto.createHash("sha256").update(parentTitle).digest("hex").slice(0, 10)}`;
+
+  const clean = rawText.replace(/\r\n/g, "\n").replace(/\0/g, "").trim();
+  if (!clean) return [];
+
+  const blocks = clean
+    .split(/\n{2,}/)
+    .map((b) => b.trim())
+    .filter(Boolean);
+
+  interface SectionBlock {
+    heading: string;
+    body: string;
+  }
+
+  const sectionBlocks: SectionBlock[] = [];
+  let currentHeading = parentTitle;
+  for (const blk of blocks) {
+    const lines = blk.split("\n");
+    const firstLine = lines[0]?.trim() || "";
+    const mdHeading = firstLine.match(/^(#{1,6})\s+(.+)$/);
+    if (mdHeading) {
+      currentHeading = mdHeading[2].trim().slice(0, 140);
+      const rest = lines.slice(1).join("\n").trim();
+      if (rest) {
+        sectionBlocks.push({ heading: currentHeading, body: rest });
+      }
+    } else {
+      sectionBlocks.push({ heading: currentHeading, body: blk });
+    }
+  }
+
+  const rawChunks: Array<{ heading: string; content: string }> = [];
+  let acc = "";
+  let accHeading = parentTitle;
+
+  const pushOversizedText = (heading: string, bigText: string) => {
+    const sentences = bigText.split(/(?<=[.!?।])\s+/);
+    let buf = "";
+    for (const sent of sentences) {
+      if (buf.length + sent.length > targetChars && buf.length >= 220) {
+        rawChunks.push({ heading, content: buf.trim() });
+        const tail = buf.slice(Math.max(0, buf.length - overlapChars)).trim();
+        buf = tail ? `${tail} ${sent}` : sent;
+      } else {
+        buf = buf ? `${buf} ${sent}` : sent;
+      }
+      if (rawChunks.length >= maxChunks) break;
+    }
+    if (buf.trim().length >= 20 && rawChunks.length < maxChunks) {
+      rawChunks.push({ heading, content: buf.trim() });
+    }
+  };
+
+  for (const sb of sectionBlocks) {
+    if (rawChunks.length >= maxChunks) break;
+    const headingChanged = sb.heading !== accHeading && acc.length >= 220;
+    if (headingChanged) {
+      rawChunks.push({ heading: accHeading, content: acc.trim() });
+      acc = "";
+    }
+    accHeading = sb.heading;
+
+    if (sb.body.length > targetChars * 1.25) {
+      if (acc.trim().length >= 120) {
+        rawChunks.push({ heading: accHeading, content: acc.trim() });
+        acc = "";
+      }
+      pushOversizedText(sb.heading, sb.body);
+      continue;
+    }
+
+    if (acc.length + sb.body.length > targetChars && acc.length >= 240) {
+      rawChunks.push({ heading: accHeading, content: acc.trim() });
+      const tail = acc.slice(Math.max(0, acc.length - overlapChars)).trim();
+      acc = tail ? `${tail}\n\n${sb.body}` : sb.body;
+    } else {
+      acc = acc ? `${acc}\n\n${sb.body}` : sb.body;
+    }
+  }
+
+  if (acc.trim().length >= 20 && rawChunks.length < maxChunks) {
+    rawChunks.push({ heading: accHeading, content: acc.trim() });
+  }
+
+  const totalChunks = rawChunks.length;
+  return rawChunks.map((ch, idx) => ({
+    title:
+      ch.heading && ch.heading !== parentTitle
+        ? `${parentTitle} — ${ch.heading}${totalChunks > 1 ? ` (${idx + 1}/${totalChunks})` : ""}`
+        : `${parentTitle}${totalChunks > 1 ? ` · Part ${idx + 1}/${totalChunks}` : ""}`,
+    parentDocumentId,
+    parentTitle,
+    sectionHeading: ch.heading,
+    chunkIndex: idx,
+    totalChunks,
+    content: ch.content,
+  }));
+}
+
+export function inspectSafetyBufferForMalware(buf: Buffer, fileName: string): { safe: boolean; reason?: string } {
   const lower = fileName.toLowerCase();
   if (/\.(exe|dll|so|dylib|bat|cmd|msi|appimage|deb|rpm|scr|vbs|ps1)$/i.test(lower)) {
     return { safe: false, reason: `Unsafe executable extension rejected: ${fileName}` };
@@ -343,7 +528,7 @@ function inspectSafetyBufferForMalware(buf: Buffer, fileName: string): { safe: b
   return { safe: true };
 }
 
-function computeFileSha256(filePath: string): Promise<string> {
+export function computeFileSha256(filePath: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const hash = crypto.createHash("sha256");
     const stream = fs.createReadStream(filePath);
@@ -353,7 +538,7 @@ function computeFileSha256(filePath: string): Promise<string> {
   });
 }
 
-function safeResolveInDir(baseDir: string, fileName: string): string {
+export function safeResolveInDir(baseDir: string, fileName: string): string {
   const clean = path.basename(fileName).replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 140) || "dataset.bin";
   const resolved = path.resolve(baseDir, clean);
   if (!resolved.startsWith(baseDir + path.sep)) {
@@ -386,7 +571,7 @@ function parseCsvLine(line: string): string[] {
   return cells;
 }
 
-interface NormalizedExtractionCandidate {
+export interface NormalizedExtractionCandidate {
   title: string;
   instruction: string;
   inputText: string;
@@ -583,8 +768,16 @@ function buildRecordRow(
   index: number,
   cand: NormalizedExtractionCandidate
 ): DbDatasetRecordRow | null {
+  const rawCheck = isCorruptedTextRecord(cand.contentText);
+  if (rawCheck.corrupted) {
+    return null;
+  }
   const cleanOutput = stripLicenseMetadataFromContent(cand.outputText);
   const cleanContent = stripLicenseMetadataFromContent(cand.contentText);
+  const cleanCheck = isCorruptedTextRecord(cleanContent);
+  if (cleanCheck.corrupted) {
+    return null;
+  }
   if (
     isRefusalOrLowQualityBoilerplate(cleanOutput || cleanContent, Boolean(cleanOutput)) ||
     isRefusalOrLowQualityBoilerplate(cleanContent, false)
@@ -608,6 +801,7 @@ function buildRecordRow(
         Math.min(0.15, cleanContent.length / 2000)
     ).toFixed(3)
   );
+  const detectedLanguage = detectTextLanguageDetailed(`${cand.title} ${cleanContent}`);
   return {
     id: `drec-${dataset.id.slice(-8)}-${index}-${contentHash.slice(0, 8)}`,
     datasetId: dataset.id,
@@ -618,19 +812,20 @@ function buildRecordRow(
     inputText: cand.inputText,
     outputText: cleanOutput,
     contentText: cleanContent,
-    language: detectLanguageSimple(cleanContent),
+    language: detectedLanguage,
     qualityScore,
     contentHash,
     metadataJson: JSON.stringify({
       ...(cand.metadata ?? {}),
       datasetName: dataset.title,
       datasetSource: dataset.sourceProvider,
+      sourceUrl: dataset.sourceUrl,
       version: dataset.version,
       license: dataset.license,
       attribution: dataset.licenseRestrictions,
       domain: dataset.category,
     }),
-    vectorJson: JSON.stringify(computeOfflineHashVector(`${cand.title} ${cleanContent}`)),
+    vectorJson: JSON.stringify(computeMultilingualEmbedding(`${cand.title} ${cand.instruction} ${cleanContent}`)),
     createdAt: Date.now(),
   };
 }
@@ -655,7 +850,7 @@ async function checkAcquisitionUrlAllowed(rawUrl: string): Promise<{ allowed: bo
   return validatePublicHttpUrl(rawUrl);
 }
 
-async function streamExtractDatasetFile(
+export async function streamExtractDatasetFile(
   dataset: DbOpenDatasetRow,
   filePath: string
 ): Promise<{
@@ -663,6 +858,7 @@ async function streamExtractDatasetFile(
   duplicatesSkipped: number;
   rejectedRecords: number;
   fineTuneJsonlPath: string;
+  unsupportedEntries: Array<{ entryName: string; reason: string }>;
 }> {
   const dirs = getAcquisitionDirs();
   clearDatasetRecordsForDataset(dataset.id);
@@ -672,6 +868,7 @@ async function streamExtractDatasetFile(
   let extractedRecords = 0;
   let duplicatesSkipped = 0;
   let rejectedRecords = 0;
+  const unsupportedEntries: Array<{ entryName: string; reason: string }> = [];
   let batch: DbDatasetRecordRow[] = [];
   let recordIdx = 0;
 
@@ -724,14 +921,249 @@ async function streamExtractDatasetFile(
       return;
     }
     if (recordIdx >= MAX_RECORDS_PER_DATASET) return;
-    const row = buildRecordRow(dataset, recordIdx++, cand);
+    const row = buildRecordRow(dataset, recordIdx, cand);
     if (!row) {
       rejectedRecords++;
       return;
     }
+    recordIdx++;
     batch.push(row);
     if (batch.length >= BATCH_SIZE) {
       flushBatch();
+    }
+  };
+
+  const emitChunkedTextDocument = (docTitle: string, rawText: string, sourceFileName: string) => {
+    const chunks = chunkStructuredDocument(docTitle, rawText);
+    const baseRecordIdx = recordIdx;
+    for (const ch of chunks) {
+      if (recordIdx >= MAX_RECORDS_PER_DATASET) break;
+      const myIdx = baseRecordIdx + ch.chunkIndex;
+      pushCandidate({
+        title: ch.title,
+        instruction: `Explain ${ch.sectionHeading || ch.parentTitle}`,
+        inputText: sourceFileName,
+        outputText: ch.content,
+        contentText: ch.content,
+        metadata: {
+          sourceFile: sourceFileName,
+          parentDocumentId: ch.parentDocumentId,
+          parentTitle: ch.parentTitle,
+          sectionHeading: ch.sectionHeading,
+          chunkIndex: ch.chunkIndex,
+          totalChunks: ch.totalChunks,
+          prevRecordIndex: ch.chunkIndex > 0 ? myIdx - 1 : null,
+          nextRecordIndex: ch.chunkIndex + 1 < ch.totalChunks ? myIdx + 1 : null,
+        },
+      });
+    }
+  };
+
+  const extractNormalizedListFromJsonValue = (parsed: unknown, sourceTitle: string) => {
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (item && typeof item === "object") {
+          const rec = (item as { row?: unknown }).row && typeof (item as { row?: unknown }).row === "object"
+            ? ((item as { row: Record<string, unknown> }).row)
+            : (item as Record<string, unknown>);
+          pushCandidate(normalizeStructuredObject(rec, sourceTitle, recordIdx));
+        }
+      }
+      return;
+    }
+    if (parsed && typeof parsed === "object") {
+      const obj = parsed as Record<string, unknown>;
+      const queryObj = obj.query as Record<string, unknown> | undefined;
+      if (queryObj && queryObj.pages && typeof queryObj.pages === "object") {
+        for (const page of Object.values(queryObj.pages as Record<string, Record<string, unknown>>)) {
+          if (!page || typeof page !== "object") continue;
+          const pageTitle = String(page.title || sourceTitle);
+          const extract = String(page.extract || "").trim();
+          const fullUrl = String(page.fullurl || dataset.sourceUrl);
+          if (extract.length > 1400) {
+            emitChunkedTextDocument(pageTitle, extract, fullUrl);
+          } else if (extract.length >= 20) {
+            pushCandidate({
+              title: pageTitle,
+              instruction: `Explain ${pageTitle}`,
+              inputText: fullUrl,
+              outputText: extract,
+              contentText: `${pageTitle}\n${extract}`,
+              metadata: { sourceUrl: fullUrl, pageId: page.pageid },
+            });
+          }
+        }
+      } else if (Array.isArray(obj.data)) {
+        for (const item of obj.data) {
+          if (item && typeof item === "object") {
+            pushCandidate(normalizeStructuredObject(item as Record<string, unknown>, sourceTitle, recordIdx));
+          }
+        }
+      } else if (Array.isArray(obj.rows)) {
+        for (const item of obj.rows) {
+          if (item && typeof item === "object") {
+            const rec = (item as { row?: unknown }).row && typeof (item as { row?: unknown }).row === "object"
+              ? ((item as { row: Record<string, unknown> }).row)
+              : (item as Record<string, unknown>);
+            pushCandidate(normalizeStructuredObject(rec, sourceTitle, recordIdx));
+          }
+        }
+      } else {
+        pushCandidate(normalizeStructuredObject(obj, sourceTitle, recordIdx));
+      }
+    }
+  };
+
+  const extractTextOrXmlOrHtml = (docTitle: string, content: string, fmtHint: string, sourceFileName: string) => {
+    const clean = content.replace(/\r\n/g, "\n").trim();
+    if (!clean) return;
+    if (fmtHint === "html" || fmtHint === "htm" || /<!doctype html|<html[\s>]/i.test(clean.slice(0, 600))) {
+      const htmlParsed = extractStructuredHtmlText(clean);
+      const resolvedTitle = htmlParsed.title || docTitle;
+      if (htmlParsed.text.length >= 20) {
+        emitChunkedTextDocument(resolvedTitle, htmlParsed.text, sourceFileName);
+      } else {
+        rejectedRecords++;
+      }
+      return;
+    }
+    if (clean.includes("<entry>") && clean.includes("<feed")) {
+      const entries = [...clean.matchAll(/<entry>([\s\S]*?)<\/entry>/gi)];
+      for (const m of entries) {
+        const title = (m[1].match(/<title>([\s\S]*?)<\/title>/i)?.[1] || docTitle)
+          .replace(/\s+/g, " ")
+          .trim();
+        const summary = (m[1].match(/<summary>([\s\S]*?)<\/summary>/i)?.[1] || "")
+          .replace(/\s+/g, " ")
+          .trim();
+        pushCandidate({
+          title,
+          instruction: `Explain the research paper: ${title}`,
+          inputText: sourceFileName,
+          outputText: summary,
+          contentText: `${title}\n${summary}`,
+          metadata: { sourceFile: sourceFileName },
+        });
+      }
+      return;
+    }
+    if (fmtHint === "xml") {
+      const stripped = decodeHtmlEntities(clean.replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
+      emitChunkedTextDocument(docTitle, stripped, sourceFileName);
+      return;
+    }
+    emitChunkedTextDocument(docTitle, clean, sourceFileName);
+  };
+
+  const extractZipBuffer = async (zipBuf: Buffer, zipLabel: string, depth: number) => {
+    if (depth > 2) {
+      unsupportedEntries.push({ entryName: zipLabel, reason: "nested_zip_depth_limit_exceeded" });
+      return;
+    }
+    const zip = await JSZip.loadAsync(zipBuf);
+    let cumulativeBytes = 0;
+    const entries = Object.values(zip.files).slice(0, 300);
+    for (const entry of entries) {
+      if (entry.dir) continue;
+      const unsafeName = (
+        (entry as unknown as { unsafeOriginalName?: string }).unsafeOriginalName || entry.name
+      ).replace(/\\/g, "/");
+      const normName = entry.name.replace(/\\/g, "/");
+      if (
+        unsafeName.includes("..") ||
+        normName.includes("..") ||
+        unsafeName.includes("\0") ||
+        normName.includes("\0") ||
+        path.isAbsolute(unsafeName) ||
+        path.isAbsolute(normName)
+      ) {
+        rejectedRecords++;
+        unsupportedEntries.push({ entryName: normName, reason: "blocked_zip_slip_path_traversal" });
+        recordSecurityAudit({
+          category: "action_gate",
+          severity: "high",
+          target: `${dataset.title}:${normName}`,
+          decision: "blocked",
+          reason: "Zip-slip path traversal archive entry rejected.",
+        });
+        continue;
+      }
+      const entryBuf = await entry.async("nodebuffer");
+      cumulativeBytes += entryBuf.byteLength;
+      if (cumulativeBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
+        throw new Error("ZIP archive exceeded 128 MB uncompressed safety limit (zip-bomb protection).");
+      }
+      const safeCheck = inspectSafetyBufferForMalware(entryBuf, normName);
+      if (!safeCheck.safe) {
+        rejectedRecords++;
+        unsupportedEntries.push({ entryName: normName, reason: safeCheck.reason || "unsafe_binary" });
+        continue;
+      }
+
+      if (/\.zip$/i.test(normName)) {
+        await extractZipBuffer(entryBuf, normName, depth + 1);
+        continue;
+      }
+
+      if (/\.(png|jpg|jpeg|gif|webp|bmp|ico|pdf|docx|xlsx|pptx|mp3|mp4|wav|bin|sqlite|db|woff2?|ttf|otf)$/i.test(normName)) {
+        unsupportedEntries.push({
+          entryName: normName,
+          reason: `unsupported_binary_or_media_extension (${path.extname(normName) || "unknown"})`,
+        });
+        continue;
+      }
+
+      if (!/\.(txt|md|markdown|rst|json|jsonl|ndjson|csv|tsv|html|htm|xml)$/i.test(normName)) {
+        // Check if readable UTF-8 text; otherwise explicitly record as unsupported
+        const sampleCheck = isCorruptedTextRecord(entryBuf.subarray(0, 512).toString("utf8"));
+        if (sampleCheck.corrupted) {
+          unsupportedEntries.push({
+            entryName: normName,
+            reason: `unsupported_entry_format (${sampleCheck.reason || "binary"})`,
+          });
+          continue;
+        }
+      }
+
+      const text = entryBuf.toString("utf8");
+      const baseName = path.basename(normName);
+      if (/\.jsonl$|\.ndjson$/i.test(normName)) {
+        for (const line of text.split(/\r?\n/)) {
+          if (!line.trim()) continue;
+          try {
+            const obj = JSON.parse(line) as Record<string, unknown>;
+            pushCandidate(normalizeStructuredObject(obj, baseName, recordIdx));
+          } catch {
+            rejectedRecords++;
+          }
+        }
+      } else if (/\.json$/i.test(normName)) {
+        try {
+          const parsed = JSON.parse(text) as unknown;
+          extractNormalizedListFromJsonValue(parsed, baseName);
+        } catch {
+          rejectedRecords++;
+        }
+      } else if (/\.csv$|\.tsv$/i.test(normName)) {
+        const isTsv = /\.tsv$/i.test(normName);
+        const lines = text.split(/\r?\n/).filter((l) => l.trim());
+        if (lines.length >= 2) {
+          const headers = (isTsv ? lines[0].split("\t") : parseCsvLine(lines[0])).map((h) => h.trim().toLowerCase());
+          for (let i = 1; i < lines.length; i++) {
+            const cells = isTsv ? lines[i].split("\t") : parseCsvLine(lines[i]);
+            const obj: Record<string, unknown> = {};
+            headers.forEach((h, idx) => {
+              obj[h || `col_${idx}`] = cells[idx] ?? "";
+            });
+            pushCandidate(normalizeStructuredObject(obj, baseName, recordIdx));
+          }
+        }
+      } else if (/\.html?$|\.xml$/i.test(normName)) {
+        const ext = path.extname(normName).replace(".", "").toLowerCase();
+        extractTextOrXmlOrHtml(baseName, text, ext, normName);
+      } else {
+        extractTextOrXmlOrHtml(baseName, text, "txt", normName);
+      }
     }
   };
 
@@ -758,178 +1190,44 @@ async function streamExtractDatasetFile(
     }
 
     if (fmt === "parquet") {
-      const asyncBuf = await asyncBufferFromFile(filePath);
-      const meta = await parquetMetadataAsync(asyncBuf);
-      const totalRows = Number(meta.num_rows ?? 0);
-      const cap = Math.min(totalRows, MAX_RECORDS_PER_DATASET);
-      for (let start = 0; start < cap; start += PARQUET_BATCH_SIZE) {
-        const end = Math.min(cap, start + PARQUET_BATCH_SIZE);
-        const rows = (await parquetReadObjects({
-          file: asyncBuf,
-          rowStart: start,
-          rowEnd: end,
-        })) as Array<Record<string, unknown>>;
-        for (const obj of rows) {
-          pushCandidate(normalizeStructuredObject(obj, dataset.title, recordIdx));
-        }
-        flushBatch();
-      }
+      throw new Error(
+        "Parquet dataset ingestion (third-party hyparquet / HuggingFace shards) was removed during commercial license cleanup. Provide JSON, JSONL, CSV, TXT, MD, HTML, XML, or ZIP files."
+      );
     } else if (fmt === "zip") {
       const zipBuf = fs.readFileSync(filePath);
-      const zip = await JSZip.loadAsync(zipBuf);
-      let cumulativeBytes = 0;
-      const entries = Object.values(zip.files).slice(0, 200);
-      for (const entry of entries) {
-        if (entry.dir) continue;
-        const unsafeName = (
-          (entry as unknown as { unsafeOriginalName?: string }).unsafeOriginalName || entry.name
-        ).replace(/\\/g, "/");
-        const normName = entry.name.replace(/\\/g, "/");
-        if (
-          unsafeName.includes("..") ||
-          normName.includes("..") ||
-          unsafeName.includes("\0") ||
-          normName.includes("\0") ||
-          path.isAbsolute(unsafeName) ||
-          path.isAbsolute(normName)
-        ) {
-          rejectedRecords++;
-          recordSecurityAudit({
-            category: "action_gate",
-            severity: "high",
-            target: `${dataset.title}:${normName}`,
-            decision: "blocked",
-            reason: "Zip-slip path traversal archive entry rejected.",
-          });
-          continue;
-        }
-        const entryBuf = await entry.async("nodebuffer");
-        cumulativeBytes += entryBuf.byteLength;
-        if (cumulativeBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
-          throw new Error("ZIP archive exceeded 128 MB uncompressed safety limit (zip-bomb protection).");
-        }
-        const safeCheck = inspectSafetyBufferForMalware(entryBuf, normName);
-        if (!safeCheck.safe) {
-          rejectedRecords++;
-          continue;
-        }
-        if (!/\.(txt|md|json|jsonl|csv|tsv)$/i.test(normName)) continue;
-        const text = entryBuf.toString("utf8");
-        if (/\.jsonl$/i.test(normName)) {
-          for (const line of text.split(/\r?\n/)) {
-            if (!line.trim()) continue;
-            try {
-              const obj = JSON.parse(line) as Record<string, unknown>;
-              pushCandidate(normalizeStructuredObject(obj, path.basename(normName), recordIdx));
-            } catch {
-              rejectedRecords++;
-            }
-          }
-        } else if (/\.json$/i.test(normName)) {
-          try {
-            const parsed = JSON.parse(text) as unknown;
-            const list = Array.isArray(parsed) ? parsed : [parsed];
-            for (const item of list) {
-              if (item && typeof item === "object") {
-                pushCandidate(normalizeStructuredObject(item as Record<string, unknown>, path.basename(normName), recordIdx));
-              }
-            }
-          } catch {
-            rejectedRecords++;
-          }
-        } else if (/\.csv$/i.test(normName)) {
-          const lines = text.split(/\r?\n/).filter((l) => l.trim());
-          if (lines.length >= 2) {
-            const headers = parseCsvLine(lines[0]).map((h) => h.trim().toLowerCase());
-            for (let i = 1; i < lines.length; i++) {
-              const cells = parseCsvLine(lines[i]);
-              const obj: Record<string, unknown> = {};
-              headers.forEach((h, idx) => {
-                obj[h || `col_${idx}`] = cells[idx] ?? "";
-              });
-              pushCandidate(normalizeStructuredObject(obj, path.basename(normName), recordIdx));
-            }
-          }
-        } else {
-          for (let i = 0; i < text.length; i += 1800) {
-            const slice = text.slice(i, i + 1800).trim();
-            if (slice.length >= 20) {
-              pushCandidate({
-                title: `${path.basename(normName)} · Part ${Math.floor(i / 1800) + 1}`,
-                instruction: `Summarize key knowledge from ${path.basename(normName)}`,
-                inputText: "",
-                outputText: slice,
-                contentText: slice,
-              });
-            }
-          }
-        }
-      }
+      await extractZipBuffer(zipBuf, path.basename(filePath), 0);
       flushBatch();
     } else if (fmt === "json") {
       const rawJson = fs.readFileSync(filePath, "utf8");
       const parsed = JSON.parse(rawJson) as unknown;
-      // Handle Wikipedia REST summary JSON, OpenAlex single work JSON, or standard JSON arrays
-      if (Array.isArray(parsed)) {
-        for (const item of parsed) {
-          if (item && typeof item === "object") {
-            pushCandidate(normalizeStructuredObject(item as Record<string, unknown>, dataset.title, recordIdx));
-          }
-        }
-      } else if (parsed && typeof parsed === "object") {
-        const obj = parsed as Record<string, unknown>;
-        const queryObj = obj.query as Record<string, unknown> | undefined;
-        if (queryObj && queryObj.pages && typeof queryObj.pages === "object") {
-          for (const page of Object.values(queryObj.pages as Record<string, Record<string, unknown>>)) {
-            if (!page || typeof page !== "object") continue;
-            const pageTitle = String(page.title || dataset.title);
-            const extract = String(page.extract || "").trim();
-            const fullUrl = String(page.fullurl || dataset.sourceUrl);
-            if (extract.length >= 20) {
-              pushCandidate({
-                title: pageTitle,
-                instruction: `Explain ${pageTitle}`,
-                inputText: fullUrl,
-                outputText: extract,
-                contentText: `${pageTitle}\n${extract}\nSource: ${fullUrl}`,
-                metadata: { sourceUrl: fullUrl, pageId: page.pageid },
-              });
-            }
-          }
-        } else if (Array.isArray(obj.data)) {
-          for (const item of obj.data) {
-            if (item && typeof item === "object") {
-              pushCandidate(normalizeStructuredObject(item as Record<string, unknown>, dataset.title, recordIdx));
-            }
-          }
-        } else if (Array.isArray(obj.rows)) {
-          for (const item of obj.rows) {
-            if (item && typeof item === "object") {
-              pushCandidate(normalizeStructuredObject(item as Record<string, unknown>, dataset.title, recordIdx));
-            }
-          }
-        } else {
-          pushCandidate(normalizeStructuredObject(obj, dataset.title, recordIdx));
-        }
-      }
+      extractNormalizedListFromJsonValue(parsed, dataset.title);
       flushBatch();
-    } else if (fmt === "jsonl" || fmt === "gz") {
+    } else if (fmt === "jsonl" || fmt === "ndjson" || fmt === "gz") {
       const baseStream =
         fmt === "gz"
           ? fs.createReadStream(filePath).pipe(zlib.createGunzip())
           : fs.createReadStream(filePath, { encoding: "utf8" });
       const rl = readline.createInterface({ input: baseStream, crlfDelay: Infinity });
-      for await (const line of rl) {
-        if (!line.trim()) continue;
-        try {
-          const parsed = JSON.parse(line) as unknown;
-          if (parsed && typeof parsed === "object") {
-            pushCandidate(normalizeStructuredObject(parsed as Record<string, unknown>, dataset.title, recordIdx));
-          }
-        } catch {
-          rejectedRecords++;
+      const lowerName = filePath.toLowerCase();
+      if (fmt === "gz" && (lowerName.endsWith(".txt.gz") || lowerName.endsWith(".md.gz"))) {
+        const chunks: string[] = [];
+        for await (const line of rl) {
+          chunks.push(line);
         }
-        if (recordIdx >= MAX_RECORDS_PER_DATASET) break;
+        extractTextOrXmlOrHtml(dataset.title, chunks.join("\n"), "txt", path.basename(filePath));
+      } else {
+        for await (const line of rl) {
+          if (!line.trim()) continue;
+          try {
+            const parsed = JSON.parse(line) as unknown;
+            if (parsed && typeof parsed === "object") {
+              pushCandidate(normalizeStructuredObject(parsed as Record<string, unknown>, dataset.title, recordIdx));
+            }
+          } catch {
+            rejectedRecords++;
+          }
+          if (recordIdx >= MAX_RECORDS_PER_DATASET) break;
+        }
       }
       flushBatch();
     } else if (fmt === "csv" || fmt === "tsv") {
@@ -961,60 +1259,15 @@ async function streamExtractDatasetFile(
         if (recordIdx >= MAX_RECORDS_PER_DATASET) break;
       }
       flushBatch();
-    } else {
-      // TXT / MD / arXiv Atom XML
+    } else if (["txt", "md", "markdown", "rst", "html", "htm", "xml"].includes(fmt)) {
       const content = fs.readFileSync(filePath, "utf8");
-      if (content.includes("<entry>") && content.includes("<feed")) {
-        const entries = [...content.matchAll(/<entry>([\s\S]*?)<\/entry>/gi)];
-        for (const m of entries) {
-          const title = (m[1].match(/<title>([\s\S]*?)<\/title>/i)?.[1] || dataset.title)
-            .replace(/\s+/g, " ")
-            .trim();
-          const summary = (m[1].match(/<summary>([\s\S]*?)<\/summary>/i)?.[1] || "")
-            .replace(/\s+/g, " ")
-            .trim();
-          pushCandidate({
-            title,
-            instruction: `Explain the research paper: ${title}`,
-            inputText: "",
-            outputText: summary,
-            contentText: `${title}\n${summary}`,
-          });
-        }
-      } else {
-        // Stream chunk paragraphs in clean 1800-char segments
-        const clean = content.replace(/\r\n/g, "\n").trim();
-        const paragraphs = clean.split(/\n{2,}/);
-        let acc = "";
-        let partNum = 1;
-        for (const p of paragraphs) {
-          const trimmed = p.trim();
-          if (!trimmed) continue;
-          if (acc.length + trimmed.length > 1800 && acc.length >= 200) {
-            pushCandidate({
-              title: `${dataset.title} · Section ${partNum++}`,
-              instruction: `Summarize ${dataset.title} (Section ${partNum - 1})`,
-              inputText: "",
-              outputText: acc.trim(),
-              contentText: acc.trim(),
-            });
-            acc = trimmed;
-          } else {
-            acc = acc ? `${acc}\n\n${trimmed}` : trimmed;
-          }
-          if (recordIdx >= MAX_RECORDS_PER_DATASET) break;
-        }
-        if (acc.trim().length >= 20) {
-          pushCandidate({
-            title: `${dataset.title} · Section ${partNum}`,
-            instruction: `Summarize ${dataset.title} (Section ${partNum})`,
-            inputText: "",
-            outputText: acc.trim(),
-            contentText: acc.trim(),
-          });
-        }
-      }
+      extractTextOrXmlOrHtml(dataset.title, content, fmt, path.basename(filePath));
       flushBatch();
+    } else {
+      unsupportedEntries.push({
+        entryName: path.basename(filePath),
+        reason: `unsupported_dataset_format (${fmt || "unknown"})`,
+      });
     }
 
     // Write provenance metadata companion file into extracted dir
@@ -1035,6 +1288,7 @@ async function streamExtractDatasetFile(
           extractedRecords,
           duplicatesSkipped,
           rejectedRecords,
+          unsupportedEntries,
           fineTunePreparedWithoutModifyingModelWeights: true,
           extractedAt: Date.now(),
         },
@@ -1052,6 +1306,7 @@ async function streamExtractDatasetFile(
     duplicatesSkipped,
     rejectedRecords,
     fineTuneJsonlPath: fineTunePath,
+    unsupportedEntries,
   };
 }
 
@@ -1080,33 +1335,10 @@ export async function queueAndDownloadDataset(params: {
     if (row) source = fromDbSourceRow(row);
   }
 
-  let downloadUrl = (params.downloadUrl || source?.files[0]?.url || "").trim();
+  const downloadUrl = (params.downloadUrl || source?.files[0]?.url || "").trim();
   const sourceUrl = (params.sourceUrl || source?.url || downloadUrl).trim();
   if (!downloadUrl) {
     throw new Error("A permitted downloadable file URL is required.");
-  }
-  // If a deferred HF dataset points to its hub page instead of a file, resolve via datasets-server parquet API
-  if (
-    source?.sourceProvider === "huggingface_datasets" &&
-    /^https:\/\/huggingface\.co\/datasets\/[^/]+\/[^/]+\/?$/i.test(downloadUrl)
-  ) {
-    try {
-      const pqResp = await fetch(
-        `https://datasets-server.huggingface.co/parquet?dataset=${encodeURIComponent(source.externalId)}`,
-        {
-          headers: { Accept: "application/json", "User-Agent": "AETHER-Acquisition/2.0" },
-          signal: AbortSignal.timeout(8000),
-        }
-      );
-      if (pqResp.ok) {
-        const pqData = (await pqResp.json()) as { parquet_files?: Array<{ url?: string }> };
-        if (pqData.parquet_files?.[0]?.url) {
-          downloadUrl = pqData.parquet_files[0].url;
-        }
-      }
-    } catch {
-      // Keep original URL if lookup fails
-    }
   }
 
   const urlCheck = await checkAcquisitionUrlAllowed(downloadUrl);
@@ -1503,6 +1735,12 @@ export async function executeDatasetDownloadAndIngest(
     upsertOpenDataset(dataset);
 
     const extracted = await streamExtractDatasetFile(dataset, dataset.storagePath);
+    let prevMeta: Record<string, unknown> = {};
+    try {
+      prevMeta = JSON.parse(dataset.metadataJson || "{}") as Record<string, unknown>;
+    } catch {
+      prevMeta = {};
+    }
     dataset = {
       ...dataset,
       status: dupMatch ? "duplicate" : "ready",
@@ -1510,6 +1748,10 @@ export async function executeDatasetDownloadAndIngest(
       duplicatesSkipped: extracted.duplicatesSkipped,
       rejectedRecords: extracted.rejectedRecords,
       fineTuneJsonlPath: extracted.fineTuneJsonlPath,
+      metadataJson: JSON.stringify({
+        ...prevMeta,
+        unsupportedEntries: extracted.unsupportedEntries,
+      }),
       updatedAt: Date.now(),
     };
     upsertOpenDataset(dataset);
@@ -1705,6 +1947,10 @@ export async function ingestUploadedDatasetFile(params: {
     duplicatesSkipped: extracted.duplicatesSkipped,
     rejectedRecords: extracted.rejectedRecords,
     fineTuneJsonlPath: extracted.fineTuneJsonlPath,
+    metadataJson: JSON.stringify({
+      commercialAllowed: lic.commercialAllowed,
+      unsupportedEntries: extracted.unsupportedEntries,
+    }),
     updatedAt: Date.now(),
   };
   upsertOpenDataset(ds);
