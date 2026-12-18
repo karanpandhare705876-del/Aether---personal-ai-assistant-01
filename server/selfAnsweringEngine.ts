@@ -34,7 +34,24 @@ import {
   extractAnswerFromContexts,
   parseContextBlocksForExtraction,
   summarizeWithTextRank,
+  type ExtractiveContextSource,
 } from "./extractiveNlgEngine.ts";
+import { queryKnowledgeGraphContext } from "./knowledgeGraph.ts";
+import {
+  analyzeDeepNlu,
+  detectCrossSourceContradictions,
+  fuseRankedListsWithRRF,
+  rerankWithMMR,
+  runDeepReasoningPipeline,
+  trySolveDeductiveLogic,
+  trySolveInductivePattern,
+} from "./deepReasoningEngine.ts";
+import {
+  analyzeLongDocumentHierarchical,
+  tryCodingAndCsEngine,
+  tryDataAndDocumentEngine,
+  tryMathAndScienceEngine,
+} from "./specializedEngines.ts";
 
 export type SelfAnswerMethod =
   | "deterministic_math"
@@ -607,6 +624,25 @@ function retrieveRankedCitationsForQuery(
     : [];
 
   const universalHits = searchUniversalKnowledge(rawSubQuery, 8);
+  const kgCtx = queryKnowledgeGraphContext({ query: rawSubQuery, maxHops: 2, limit: 8 });
+  const kgNodeLabels = new Set(kgCtx.matchedNodes.map((m) => m.node.label.toLowerCase()));
+
+  // Reciprocal Rank Fusion (Cormack & Clarke 2009, k = 60) over FTS5 and Semantic channels
+  const rrfFused = fuseRankedListsWithRRF(
+    [
+      { name: "fts5", weight: 1.15, items: ftsHits.map((h) => h.record) },
+      { name: "semantic_vector", weight: 1.0, items: semanticHits },
+    ],
+    (r) => r.id,
+    60
+  );
+  const rrfRankBoostById = new Map<string, number>();
+  const maxRrf = rrfFused[0]?.rrfScore || 0;
+  if (maxRrf > 0) {
+    for (const entry of rrfFused) {
+      rrfRankBoostById.set(entry.item.id, (entry.rrfScore / maxRrf) * 0.05);
+    }
+  }
 
   const mergedById = new Map<
     string,
@@ -775,8 +811,11 @@ function retrieveRankedCitationsForQuery(
     const expCov = expandedTokens.length > 0 ? matchedExpanded / Math.min(expandedTokens.length, 6) : 0;
     const effectiveCov = Math.max(coreCov, Math.min(1, expCov) * 0.92);
     const ftsBonus = ftsHit ? 0.06 : 0;
+    const kgMatchBonus =
+      kgNodeLabels.size > 0 && [...kgNodeLabels].some((lbl) => hay.includes(lbl)) ? 0.03 : 0;
+    const rrfBonus = rrfRankBoostById.get(r.id) ?? 0;
     const relevanceScore = Number(
-      Math.min(1, effectiveCov * 0.60 + vecSim * 0.34 + ftsBonus).toFixed(3)
+      Math.min(1, effectiveCov * 0.58 + vecSim * 0.33 + ftsBonus + rrfBonus + kgMatchBonus).toFixed(3)
     );
 
     if (relevanceScore < 0.30 && matchedExpanded === 0) continue;
@@ -907,18 +946,25 @@ function retrieveRankedCitationsForQuery(
 }
 
 function selectDiverseCitations(citations: SelfAnswerCitation[], limit = 5): SelfAnswerCitation[] {
+  const pool = rerankWithMMR(
+    citations,
+    (c) => c.relevanceScore * 0.78 + c.qualityScore * 0.22,
+    (c) => `${c.title} ${c.snippet}`,
+    Math.max(limit * 2, 10),
+    0.72
+  );
   const chosen: SelfAnswerCitation[] = [];
   const sourceCounts = new Map<string, number>();
 
-  for (const c of citations) {
+  for (const c of pool) {
     if (chosen.length >= limit) break;
     const count = sourceCounts.get(c.sourceTitle) ?? 0;
-    if (count < 2 || citations.length <= limit) {
+    if (count < 2 || pool.length <= limit) {
       chosen.push(c);
       sourceCounts.set(c.sourceTitle, count + 1);
     }
   }
-  for (const c of citations) {
+  for (const c of pool) {
     if (chosen.length >= limit) break;
     if (!chosen.includes(c)) chosen.push(c);
   }
@@ -1223,6 +1269,159 @@ export async function answerWithSelfAnsweringEngine(params: {
     };
   }
 
+  // Specialized Mathematics & Science Engine (linear systems, calculus, combinatorics, Bayes, CIDR, physics)
+  const mathSciRes = tryMathAndScienceEngine(rawQuery);
+  if (mathSciRes && mathSciRes.matched) {
+    return {
+      answered: true,
+      methodUsed: "deterministic_math",
+      queryType: "calculation",
+      responseLanguage,
+      resolvedQuery: effectiveQuery,
+      answer: `${mathSciRes.answer}\n\n_(Verified Knowledge Entry · AETHER Deterministic Math & Science Engine · Confidence ${Math.round(mathSciRes.confidence * 100)}%)_`,
+      confidence: mathSciRes.confidence,
+      subjectId: subject.id,
+      subjectName: subject.name,
+      offlineCompliant: true,
+      usedLocalLlm: false,
+      usedCloudLlm: false,
+      retrievedCount: 0,
+      citations: [],
+      contradictionNotes: [],
+      gapLogged: false,
+      latencyMs: Date.now() - startedAt,
+    };
+  }
+
+  // Deep NLU, Ambiguity Guard & Symbolic Logical Reasoning (Deductive + Inductive)
+  const deepNlu = analyzeDeepNlu({ query: rawQuery, history: params.history });
+  if (
+    deepNlu.intent === "ambiguous_unanswerable" &&
+    (!params.history || params.history.length === 0) &&
+    deepNlu.missingInformation.some((m) => /pronoun|prior conversation turn/i.test(m)) &&
+    !params.memoryContext &&
+    !params.knowledgeContext
+  ) {
+    return {
+      answered: false,
+      methodUsed: "not_found",
+      queryType: "factual",
+      responseLanguage,
+      resolvedQuery: effectiveQuery,
+      answer:
+        responseLanguage === "hi"
+          ? `यह प्रश्न अस्पष्ट है क्योंकि आवश्यक संदर्भ गायब है: ${deepNlu.missingInformation.join(" ")} कृपया विषय का नाम स्पष्ट करें।`
+          : responseLanguage === "hinglish"
+          ? `Yeh sawal clear nahi hai kyunki yahan subject/context missing hai: ${deepNlu.missingInformation.join(" ")} Exact topic mention karo toh main turant solve karunga.`
+          : `I need clarification before answering: ${deepNlu.missingInformation.join(" ")} Please specify the subject you are referring to.`,
+      confidence: 0.15,
+      subjectId: subject.id,
+      subjectName: subject.name,
+      offlineCompliant: true,
+      usedLocalLlm: false,
+      usedCloudLlm: false,
+      retrievedCount: 0,
+      citations: [],
+      contradictionNotes: [],
+      gapLogged: false,
+      latencyMs: Date.now() - startedAt,
+    };
+  }
+
+  const deductiveRes = trySolveDeductiveLogic(rawQuery, responseLanguage);
+  if (deductiveRes && deductiveRes.solved) {
+    return {
+      answered: true,
+      methodUsed: "deterministic_exact_qa",
+      queryType: "factual",
+      responseLanguage,
+      resolvedQuery: effectiveQuery,
+      answer: `${deductiveRes.answer}\n\n**Reasoning Steps:**\n${deductiveRes.reasoningSteps.map((s, i) => `${i + 1}. ${s}`).join("\n")}\n\n_(Verified Knowledge Entry · AETHER Symbolic Deduction Engine · Confidence ${Math.round(deductiveRes.confidence * 100)}%)_`,
+      confidence: deductiveRes.confidence,
+      subjectId: subject.id,
+      subjectName: subject.name,
+      offlineCompliant: true,
+      usedLocalLlm: false,
+      usedCloudLlm: false,
+      retrievedCount: 0,
+      citations: [],
+      contradictionNotes: deductiveRes.contradictions.map((c) => c.explanation),
+      gapLogged: false,
+      latencyMs: Date.now() - startedAt,
+    };
+  }
+
+  const inductiveRes = trySolveInductivePattern(rawQuery);
+  if (inductiveRes && inductiveRes.solved) {
+    return {
+      answered: true,
+      methodUsed: "deterministic_exact_qa",
+      queryType: "calculation",
+      responseLanguage,
+      resolvedQuery: effectiveQuery,
+      answer: `${inductiveRes.answer}\n\n**Reasoning Steps:**\n${inductiveRes.reasoningSteps.map((s, i) => `${i + 1}. ${s}`).join("\n")}\n\n_(Verified Knowledge Entry · AETHER Sequence Induction Engine · Confidence ${Math.round(inductiveRes.confidence * 100)}%)_`,
+      confidence: inductiveRes.confidence,
+      subjectId: subject.id,
+      subjectName: subject.name,
+      offlineCompliant: true,
+      usedLocalLlm: false,
+      usedCloudLlm: false,
+      retrievedCount: 0,
+      citations: [],
+      contradictionNotes: [],
+      gapLogged: false,
+      latencyMs: Date.now() - startedAt,
+    };
+  }
+
+  // Structured Data Profiling (CSV / JSON) & Inline Long-Document Hierarchical QA
+  const dataDocRes = tryDataAndDocumentEngine(rawQuery);
+  if (dataDocRes && dataDocRes.matched) {
+    return {
+      answered: true,
+      methodUsed: "deterministic_exact_qa",
+      queryType: "factual",
+      responseLanguage,
+      resolvedQuery: effectiveQuery,
+      answer: `${dataDocRes.answer}\n\n_(Verified Knowledge Entry · AETHER Data & Document Engine · Confidence ${Math.round(dataDocRes.confidence * 100)}%)_`,
+      confidence: dataDocRes.confidence,
+      subjectId: subject.id,
+      subjectName: subject.name,
+      offlineCompliant: true,
+      usedLocalLlm: false,
+      usedCloudLlm: false,
+      retrievedCount: 0,
+      citations: [],
+      contradictionNotes: [],
+      gapLogged: false,
+      latencyMs: Date.now() - startedAt,
+    };
+  }
+
+  // Coding Static Bug/Complexity Analyzer & Specialized CS Architecture Modules
+  const codingCsRes = tryCodingAndCsEngine(rawQuery, responseLanguage);
+  if (codingCsRes && codingCsRes.matched) {
+    return {
+      answered: true,
+      methodUsed: "deterministic_exact_qa",
+      queryType: "factual",
+      responseLanguage,
+      resolvedQuery: effectiveQuery,
+      answer: `${codingCsRes.answer}\n\n_(Verified Knowledge Entry · AETHER Coding & CS Engine · Confidence ${Math.round(codingCsRes.confidence * 100)}%)_`,
+      confidence: codingCsRes.confidence,
+      subjectId: subject.id,
+      subjectName: subject.name,
+      offlineCompliant: true,
+      usedLocalLlm: false,
+      usedCloudLlm: false,
+      retrievedCount: 0,
+      citations: [],
+      contradictionNotes: [],
+      gapLogged: false,
+      latencyMs: Date.now() - startedAt,
+    };
+  }
+
   // Determine structural query type (comparison / multi-step / follow-up / definition / factual)
   const comp = parseComparisonEntities(rawQuery);
   const multiParts = !comp.isComparison ? splitMultiStepSubQuestions(rawQuery) : [];
@@ -1283,25 +1482,13 @@ export async function answerWithSelfAnsweringEngine(params: {
 
   const topCitations = selectDiverseCitations(scoredCitations, 5);
 
-  // Contradiction check across top citations when numeric claims diverge
-  const contradictionNotes: string[] = [];
-  if (topCitations.length >= 2) {
-    const nums0 = new Set((topCitations[0].snippet.match(/\b\d{2,6}\b/g) || []).slice(0, 4));
-    const nums1 = new Set((topCitations[1].snippet.match(/\b\d{2,6}\b/g) || []).slice(0, 4));
-    if (
-      topCitations[0].relevanceScore >= 0.45 &&
-      topCitations[1].relevanceScore >= 0.45 &&
-      nums0.size > 0 &&
-      nums1.size > 0
-    ) {
-      const overlap = [...nums0].filter((n) => nums1.has(n));
-      if (overlap.length === 0 && topCitations[0].sourceTitle !== topCitations[1].sourceTitle) {
-        contradictionNotes.push(
-          `Potential numeric discrepancy between '${topCitations[0].sourceTitle}' and '${topCitations[1].sourceTitle}'.`
-        );
-      }
-    }
-  }
+  // Multi-source & Knowledge Graph contradiction detection
+  const kgCtx = queryKnowledgeGraphContext({ query: effectiveQuery, maxHops: 2, limit: 6 });
+  const contradictionFindings = detectCrossSourceContradictions(
+    topCitations.slice(0, 4).map((c) => ({ title: c.sourceTitle, text: c.snippet })),
+    kgCtx
+  );
+  const contradictionNotes: string[] = contradictionFindings.map((c) => c.explanation);
 
   const best = topCitations[0];
   const minThreshold =
@@ -1376,7 +1563,7 @@ export async function answerWithSelfAnsweringEngine(params: {
 
   // Local Answer-Generation Engine Without Cloud LLM (NLG + Rules + Multi-Source Synthesis)
   if (hasSufficientEvidence) {
-    const synthesized = synthesizeLocalNaturalAnswer({
+    let synthesized = synthesizeLocalNaturalAnswer({
       query: rawQuery,
       queryType,
       responseLang: responseLanguage,
@@ -1387,6 +1574,12 @@ export async function answerWithSelfAnsweringEngine(params: {
       comparisonParts,
       multiStepParts,
     });
+    if (contradictionNotes.length > 0) {
+      const conflictWarning = `\n\n**Contradiction & Verification Check:** ${contradictionNotes.slice(0, 2).join(" ")}`;
+      synthesized = synthesized.includes("\n\n---\n**Metadata & Attribution:**")
+        ? synthesized.replace("\n\n---\n**Metadata & Attribution:**", `${conflictWarning}\n\n---\n**Metadata & Attribution:**`)
+        : `${synthesized}${conflictWarning}`;
+    }
 
     const isExactQa =
       queryType !== "comparison" &&
@@ -1400,7 +1593,7 @@ export async function answerWithSelfAnsweringEngine(params: {
       responseLanguage,
       resolvedQuery: effectiveQuery,
       answer: synthesized,
-      confidence: best.relevanceScore,
+      confidence: contradictionNotes.length > 0 ? Math.max(0.38, Number((best.relevanceScore - 0.12).toFixed(2))) : best.relevanceScore,
       subjectId: subject.id,
       subjectName: subject.name,
       offlineCompliant: true,
@@ -1414,40 +1607,127 @@ export async function answerWithSelfAnsweringEngine(params: {
     };
   }
 
-  // Extractive QA fallback over passed memoryContext & knowledgeContext (uploaded docs, notes, preferences)
-  if (params.memoryContext || params.knowledgeContext) {
-    const ctxSources = parseContextBlocksForExtraction({
-      memoryContext: params.memoryContext,
-      knowledgeContext: params.knowledgeContext,
+  // Extractive QA, Causal Chain Analysis & Long-Document Hierarchical QA over passed memoryContext & knowledgeContext
+  const ctxSources: ExtractiveContextSource[] =
+    params.memoryContext || params.knowledgeContext
+      ? parseContextBlocksForExtraction({
+          memoryContext: params.memoryContext,
+          knowledgeContext: params.knowledgeContext,
+        })
+      : [];
+
+  if (deepNlu.intent === "causal_reasoning") {
+    const deepRes = runDeepReasoningPipeline({
+      query: rawQuery,
+      history: params.history,
+      extraContexts: ctxSources,
     });
-    if (ctxSources.length > 0) {
-      const extRes = extractAnswerFromContexts({
-        query: effectiveQuery,
-        contexts: ctxSources,
-        language: responseLanguage,
-        maxSentences: 4,
-      });
-      if (extRes.answered) {
-        return {
-          answered: true,
-          methodUsed: "knowledge_retrieval",
-          queryType,
-          responseLanguage,
-          resolvedQuery: effectiveQuery,
-          answer: `${extRes.answer}\n\n_(AETHER Extractive Context QA · Verified Knowledge Entry)_`,
-          confidence: extRes.confidence,
-          subjectId: subject.id,
-          subjectName: subject.name,
-          offlineCompliant: true,
-          usedLocalLlm: false,
-          usedCloudLlm: false,
-          retrievedCount: extRes.usedSources.length,
-          citations: [],
-          contradictionNotes,
-          gapLogged: false,
-          latencyMs: Date.now() - startedAt,
-        };
-      }
+    if (deepRes.answered && deepRes.answer) {
+      return {
+        answered: true,
+        methodUsed: "knowledge_retrieval",
+        queryType,
+        responseLanguage,
+        resolvedQuery: effectiveQuery,
+        answer: `${deepRes.answer}\n\n_(Verified Knowledge Entry · AETHER Causal & Knowledge Graph Engine · Confidence ${Math.round(deepRes.confidence * 100)}%)_`,
+        confidence: deepRes.confidence,
+        subjectId: subject.id,
+        subjectName: subject.name,
+        offlineCompliant: true,
+        usedLocalLlm: false,
+        usedCloudLlm: false,
+        retrievedCount: ctxSources.length,
+        citations: [],
+        contradictionNotes: deepRes.contradictions.map((c) => c.explanation),
+        gapLogged: false,
+        latencyMs: Date.now() - startedAt,
+      };
+    }
+  }
+
+  if (params.knowledgeContext && params.knowledgeContext.length >= 1400) {
+    const longDocRes = analyzeLongDocumentHierarchical({
+      question: effectiveQuery,
+      documentText: params.knowledgeContext,
+      title: "Attached Knowledge Context",
+    });
+    if (longDocRes.matched) {
+      return {
+        answered: true,
+        methodUsed: "knowledge_retrieval",
+        queryType,
+        responseLanguage,
+        resolvedQuery: effectiveQuery,
+        answer: `${longDocRes.answer}\n\n_(Verified Knowledge Entry · Confidence ${Math.round(longDocRes.confidence * 100)}%)_`,
+        confidence: longDocRes.confidence,
+        subjectId: subject.id,
+        subjectName: subject.name,
+        offlineCompliant: true,
+        usedLocalLlm: false,
+        usedCloudLlm: false,
+        retrievedCount: 1,
+        citations: [],
+        contradictionNotes,
+        gapLogged: false,
+        latencyMs: Date.now() - startedAt,
+      };
+    }
+  }
+
+  if (ctxSources.length > 0) {
+    const deepSynthesis = runDeepReasoningPipeline({
+      query: rawQuery,
+      history: params.history,
+      extraContexts: ctxSources,
+    });
+    if (deepSynthesis.answered && deepSynthesis.answer) {
+      return {
+        answered: true,
+        methodUsed: "knowledge_retrieval",
+        queryType,
+        responseLanguage,
+        resolvedQuery: effectiveQuery,
+        answer: `${deepSynthesis.answer}\n\n_(AETHER Deep Multi-Source Synthesis · Verified Knowledge Entry · Confidence ${Math.round(deepSynthesis.confidence * 100)}%)_`,
+        confidence: deepSynthesis.confidence,
+        subjectId: subject.id,
+        subjectName: subject.name,
+        offlineCompliant: true,
+        usedLocalLlm: false,
+        usedCloudLlm: false,
+        retrievedCount: ctxSources.length,
+        citations: [],
+        contradictionNotes: deepSynthesis.contradictions.map((c) => c.explanation),
+        gapLogged: false,
+        latencyMs: Date.now() - startedAt,
+      };
+    }
+
+    const extRes = extractAnswerFromContexts({
+      query: effectiveQuery,
+      contexts: ctxSources,
+      language: responseLanguage,
+      maxSentences: 4,
+    });
+    if (extRes.answered) {
+      return {
+        answered: true,
+        methodUsed: "knowledge_retrieval",
+        queryType,
+        responseLanguage,
+        resolvedQuery: effectiveQuery,
+        answer: `${extRes.answer}\n\n_(AETHER Extractive Context QA · Verified Knowledge Entry)_`,
+        confidence: extRes.confidence,
+        subjectId: subject.id,
+        subjectName: subject.name,
+        offlineCompliant: true,
+        usedLocalLlm: false,
+        usedCloudLlm: false,
+        retrievedCount: extRes.usedSources.length,
+        citations: [],
+        contradictionNotes,
+        gapLogged: false,
+        latencyMs: Date.now() - startedAt,
+      };
     }
   }
 

@@ -21,6 +21,7 @@ import {
   validateAndImportProjectZip,
 } from "./server/githubExport.ts";
 import { tryDeterministicLocalUtility } from "./server/localAssistant.ts";
+import { analyzeImageBinary, generateProceduralImage } from "./server/visionAndImageEngine.ts";
 import {
   formatFriendlyAiError,
   getOpenAiApiKey,
@@ -1000,26 +1001,21 @@ async function createApp(): Promise<express.Express> {
     }
   });
 
-  // Real Image Generation & Editing Endpoint
+  // Real Image Generation & Editing Endpoint (Cloud + Compatible Offline Procedural PNG Engine)
   app.post("/api/images/generate", async (req, res) => {
     try {
-      if (isOfflinePolicyActive()) {
-        res.status(403).json({
-          error: "Strict Offline Mode is active: external cloud image generation is blocked.",
-          offlineBlocked: true,
-        });
-        return;
-      }
       const {
         prompt,
         aspectRatio = "1:1",
         sourceImageBase64,
         sourceMimeType,
+        engine,
       } = req.body as {
         prompt?: string;
         aspectRatio?: string;
         sourceImageBase64?: string;
         sourceMimeType?: string;
+        engine?: "auto" | "procedural";
       };
 
       if (!prompt || !prompt.trim()) {
@@ -1029,6 +1025,30 @@ async function createApp(): Promise<express.Express> {
 
       const validAspects = ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9"];
       const safeAspect = validAspects.includes(aspectRatio) ? aspectRatio : "1:1";
+
+      const useProcedural =
+        engine === "procedural" ||
+        isOfflinePolicyActive() ||
+        (!getGeminiApiKey() && !(getOpenAiApiKey() && getIntegrationRecord("openai")?.connected));
+
+      if (useProcedural) {
+        const proc = generateProceduralImage({
+          prompt: prompt.trim(),
+          aspectRatio: safeAspect,
+          sourceImageBase64,
+          sourceMimeType,
+        });
+        res.json({
+          dataUrl: proc.dataUrl,
+          mimeType: proc.mimeType,
+          aspectRatio: proc.aspectRatio,
+          caption: proc.caption,
+          engine: "aether-procedural-image-v1",
+          styleUsed: proc.styleUsed,
+          offlineGenerated: true,
+        });
+        return;
+      }
 
       // 1. Try connected OpenAI image generation if user configured OpenAI in Integrations
       const openAiKey = getOpenAiApiKey();
@@ -1077,9 +1097,20 @@ async function createApp(): Promise<express.Express> {
 
       // 2. Try Gemini image model (gemini-3.1-flash-lite-image) when supported by active key
       if (!getGeminiApiKey()) {
-        res.status(400).json({
-          error:
-            "Image generation requires a connected image model (a billing-enabled Gemini key or an OpenAI integration).",
+        const proc = generateProceduralImage({
+          prompt: prompt.trim(),
+          aspectRatio: safeAspect,
+          sourceImageBase64,
+          sourceMimeType,
+        });
+        res.json({
+          dataUrl: proc.dataUrl,
+          mimeType: proc.mimeType,
+          aspectRatio: proc.aspectRatio,
+          caption: proc.caption,
+          engine: "aether-procedural-image-v1",
+          styleUsed: proc.styleUsed,
+          offlineGenerated: true,
         });
         return;
       }
@@ -1126,8 +1157,20 @@ async function createApp(): Promise<express.Express> {
       }
 
       if (!imageDataUrl) {
-        res.status(502).json({
-          error: "The image service responded without an image asset.",
+        const proc = generateProceduralImage({
+          prompt: prompt.trim(),
+          aspectRatio: safeAspect,
+          sourceImageBase64,
+          sourceMimeType,
+        });
+        res.json({
+          dataUrl: proc.dataUrl,
+          mimeType: proc.mimeType,
+          aspectRatio: proc.aspectRatio,
+          caption: proc.caption,
+          engine: "aether-procedural-image-v1",
+          styleUsed: proc.styleUsed,
+          offlineGenerated: true,
         });
         return;
       }
@@ -1144,6 +1187,33 @@ async function createApp(): Promise<express.Express> {
         error: info.isQuotaOrAuth
           ? "Image generation requires an active billing-enabled Gemini image key or a connected OpenAI integration in Plugins & Integrations."
           : info.friendlyMessage,
+      });
+    }
+  });
+
+  // Independent Offline Computer Vision Telemetry & Metadata Inspection Endpoint
+  app.post("/api/images/analyze", (req, res) => {
+    try {
+      const { imageBase64, dataUrl, mimeType, filename } = req.body as {
+        imageBase64?: string;
+        dataUrl?: string;
+        mimeType?: string;
+        filename?: string;
+      };
+      if (!imageBase64 && !dataUrl) {
+        res.status(400).json({ error: "imageBase64 or dataUrl is required." });
+        return;
+      }
+      const analysis = analyzeImageBinary({
+        base64: imageBase64,
+        dataUrl,
+        mimeType,
+        filename,
+      });
+      res.json({ ok: true, analysis });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Image analysis failed.",
       });
     }
   });

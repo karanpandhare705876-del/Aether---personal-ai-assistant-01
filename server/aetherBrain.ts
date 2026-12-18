@@ -41,6 +41,7 @@ import {
   type AutonomousLearningOutcome,
 } from "./universalLearning.ts";
 import { normalizeServerVoiceId, type VoiceIdentityId } from "./voiceEngine.ts";
+import { analyzeImageBinary } from "./visionAndImageEngine.ts";
 import { type WebSearchResult } from "./webSearch.ts";
 import {
   clearDbBrainMemories,
@@ -2026,6 +2027,66 @@ export async function executeAetherBrainTurn(
   const effectiveStage6Prompt =
     isEnableWebAction && actionTargetQuery ? actionTargetQuery : lastUserMsg;
 
+  const attachmentTextBlocks = (lastUserEntry?.attachments ?? [])
+    .filter((a) => typeof a.textContent === "string" && a.textContent.trim().length > 0)
+    .map((a) => `[Attached Document: ${a.name}]\n${a.textContent!.trim()}`);
+
+  const stage6KnowledgeContext = [params.knowledgeContext || "", ...attachmentTextBlocks]
+    .filter(Boolean)
+    .join("\n\n");
+
+  const imageInspectionReports = (lastUserEntry?.attachments ?? [])
+    .filter((a) => a.mimeType?.startsWith("image/") && a.dataBase64)
+    .slice(0, 3)
+    .map((a) =>
+      analyzeImageBinary({
+        base64: a.dataBase64,
+        mimeType: a.mimeType,
+        filename: a.name,
+      })
+    );
+
+  if (imageInspectionReports.length > 0) {
+    const visionReply = [
+      ...imageInspectionReports.map((r) => r.formattedReport),
+      "",
+      `_(AETHER Independent Binary Vision Engine · Verified Knowledge Entry · ${missingDependency.summary})_`,
+    ].join("\n\n");
+    const visionEngines = [...new Set([...enginesWithBrain, "AETHER Offline Vision Engine"])];
+    params.onMeta?.({
+      providerMode: "offline-builtin",
+      activeProvider: "builtin",
+      activeProviderName: "AETHER Independent Vision Engine",
+      activeModel: plan.selectedModel || "aether-vision-telemetry-v1",
+      runtime: "Deterministic Vision",
+      operatingMode: plan.operatingMode,
+      usedFallback: true,
+      fallbackReason: "Analyzed image container and pixel telemetry offline without cloud vision LLMs.",
+      inferenceStatus: "deterministic",
+      detectedLanguage: plan.detectedLanguage,
+      enginesUsed: visionEngines,
+      reasoningMeta: plan.reasoningMeta,
+      interfaceCommand: outboundCmd,
+      brainMemoriesUsed: brainMemoriesCount,
+    });
+    params.onChunk?.(visionReply);
+    return {
+      ok: true,
+      reply: visionReply,
+      providerMode: "offline-builtin",
+      activeProvider: "builtin",
+      activeProviderName: "AETHER Independent Vision Engine",
+      activeModel: plan.selectedModel || "aether-vision-telemetry-v1",
+      operatingMode: plan.operatingMode,
+      usedFallback: true,
+      fallbackReason: "Analyzed image telemetry offline.",
+      inferenceStatus: "deterministic",
+      detectedLanguage: plan.detectedLanguage,
+      enginesUsed: visionEngines,
+      webResults: liveResults,
+    };
+  }
+
   const localUtility = tryDeterministicLocalUtility(effectiveStage6Prompt, liveResults, {
     voiceIdentity: normalizedVoice,
     activeCompanion: params.activeCompanion,
@@ -2033,7 +2094,7 @@ export async function executeAetherBrainTurn(
     manualPreferredLocale: params.userProfile?.preferredLanguage,
     history: historyTurns,
     memoryContext: params.memoryContext,
-    knowledgeContext: params.knowledgeContext,
+    knowledgeContext: stage6KnowledgeContext,
   });
 
   if (!hasStreamedAnyChunk && (!localUtility || localUtility.origin === "missing_llm_fallback")) {
@@ -2045,7 +2106,7 @@ export async function executeAetherBrainTurn(
       strictOffline: true,
       recordGapIfUnfound: true,
       memoryContext: params.memoryContext,
-      knowledgeContext: params.knowledgeContext,
+      knowledgeContext: stage6KnowledgeContext,
     });
     if (selfAns.answered && selfAns.answer) {
       const replyWithHonestNote = selfAns.answer;

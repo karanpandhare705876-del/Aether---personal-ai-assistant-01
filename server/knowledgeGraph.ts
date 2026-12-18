@@ -15,7 +15,10 @@ export type KnowledgeEdgeRelation =
   | "supports"
   | "contradicts"
   | "part_of"
-  | "created_by";
+  | "created_by"
+  | "causes"
+  | "is_a"
+  | "related_to";
 
 export interface KnowledgeGraphNode {
   id: string;
@@ -310,25 +313,37 @@ export function extractKnowledgeFromText(params: {
   const addedNodes: KnowledgeGraphNode[] = [];
   const addedEdges: KnowledgeGraphEdge[] = [];
 
-  // Extract explicit capitalized phrases or key relation triples cleanly
+  // Extract explicit capitalized phrases and natural causal/structural triples cleanly
   const triplePatterns: Array<{ re: RegExp; relation: KnowledgeEdgeRelation }> = [
     { re: /([A-Z][A-Za-z0-9 _-]{2,32})\s+(?:uses|utilizes)\s+([A-Z][A-Za-z0-9 _-]{2,32})/g, relation: "uses" },
     { re: /([A-Z][A-Za-z0-9 _-]{2,32})\s+(?:depends on|requires)\s+([A-Z][A-Za-z0-9 _-]{2,32})/g, relation: "depends_on" },
     { re: /([A-Z][A-Za-z0-9 _-]{2,32})\s+(?:supports|confirms)\s+([A-Z][A-Za-z0-9 _-]{2,32})/g, relation: "supports" },
     { re: /([A-Z][A-Za-z0-9 _-]{2,32})\s+(?:contradicts|conflicts with)\s+([A-Z][A-Za-z0-9 _-]{2,32})/g, relation: "contradicts" },
     { re: /([A-Z][A-Za-z0-9 _-]{2,32})\s+(?:is part of|belongs to)\s+([A-Z][A-Za-z0-9 _-]{2,32})/g, relation: "part_of" },
+    { re: /\b([A-Za-z][A-Za-z0-9 _-]{2,30})\s+(?:causes|leads to|results in|triggers)\s+([A-Za-z][A-Za-z0-9 _-]{2,30})\b/gi, relation: "causes" },
+    { re: /\b([A-Z][A-Za-z0-9 _-]{2,28})\s+is\s+(?:a|an)\s+([A-Za-z][A-Za-z0-9 _-]{2,28})\b/g, relation: "is_a" },
   ];
+
+  const sanitizeEndpoint = (s: string): string =>
+    s
+      .replace(/^(?:the|a|an)\s+/i, "")
+      .replace(/[.,;:!?]+$/, "")
+      .trim()
+      .slice(0, 60);
 
   for (const pat of triplePatterns) {
     let m: RegExpExecArray | null;
     while ((m = pat.re.exec(raw)) !== null && addedEdges.length < 12) {
+      const sLabel = sanitizeEndpoint(m[1]);
+      const tLabel = sanitizeEndpoint(m[2]);
+      if (sLabel.length < 2 || tLabel.length < 2 || sLabel.toLowerCase() === tLabel.toLowerCase()) continue;
       const sNode = upsertKnowledgeNode({
-        label: m[1].trim(),
+        label: sLabel,
         type: params.type ?? "concept",
         provenance: params.provenance || "Text Extractor",
       });
       const tNode = upsertKnowledgeNode({
-        label: m[2].trim(),
+        label: tLabel,
         type: params.type ?? "concept",
         provenance: params.provenance || "Text Extractor",
       });
@@ -338,7 +353,7 @@ export function extractKnowledgeFromText(params: {
           sourceId: sNode.id,
           targetId: tNode.id,
           relation: pat.relation,
-          evidence: m[0],
+          evidence: m[0].slice(0, 220),
         })
       );
     }
@@ -360,6 +375,167 @@ export function extractKnowledgeFromText(params: {
   }
 
   return { addedNodes, addedEdges };
+}
+
+export interface KnowledgeGraphQueryMatch {
+  node: KnowledgeGraphNode;
+  score: number;
+  hopDistance: number;
+}
+
+export interface KnowledgeGraphQueryContext {
+  matchedNodes: KnowledgeGraphQueryMatch[];
+  paths: string[];
+  contradictions: Array<{
+    edgeId: string;
+    sourceLabel: string;
+    targetLabel: string;
+    evidence: string;
+  }>;
+  causalChains: string[];
+}
+
+const KG_STOPWORDS = new Set([
+  "the", "is", "are", "was", "were", "what", "who", "when", "where", "why", "how",
+  "and", "or", "for", "from", "with", "about", "does", "explain", "kya", "hai", "kaise",
+]);
+
+export function queryKnowledgeGraphContext(params: {
+  query: string;
+  maxHops?: number;
+  limit?: number;
+}): KnowledgeGraphQueryContext {
+  const maxHops = Math.max(1, Math.min(3, params.maxHops ?? 2));
+  const limit = Math.max(1, Math.min(12, params.limit ?? 6));
+  const tokens = Array.from(
+    new Set(
+      String(params.query || "")
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}_-]+/gu, " ")
+        .split(/\s+/)
+        .filter((t) => t.length >= 2 && !KG_STOPWORDS.has(t))
+    )
+  );
+
+  if (tokens.length === 0 || graphStore.nodes.length === 0) {
+    return { matchedNodes: [], paths: [], contradictions: [], causalChains: [] };
+  }
+
+  const nodeMap = new Map(graphStore.nodes.map((n) => [n.id, n]));
+  const seedScores = new Map<string, number>();
+
+  for (const node of graphStore.nodes) {
+    const labelLower = node.label.toLowerCase();
+    const hay = `${labelLower} ${node.summary.toLowerCase()} ${node.tags.join(" ").toLowerCase()}`;
+    let hits = 0;
+    let labelExactHits = 0;
+    for (const tok of tokens) {
+      if (labelLower.includes(tok)) {
+        labelExactHits += 1;
+        hits += 1;
+      } else if (hay.includes(tok)) {
+        hits += 1;
+      }
+    }
+    if (hits > 0) {
+      const score = Number(
+        Math.min(1, (hits / Math.min(tokens.length, 4)) * 0.65 + (labelExactHits > 0 ? 0.25 : 0) + (node.reliabilityScore / 100) * 0.1).toFixed(3)
+      );
+      seedScores.set(node.id, score);
+    }
+  }
+
+  const seeds = [...seedScores.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, limit);
+
+  if (seeds.length === 0) {
+    return { matchedNodes: [], paths: [], contradictions: [], causalChains: [] };
+  }
+
+  // Adjacency list for undirected multi-hop BFS traversal with edge labels
+  const adj = new Map<string, Array<{ neighborId: string; edge: KnowledgeGraphEdge; forward: boolean }>>();
+  for (const edge of graphStore.edges) {
+    if (!adj.has(edge.sourceId)) adj.set(edge.sourceId, []);
+    if (!adj.has(edge.targetId)) adj.set(edge.targetId, []);
+    adj.get(edge.sourceId)!.push({ neighborId: edge.targetId, edge, forward: true });
+    adj.get(edge.targetId)!.push({ neighborId: edge.sourceId, edge, forward: false });
+  }
+
+  const visitedDist = new Map<string, number>();
+  const bestNodeScore = new Map<string, number>();
+  const queue: Array<{ id: string; hop: number; pathStr: string; score: number }> = [];
+
+  for (const [id, score] of seeds) {
+    const node = nodeMap.get(id);
+    if (!node) continue;
+    visitedDist.set(id, 0);
+    bestNodeScore.set(id, score);
+    queue.push({ id, hop: 0, pathStr: node.label, score });
+  }
+
+  const paths: string[] = [];
+  const causalChains: string[] = [];
+  const touchedEdgeIds = new Set<string>();
+
+  while (queue.length > 0) {
+    const curr = queue.shift()!;
+    if (curr.hop >= maxHops) continue;
+    const neighbors = adj.get(curr.id) ?? [];
+    for (const nb of neighbors) {
+      const targetNode = nodeMap.get(nb.neighborId);
+      if (!targetNode) continue;
+      touchedEdgeIds.add(nb.edge.id);
+
+      const relText = nb.forward ? `--[${nb.edge.relation}]-->` : `<--[${nb.edge.relation}]--`;
+      const nextPath = `${curr.pathStr} ${relText} ${targetNode.label}`;
+      if (paths.length < 10) paths.push(`${nextPath}${nb.edge.evidence ? ` (${nb.edge.evidence})` : ""}`);
+
+      if (nb.edge.relation === "causes" || nb.edge.relation === "depends_on") {
+        if (causalChains.length < 6) causalChains.push(nextPath);
+      }
+
+      const nextHop = curr.hop + 1;
+      const decayedScore = Number((curr.score * 0.72 * nb.edge.confidence).toFixed(3));
+      const prevDist = visitedDist.get(nb.neighborId);
+      if (prevDist === undefined || nextHop < prevDist) {
+        visitedDist.set(nb.neighborId, nextHop);
+        bestNodeScore.set(nb.neighborId, Math.max(bestNodeScore.get(nb.neighborId) ?? 0, decayedScore));
+        queue.push({ id: nb.neighborId, hop: nextHop, pathStr: nextPath, score: decayedScore });
+      }
+    }
+  }
+
+  const matchedNodes: KnowledgeGraphQueryMatch[] = [...bestNodeScore.entries()]
+    .map(([id, score]) => {
+      const node = nodeMap.get(id);
+      return node
+        ? { node, score, hopDistance: visitedDist.get(id) ?? 0 }
+        : null;
+    })
+    .filter((m): m is KnowledgeGraphQueryMatch => m !== null)
+    .sort((a, b) => b.score - a.score || a.hopDistance - b.hopDistance)
+    .slice(0, limit);
+
+  const contradictions = graphStore.edges
+    .filter(
+      (e) =>
+        e.relation === "contradicts" &&
+        (touchedEdgeIds.has(e.id) || visitedDist.has(e.sourceId) || visitedDist.has(e.targetId))
+    )
+    .map((e) => ({
+      edgeId: e.id,
+      sourceLabel: nodeMap.get(e.sourceId)?.label ?? e.sourceId,
+      targetLabel: nodeMap.get(e.targetId)?.label ?? e.targetId,
+      evidence: e.evidence,
+    }));
+
+  return {
+    matchedNodes,
+    paths: Array.from(new Set(paths)).slice(0, 8),
+    contradictions,
+    causalChains: Array.from(new Set(causalChains)).slice(0, 6),
+  };
 }
 
 export function deleteKnowledgeNode(nodeId: string): void {
