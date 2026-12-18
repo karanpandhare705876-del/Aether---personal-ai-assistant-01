@@ -26,6 +26,7 @@ import {
   trySynthesizeCodeAndArchitectureReply,
 } from "./extractiveNlgEngine.ts";
 import {
+  type AutomationAttachmentInput,
   parseDeviceAutomationCommand,
   type DeviceAutomationCommand,
 } from "./deviceAutomation.ts";
@@ -416,6 +417,7 @@ export function analyzeHumanCommunication(params: {
   preferredDepth?: ExplanationDepthLevel;
   manualPreferredLocale?: string;
   activeCompanion?: "aether" | "aeris";
+  attachments?: AutomationAttachmentInput[];
 }): HumanCommunicationAnalysis {
   const rawPrompt = params.prompt;
   const normalizedPrompt = normalizeHumanText(rawPrompt);
@@ -432,7 +434,7 @@ export function analyzeHumanCommunication(params: {
 
   const interfaceCommand = detectInterfaceSwitchCommand(rawPrompt);
   const deviceAutomation = !interfaceCommand.isPureSwitchCommand
-    ? parseDeviceAutomationCommand(rawPrompt, { history }) ?? undefined
+    ? parseDeviceAutomationCommand(rawPrompt, { history, attachments: params.attachments }) ?? undefined
     : undefined;
 
   const isIdentityQuery =

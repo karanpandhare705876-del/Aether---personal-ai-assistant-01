@@ -316,6 +316,18 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             deviceControl.performAccessibilityAction(action, targetText)
 
         @JavascriptInterface
+        fun dumpScreenHierarchy(): String =
+            deviceControl.dumpScreenHierarchyJson()
+
+        @JavascriptInterface
+        fun createMediaFolder(folderName: String, category: String): String =
+            deviceControl.createMediaFolder(folderName, category)
+
+        @JavascriptInterface
+        fun downloadFile(url: String, fileName: String): Boolean =
+            deviceControl.downloadFile(url, fileName)
+
+        @JavascriptInterface
         fun listInstalledApps(): String =
             deviceControl.listInstalledAppsJson()
 

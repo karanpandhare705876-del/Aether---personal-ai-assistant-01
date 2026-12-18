@@ -11,6 +11,9 @@ export type DeviceAutomationActionType =
   | "dial_call"
   | "send_sms"
   | "send_email"
+  | "profile_update"
+  | "file_management"
+  | "ui_interaction"
   | "device_setting"
   | "flashlight"
   | "volume"
@@ -39,8 +42,16 @@ export type AccessibilityActionKind =
   | "notifications"
   | "scroll_down"
   | "scroll_up"
+  | "swipe_up"
+  | "swipe_down"
+  | "swipe_left"
+  | "swipe_right"
   | "click_text"
+  | "scroll_and_click"
+  | "tap_xy"
   | "type_text"
+  | "type_into"
+  | "inspect_screen"
   | "screenshot";
 
 export type AutomationStepStatus =
@@ -55,14 +66,41 @@ export type AutomationStepStatus =
 export type AutomationStepKind =
   | "open_app"
   | "open_messages"
+  | "navigate_ui"
   | "find_recipient"
   | "prepare_message"
+  | "fill_field"
+  | "select_media"
+  | "file_operation"
   | "confirm"
   | "send_message"
   | "search_content"
   | "build_project"
+  | "run_tests"
+  | "fix_errors"
+  | "save_export"
+  | "verify"
   | "preview"
   | "native_hardware";
+
+export interface AutomationMediaItem {
+  id?: string;
+  name: string;
+  mimeType: string;
+  size?: number;
+  dataBase64?: string;
+  previewDataUrl?: string;
+}
+
+export interface AutomationAttachmentInput {
+  id?: string;
+  name: string;
+  mimeType: string;
+  size?: number;
+  dataBase64?: string;
+  previewDataUrl?: string;
+  textContent?: string;
+}
 
 export interface AutomationStepItem {
   id: string;
@@ -99,6 +137,9 @@ export interface DeviceAutomationCommand {
   actionType: DeviceAutomationActionType;
   targetName: string;
   label: string;
+  goalSummary?: string;
+  category?: "app_navigation" | "creation_ide" | "communication" | "file_media" | "device_control" | "ui_interaction";
+  safetyRisk?: "safe" | "confirm_send" | "confirm_call" | "confirm_delete" | "confirm_profile" | "confirm_publish";
   packageName?: string;
   webUrl?: string;
   deepLinkUrl?: string;
@@ -117,13 +158,38 @@ export interface DeviceAutomationCommand {
   timerSeconds?: number;
   accessibilityAction?: AccessibilityActionKind;
   accessibilityTargetText?: string;
+  gestureDirection?: "up" | "down" | "left" | "right";
+  fieldHint?: string;
+  inputText?: string;
+  selectedMedia?: AutomationMediaItem[];
+  targetFolderName?: string;
+  downloadUrl?: string;
+  organizedFiles?: Array<{
+    name: string;
+    folder: string;
+    mimeType: string;
+    sizeBytes: number;
+    downloadUrl: string;
+  }>;
   requiresConfirmation: boolean;
   requiresDisambiguation?: boolean;
   ambiguousCandidates?: AutomationRecipientCandidate[];
   userAssistedFallback?: string;
   steps?: AutomationStepItem[];
   projectId?: string;
+  projectKind?: "game-3d" | "game" | "threejs-scene" | "website" | "webapp";
   previewUrl?: string;
+  exportZipUrl?: string;
+  snapshotId?: string;
+  verificationReport?: {
+    ok: boolean;
+    diagnosticsOk: boolean;
+    testsOk: boolean;
+    diagnosticsSummary: string;
+    testOutput?: string;
+    securityFindingsCount: number;
+    fixesApplied: string[];
+  };
   ideTabTarget?: string;
   vscodeUri?: string;
   executionStatus?:
@@ -669,6 +735,20 @@ function buildCandidateHandles(
     };
   }
 
+  if (appId === "gmail") {
+    return {
+      requiresDisambiguation: true,
+      candidates: [
+        {
+          id: "gmail_suggested",
+          label: `Use ${slug}@gmail.com`,
+          handle: `${slug}@gmail.com`,
+          subtitle: `Verify exact email address for "${clean}" or edit below before sending`,
+        },
+      ],
+    };
+  }
+
   return { requiresDisambiguation: true };
 }
 
@@ -1004,13 +1084,326 @@ function buildMessagingWorkflow(params: {
   };
 }
 
+function extractImageMediaFromAttachments(
+  attachments?: AutomationAttachmentInput[]
+): AutomationMediaItem[] {
+  if (!Array.isArray(attachments) || attachments.length === 0) return [];
+  return attachments
+    .filter((a) => a && typeof a.name === "string")
+    .map((a) => ({
+      id: a.id,
+      name: a.name,
+      mimeType: a.mimeType || "application/octet-stream",
+      size: a.size,
+      dataBase64: a.dataBase64,
+      previewDataUrl:
+        a.previewDataUrl ||
+        (a.dataBase64 && a.mimeType?.startsWith("image/")
+          ? `data:${a.mimeType};base64,${a.dataBase64}`
+          : undefined),
+    }));
+}
+
+function buildProfileUpdateWorkflow(params: {
+  lang: SupportedLanguageCode;
+  appId?: "instagram" | "whatsapp" | "telegram";
+  attachments?: AutomationAttachmentInput[];
+}): DeviceAutomationCommand {
+  const appId = params.appId || "instagram";
+  const appEntry = KNOWN_MOBILE_APPS.find((a) => a.id === appId) ?? KNOWN_MOBILE_APPS[0];
+  const wfId = createWorkflowId(`${appId}-dp`);
+  const media = extractImageMediaFromAttachments(params.attachments).filter((m) =>
+    m.mimeType.startsWith("image/")
+  );
+  const hasPhoto = media.length > 0;
+  const chosenPhoto = media[0];
+  const editProfileUrl =
+    appId === "instagram"
+      ? "https://www.instagram.com/accounts/edit/"
+      : appEntry.webUrl || "https://www.instagram.com/accounts/edit/";
+
+  const steps: AutomationStepItem[] = [
+    {
+      id: `${wfId}-1`,
+      code: "OPEN_APP",
+      title: `Open ${appEntry.name}`,
+      actionKind: "open_app",
+      targetUrl: editProfileUrl,
+      deepLinkUrl: editProfileUrl,
+      packageName: appEntry.packageName,
+      status: "pending",
+    },
+    {
+      id: `${wfId}-2`,
+      code: "NAVIGATE_UI",
+      title: "Navigate to Profile tab",
+      actionKind: "navigate_ui",
+      packageName: appEntry.packageName,
+      accessibilityAction: "click_text",
+      accessibilityTargetText: "Profile",
+      status: "pending",
+    },
+    {
+      id: `${wfId}-3`,
+      code: "NAVIGATE_UI",
+      title: "Tap Edit Profile -> Change profile photo",
+      actionKind: "navigate_ui",
+      packageName: appEntry.packageName,
+      accessibilityAction: "scroll_and_click",
+      accessibilityTargetText: "Edit profile",
+      status: "pending",
+    },
+    {
+      id: `${wfId}-4`,
+      code: "SELECT_MEDIA",
+      title: hasPhoto
+        ? `Selected photo ready: ${chosenPhoto.name}`
+        : "Select or attach profile photo",
+      actionKind: "select_media",
+      status: hasPhoto ? "pending" : "requires_user_action",
+      detail: hasPhoto
+        ? `Image bound: ${chosenPhoto.name} (${chosenPhoto.mimeType})`
+        : "Attach a photo using the paperclip/photo button so AETHER can preview your new DP.",
+    },
+    {
+      id: `${wfId}-5`,
+      code: "PREVIEW",
+      title: "Preview new profile photo before applying",
+      actionKind: "preview",
+      status: hasPhoto ? "pending" : "pending",
+    },
+    {
+      id: `${wfId}-6`,
+      code: "CONFIRM",
+      title: `Confirm ${appEntry.name} DP / profile photo change`,
+      actionKind: "confirm",
+      requiresConfirmation: true,
+      status: hasPhoto ? "awaiting_confirmation" : "pending",
+      detail: hasPhoto
+        ? `Confirm changing your ${appEntry.name} profile photo to "${chosenPhoto.name}".`
+        : "Waiting for photo selection and confirmation.",
+    },
+    {
+      id: `${wfId}-7`,
+      code: "EXECUTE_ACTION",
+      title: `Apply new profile photo in ${appEntry.name}`,
+      actionKind: "navigate_ui",
+      targetUrl: editProfileUrl,
+      packageName: appEntry.packageName,
+      accessibilityAction: "click_text",
+      accessibilityTargetText: "Change profile photo",
+      requiresConfirmation: true,
+      status: "pending",
+    },
+  ];
+
+  return {
+    isCommand: true,
+    workflowId: wfId,
+    appId: appEntry.id,
+    actionType: "profile_update",
+    category: "app_navigation",
+    safetyRisk: "confirm_profile",
+    targetName: appEntry.name,
+    label: `Change ${appEntry.name} Profile Photo (DP)`,
+    goalSummary: `Open ${appEntry.name} -> Profile -> Edit Profile -> Change Photo -> Preview -> Confirm`,
+    packageName: appEntry.packageName,
+    webUrl: editProfileUrl,
+    deepLinkUrl: editProfileUrl,
+    selectedMedia: media,
+    requiresConfirmation: true,
+    requiresAccessibility: true,
+    supportsWeb: true,
+    supportsAndroidNative: true,
+    executionStatus: hasPhoto ? "awaiting_confirmation" : "requires_user_action",
+    userAssistedFallback:
+      "Changing a social profile photo requires your active logged-in account session and explicit confirmation. AETHER prepares the preview, navigates via Android Accessibility when enabled, or opens the Edit Profile screen for safe one-tap selection.",
+    steps,
+    confirmationReply: hasPhoto
+      ? buildLangText(params.lang, {
+          en: `Prepared **${appEntry.name} Profile Picture (DP)** update with **${chosenPhoto.name}**. Review the photo preview below and click **Confirm & Run** to navigate and apply it.`,
+          hi: `**${appEntry.name}** की प्रोफ़ाइल फोटो (DP) को **${chosenPhoto.name}** से बदलने की योजना तैयार है। नीचे प्रिव्यू देखें और आगे बढ़ने के लिए **Confirm & Run** दबाएँ।`,
+          hin: `**${appEntry.name}** DP change ke liye **${chosenPhoto.name}** ke saath 7-step plan ready hai. Neeche preview dekh kar **Confirm & Run** dabao.`,
+        })
+      : buildLangText(params.lang, {
+          en: `Prepared **${appEntry.name} Profile Picture (DP)** workflow (Open -> Profile -> Edit Profile -> Change Photo). Please attach/select the photo first so I can preview it before confirming.`,
+          hi: `**${appEntry.name}** की DP बदलने के लिए कार्यप्रवाह तैयार है। कृपया पहले वह फोटो संलग्न (attach) करें जिसे आप DP में लगाना चाहते हैं।`,
+          hin: `**${appEntry.name}** DP change plan ready hai (Profile -> Edit Profile -> Change Photo). Pehle chat mein photo attach/select karo taaki main preview dikha kar confirm kar sakoon.`,
+        }),
+  };
+}
+
+function buildFileManagementWorkflow(params: {
+  lang: SupportedLanguageCode;
+  folderName: string;
+  isDelete?: boolean;
+  targetFileName?: string;
+  attachments?: AutomationAttachmentInput[];
+}): DeviceAutomationCommand {
+  const wfId = createWorkflowId("files");
+  const folder = params.folderName.trim() || "Organized_Photos";
+  const media = extractImageMediaFromAttachments(params.attachments);
+
+  if (params.isDelete) {
+    return {
+      isCommand: true,
+      workflowId: wfId,
+      appId: "photos",
+      actionType: "file_management",
+      category: "file_media",
+      safetyRisk: "confirm_delete",
+      targetName: params.targetFileName ? `${folder}/${params.targetFileName}` : folder,
+      label: params.targetFileName
+        ? `Delete file "${params.targetFileName}"`
+        : `Delete folder "${folder}"`,
+      goalSummary: `Confirm before deleting ${params.targetFileName || folder}`,
+      targetFolderName: folder,
+      selectedMedia: media,
+      requiresConfirmation: true,
+      executionStatus: "awaiting_confirmation",
+      supportsWeb: true,
+      supportsAndroidNative: true,
+      steps: [
+        {
+          id: `${wfId}-1`,
+          code: "PREVIEW",
+          title: `Review target for deletion: ${params.targetFileName ? `${folder}/${params.targetFileName}` : folder}`,
+          actionKind: "preview",
+          status: "completed",
+        },
+        {
+          id: `${wfId}-2`,
+          code: "CONFIRM",
+          title: "Confirm permanent file/folder deletion",
+          actionKind: "confirm",
+          requiresConfirmation: true,
+          status: "awaiting_confirmation",
+        },
+        {
+          id: `${wfId}-3`,
+          code: "DELETE_ITEM",
+          title: "Delete selected item safely",
+          actionKind: "file_operation",
+          requiresConfirmation: true,
+          status: "pending",
+        },
+      ],
+      confirmationReply: buildLangText(params.lang, {
+        en: `Please confirm before deleting **${params.targetFileName ? `${folder}/${params.targetFileName}` : folder}**.`,
+        hi: `**${params.targetFileName || folder}** को हटाने (delete) से पहले कृपया पुष्टि करें।`,
+        hin: `**${params.targetFileName || folder}** delete karne se pehle confirm karna zaroori hai — neeche **Confirm & Run** dabao.`,
+      }),
+    };
+  }
+
+  const hasFiles = media.length > 0;
+  return {
+    isCommand: true,
+    workflowId: wfId,
+    appId: "photos",
+    actionType: "file_management",
+    category: "file_media",
+    safetyRisk: "safe",
+    targetName: `Folder: ${folder}`,
+    label: `Create Folder "${folder}" & Organize Photos`,
+    goalSummary: `Create folder "${folder}" -> Bind ${media.length} file(s) -> Organize & Verify`,
+    targetFolderName: folder,
+    selectedMedia: media,
+    requiresConfirmation: false,
+    supportsWeb: true,
+    supportsAndroidNative: true,
+    executionStatus: hasFiles ? undefined : "requires_user_action",
+    userAssistedFallback:
+      "In Android Companion, this creates the folder inside Pictures/<folder> via MediaStore and saves/copies selected photos; in Browser mode, AETHER creates the managed workspace folder on disk with instant download links.",
+    steps: [
+      {
+        id: `${wfId}-1`,
+        code: "CREATE_FOLDER",
+        title: `Create folder "${folder}"`,
+        actionKind: "file_operation",
+        status: "pending",
+      },
+      {
+        id: `${wfId}-2`,
+        code: "SELECT_MEDIA",
+        title: hasFiles
+          ? `Bind ${media.length} selected photo(s)/file(s)`
+          : "Select/attach photos to organize into folder",
+        actionKind: "select_media",
+        status: hasFiles ? "pending" : "requires_user_action",
+        detail: hasFiles
+          ? media.map((m) => m.name).join(", ")
+          : "Attach photos in chat or pick them inside Android Companion.",
+      },
+      {
+        id: `${wfId}-3`,
+        code: "ORGANIZE_FILES",
+        title: `Organize selected photos into "${folder}"`,
+        actionKind: "file_operation",
+        status: "pending",
+      },
+      {
+        id: `${wfId}-4`,
+        code: "VERIFY",
+        title: "Verify organized folder & download links",
+        actionKind: "verify",
+        status: "pending",
+      },
+    ],
+    confirmationReply: hasFiles
+      ? buildLangText(params.lang, {
+          en: `Creating folder **${folder}** and organizing **${media.length}** selected file(s) into it.`,
+          hi: `फ़ोल्डर **${folder}** बनाकर उसमें **${media.length}** चुनी हुई फ़ोटो/फ़ाइलें व्यवस्थित की जा रही हैं।`,
+          hin: `Folder **${folder}** create karke **${media.length}** selected photo(s) usmein organize kar raha hoon.`,
+        })
+      : buildLangText(params.lang, {
+          en: `Prepared folder **${folder}** workflow. Attach the photos you want to organize (or click **Create Folder & Organize** below to initialize the folder now).`,
+          hi: `फ़ोल्डर **${folder}** तैयार करने की योजना बन गई है। कृपया फ़ोटो संलग्न करें या नीचे बटन दबाकर फ़ोल्डर बनाएँ।`,
+          hin: `Folder **${folder}** ke liye plan ready hai. Photos attach karo ya neeche button se folder abhi create karo.`,
+        }),
+  };
+}
+
 function buildWorkspaceBuildWorkflow(params: {
   lang: SupportedLanguageCode;
   projectTitle: string;
   rawPrompt: string;
 }): DeviceAutomationCommand {
   const wfId = createWorkflowId("ide");
-  const title = params.projectTitle.trim() || "Neon 2D Arcade Game";
+  const lower = params.rawPrompt.toLowerCase();
+  const is3dRacingOr3dGame =
+    /\b(3d|three\.?js|racing|car\s+game|webgl)\b/i.test(lower) &&
+    (/\b(game|racing|car|play|runner|shooter)\b/i.test(lower) || !/\bscene\b/i.test(lower));
+  const is3dSceneOnly = /\b(3d|three\.?js|webgl)\b/i.test(lower) && /\bscene\b/i.test(lower) && !is3dRacingOr3dGame;
+  const isWebsite = !is3dRacingOr3dGame && !is3dSceneOnly && /\b(website|web\s*app|landing\s*page|portfolio|dashboard)\b/i.test(lower) && !/\bgame\b/i.test(lower);
+
+  const projectKind: DeviceAutomationCommand["projectKind"] = is3dRacingOr3dGame
+    ? "game-3d"
+    : is3dSceneOnly
+    ? "threejs-scene"
+    : isWebsite
+    ? "website"
+    : "game";
+
+  const defaultTitle =
+    projectKind === "game-3d"
+      ? "Apex 3D Racing"
+      : projectKind === "threejs-scene"
+      ? "AETHER 3D Spatial Scene"
+      : projectKind === "website"
+      ? "AETHER Web Studio Site"
+      : "Neon 2D Arcade Game";
+
+  const title = params.projectTitle.trim() || defaultTitle;
+  const modeDesc =
+    projectKind === "game-3d"
+      ? "3D Three.js racing game (track, car, physics, controls, HUD & tests)"
+      : projectKind === "threejs-scene"
+      ? "3D Three.js WebGL scene"
+      : projectKind === "website"
+      ? "responsive multi-section website"
+      : "playable 2D Canvas game";
+
   const steps: AutomationStepItem[] = [
     {
       id: `${wfId}-step-1`,
@@ -1022,22 +1415,43 @@ function buildWorkspaceBuildWorkflow(params: {
     },
     {
       id: `${wfId}-step-2`,
-      code: "GENERATE_2D_GAME",
-      title: `Build playable 2D Canvas game: "${title}"`,
+      code: projectKind === "game-3d" ? "GENERATE_3D_GAME" : "GENERATE_2D_GAME",
+      title: `Create ${modeDesc}: "${title}"`,
       actionKind: "build_project",
       status: "pending",
     },
     {
       id: `${wfId}-step-3`,
       code: "RUN_DIAGNOSTICS",
-      title: "Verify HTML/CSS/JS game files cleanly",
+      title: "Run syntax diagnostics & security audit",
       actionKind: "build_project",
       status: "pending",
     },
     {
       id: `${wfId}-step-4`,
+      code: "RUN_TESTS",
+      title: "Execute automated physics & project tests",
+      actionKind: "run_tests",
+      status: "pending",
+    },
+    {
+      id: `${wfId}-step-5`,
+      code: "FIX_ERRORS",
+      title: "Auto-fix errors & verify clean pass",
+      actionKind: "fix_errors",
+      status: "pending",
+    },
+    {
+      id: `${wfId}-step-6`,
+      code: "SAVE_AND_EXPORT",
+      title: "Save IDE snapshot & prepare ZIP export",
+      actionKind: "save_export",
+      status: "pending",
+    },
+    {
+      id: `${wfId}-step-7`,
       code: "READY_TO_PREVIEW",
-      title: "Launch Live 2D Game Preview",
+      title: "Launch Live Playable Preview",
       actionKind: "preview",
       status: "pending",
     },
@@ -1048,10 +1462,14 @@ function buildWorkspaceBuildWorkflow(params: {
     workflowId: wfId,
     appId: "vscode",
     actionType: "workspace_build",
+    category: "creation_ide",
+    safetyRisk: "safe",
     targetName: "VS Code + AETHER IDE",
-    label: `Build & Play: ${title}`,
+    label: `Build, Test & Play: ${title}`,
+    goalSummary: `Create ${modeDesc} -> Run -> Test -> Fix -> Save & Export`,
     packageName: "com.microsoft.vscode",
     query: title,
+    projectKind,
     webUrl: "#chatbot/ide",
     ideTabTarget: "#chatbot/ide",
     requiresConfirmation: false,
@@ -1059,9 +1477,9 @@ function buildWorkspaceBuildWorkflow(params: {
     supportsAndroidNative: true,
     steps,
     confirmationReply: buildLangText(params.lang, {
-      en: `Creating playable 2D game **${title}** inside AETHER Workspace and preparing your VS Code / Live Preview launch.`,
-      hi: `**${title}** 2D गेम बनाया जा रहा है और लाइव प्ले-प्रिव्यू तथा VS Code लिंक तैयार किया जा रहा है।`,
-      hin: `Playable 2D game **${title}** banaya ja raha hai — AETHER IDE aur VS Code dono mein open karne ke liye buttons ready honge.`,
+      en: `Creating **${title}** (${modeDesc}) inside AETHER Workspace, running automated diagnostics/tests, and preparing live play + ZIP export.`,
+      hi: `AETHER वर्कस्पेस में **${title}** (${modeDesc}) बनाया जा रहा है, परीक्षण चलाकर लाइव प्रिव्यू और ZIP एक्सपोर्ट तैयार किया जा रहा है।`,
+      hin: `**${title}** (${modeDesc}) AETHER Workspace mein bana kar test, fix, save aur export ready kar raha hoon.`,
     }),
   };
 }
@@ -1153,7 +1571,8 @@ function tryParseFollowUpAutomation(
   trimmed: string,
   lower: string,
   lang: SupportedLanguageCode,
-  history?: AutomationHistoryTurn[]
+  history?: AutomationHistoryTurn[],
+  attachments?: AutomationAttachmentInput[]
 ): DeviceAutomationCommand | null {
   const prev = reconstructPreviousAutomation(history);
 
@@ -1189,6 +1608,84 @@ function tryParseFollowUpAutomation(
   }
 
   if (!prev) return null;
+
+  // 1b. Attachment continuation for waiting profile_update or file_management
+  if (attachments && attachments.length > 0 && (prev.actionType === "profile_update" || prev.actionType === "file_management")) {
+    if (prev.actionType === "profile_update") {
+      return buildProfileUpdateWorkflow({
+        lang,
+        appId: (prev.appId as "instagram" | "whatsapp" | "telegram") || "instagram",
+        attachments,
+      });
+    }
+    return buildFileManagementWorkflow({
+      lang,
+      folderName: prev.targetFolderName || "Organized_Photos",
+      attachments,
+    });
+  }
+
+  // 1c. Email follow-up updates (recipient email / subject / body)
+  if (prev.actionType === "send_email") {
+    const combinedEmailFollow = trimmed.match(
+      /^([^\s@]+@[^\s@]+\.[^\s@]+)(?:\s+(?:par|pe|ko))?(?:\s+(?:subject|sub)\s+["']?([^"'\n]{1,80}?)["']?)?(?:\s+(?:aur|and)?\s*(?:body|message)\s+["']?(.{1,240})["']?)?(?:\s+(?:bhej(?:o|do)|send(?:\s+karo)?|likh(?:o|do)))?[.!?]*$/i
+    );
+    const emailParMatch = trimmed.match(/([^\s@]+@[^\s@]+\.[^\s@]+)\s+(?:par|pe|ko)\s+(?:bhej(?:o|do)|send)/i);
+    const updatedEmail = combinedEmailFollow?.[1] || emailParMatch?.[1];
+    if (updatedEmail && isSafeEmailAddress(updatedEmail)) {
+      return buildMessagingWorkflow({
+        workflowId: prev.workflowId,
+        appId: "gmail",
+        lang,
+        intentMode: "prepare_message",
+        recipientRaw: updatedEmail,
+        subjectText: combinedEmailFollow?.[2]?.trim() || prev.subjectText,
+        messageText: combinedEmailFollow?.[3]?.trim() || prev.messageText || "Hello",
+      });
+    }
+    const subBodyMatch = trimmed.match(
+      /^subject\s+["']?([^"'\n]{1,80}?)["']?\s+(?:aur|and)?\s*(?:body|message)\s+["']?(.{1,240})["']?[.!?]*$/i
+    );
+    if (subBodyMatch?.[1] && subBodyMatch?.[2]) {
+      return buildMessagingWorkflow({
+        workflowId: prev.workflowId,
+        appId: "gmail",
+        lang,
+        intentMode: "prepare_message",
+        recipientRaw: prev.recipientHandle || prev.recipientName,
+        recipientHandleOverride: prev.recipientHandle,
+        subjectText: subBodyMatch[1].trim(),
+        messageText: subBodyMatch[2].trim(),
+      });
+    }
+    const subjectOnly = trimmed.match(/^(?:subject|sub)\s+(?:set\s+to\s+|change\s+to\s+)?["']?(.{1,90}?)["']?\s*(?:rakho|karo|kar\s+do)?$/i);
+    if (subjectOnly?.[1]) {
+      return buildMessagingWorkflow({
+        workflowId: prev.workflowId,
+        appId: "gmail",
+        lang,
+        intentMode: "prepare_message",
+        recipientRaw: prev.recipientHandle || prev.recipientName,
+        recipientHandleOverride: prev.recipientHandle,
+        subjectText: subjectOnly[1].trim(),
+        messageText: prev.messageText,
+      });
+    }
+  }
+
+  // 1d. Folder rename follow-up for file_management
+  if (prev.actionType === "file_management") {
+    const renameFolder = trimmed.match(
+      /^(?:folder(?:\s+ka\s+naam)?|rename\s+folder(?:\s+to)?)\s+["']?([a-zA-Z0-9 _.-]{2,40})["']?(?:\s+(?:rakho|karo|kar\s+do))?$/i
+    );
+    if (renameFolder?.[1]) {
+      return buildFileManagementWorkflow({
+        lang,
+        folderName: renameFolder[1].trim(),
+        attachments: prev.selectedMedia,
+      });
+    }
+  }
 
   // 2. Edit message replacement: "Message mein Hello ki jagah Hi likho" / "replace Hello with Hi"
   const replaceMatch =
@@ -1337,31 +1834,105 @@ function tryParseFollowUpAutomation(
 
 export function parseDeviceAutomationCommand(
   rawPrompt: string,
-  options?: { history?: AutomationHistoryTurn[] }
+  options?: { history?: AutomationHistoryTurn[]; attachments?: AutomationAttachmentInput[] }
 ): DeviceAutomationCommand | null {
   const trimmed = rawPrompt.trim();
-  if (!trimmed || trimmed.length > 360) return null;
+  if (!trimmed || trimmed.length > 420) return null;
 
   const lower = trimmed.toLowerCase();
   if (isConceptualQuestion(lower)) return null;
 
   const lang = detectTextLanguage(trimmed);
 
-  // 0. Context-aware follow-up commands ("Ab Rahul ko message bhejo", "Message mein Hello ki jagah Hi likho", "Nahi, WhatsApp par bhejo", "Cancel karo")
-  const followUp = tryParseFollowUpAutomation(trimmed, lower, lang, options?.history);
+  // 0. Context-aware follow-up commands ("Ab Rahul ko message bhejo", "Message mein Hello ki jagah Hi likho", "Nahi, WhatsApp par bhejo", "Cancel karo", email/folder/attachment follow-ups)
+  const followUp = tryParseFollowUpAutomation(
+    trimmed,
+    lower,
+    lang,
+    options?.history,
+    options?.attachments
+  );
   if (followUp) return followUp;
 
-  // 0b. Workspace / VS Code + Coding Build Automation ("Open VS Code and make 2D game", "VS Code kholo aur 2D game banao")
-  const workspaceBuildMatch = trimmed.match(
-    /\b(?:vs\s*code|vscode|visual\s+studio\s+code|aether\s+ide|ide)\b.*\b(?:make|create|build|banao|bana\s+do|banake|write|code)\b\s+(?:an?\s+)?(.{2,90})/i
-  );
-  if (workspaceBuildMatch?.[1]) {
-    let projRaw = workspaceBuildMatch[1]
-      .replace(/\b(to\s+vo\s+bana\s+ke|bana\s+ke|please|for\s+me)\b/gi, " ")
+  // 0a. Instagram / Social Profile Picture (DP) Update Workflow
+  const dpUpdateMatch =
+    /\b(instagram|insta|ig|whatsapp|telegram)\b/i.test(lower) &&
+    /\b(dp|profile\s*pic(?:ture)?|profile\s*photo|avatar|display\s*pic)\b/i.test(lower) &&
+    /\b(change|update|badal|laga|lagao|set|replace|edit|upload)\b/i.test(lower);
+  if (dpUpdateMatch) {
+    const appToken = lower.includes("whatsapp")
+      ? "whatsapp"
+      : lower.includes("telegram")
+      ? "telegram"
+      : "instagram";
+    return buildProfileUpdateWorkflow({
+      lang,
+      appId: appToken,
+      attachments: options?.attachments,
+    });
+  }
+
+  // 0a2. Phone / Workspace File & Photo Organization or Confirmed Deletion
+  const deleteFileMatch =
+    trimmed.match(
+      /(?:folder|directory)\s+["']?([a-zA-Z0-9 _.-]{2,40})["']?\s+(?:delete|remove|hatao|hata\s+do|mitao)/i
+    ) ??
+    trimmed.match(
+      /(?:delete|remove)\s+(?:the\s+)?(?:folder|directory)\s+["']?([a-zA-Z0-9 _.-]{2,40})["']?/i
+    );
+  if (deleteFileMatch?.[1]) {
+    return buildFileManagementWorkflow({
+      lang,
+      folderName: deleteFileMatch[1].trim(),
+      isDelete: true,
+      attachments: options?.attachments,
+    });
+  }
+
+  const organizeFolderMatch =
+    trimmed.match(
+      /(?:mere\s+phone\s+mein|phone\s+mein|device\s+mein|yahan|create|make|banao|bana\s+do).*?(?:["']([a-zA-Z0-9 _.-]{2,40})["']\s+(?:naam\s+ka\s+)?\bfolder\b|\bfolder\b(?:\s+(?:named|called|naam\s+ka)\s+["']?([a-zA-Z0-9 _.-]{2,40})["']?)?).*\b(organize|save|move|daal|rakh|photos?|pictures?|images?|files?|documents?)\b/i
+    ) ??
+    trimmed.match(
+      /(?:organize|save|move)\s+(?:selected\s+|these\s+|my\s+)?(?:photos?|pictures?|images?|files?|documents?)\s+(?:into|in|to)\s+(?:a\s+)?(?:folder\s+)?["']?([a-zA-Z0-9 _.-]{2,40})["']?/i
+    );
+  if (organizeFolderMatch) {
+    const namedFolder =
+      (organizeFolderMatch[1] || organizeFolderMatch[2] || "").trim() ||
+      (trimmed.match(/["']([a-zA-Z0-9 _.-]{2,40})["']\s*(?:naam\s+ka\s+)?folder/i)?.[1] ?? "") ||
+      (trimmed.match(/folder\s+(?:named|called|naam)\s+["']?([a-zA-Z0-9 _.-]{2,40})["']?/i)?.[1] ?? "");
+    const cleanFolder = /^(selected|these|my|photos?|pictures?|images?|files?|ek|new)$/i.test(namedFolder)
+      ? "Organized_Photos"
+      : namedFolder || "Organized_Photos";
+    return buildFileManagementWorkflow({
+      lang,
+      folderName: cleanFolder,
+      attachments: options?.attachments,
+    });
+  }
+
+  // 0b. Workspace / VS Code + Coding Build Automation ("VS Code kholo aur ek complete playable 3D racing game banao", "Open VS Code and make 2D game")
+  const workspaceBuildMatch =
+    trimmed.match(
+      /\b(?:vs\s*code|vscode|visual\s+studio\s+code|aether\s+ide|ide)\b.*?\b(?:make|create|build|write|code)\b\s+(?:an?\s+|ek\s+)?(.{2,110})/i
+    ) ??
+    trimmed.match(
+      /\b(?:vs\s*code|vscode|visual\s+studio\s+code|aether\s+ide|ide)\b(?:\s+(?:open\s+kar(?:o|do)?|khol(?:o|do)?|open|launch))?\s*(?:,|aur|and|then|mein|me|par)?\s*(?:ek\s+|an?\s+)?(.{2,110}?)\s+\b(?:banao|bana\s+do|banake|create\s+karo|make|build)\b[.!?]*$/i
+    ) ??
+    trimmed.match(
+      /^(?:please\s+|ek\s+)?(?:complete\s+|playable\s+|full\s+)+(?:3d|2d)\s+(?:racing\s+|arcade\s+|space\s+)?gam[ae]\s+(?:banao|bana\s+do|create\s+karo|make|build|create)[.!?]*$/i
+    );
+  if (workspaceBuildMatch) {
+    let projRaw = (workspaceBuildMatch[1] || trimmed)
+      .replace(/[.!?]+$/, "")
+      .replace(/\b(to\s+vo\s+bana\s+ke|bana\s+ke|banao|bana\s+do|please|for\s+me|complete|playable|full|ek)\b/gi, " ")
       .replace(/\b2d\s+gam[ae]s?\b/gi, "2D Arcade Game")
+      .replace(/\b3d\s+racing\s+gam[ae]s?\b/gi, "Apex 3D Racing")
       .replace(/\s+/g, " ")
       .trim();
-    if (!projRaw || projRaw.length < 3) projRaw = "2D Arcade Game";
+    if (!projRaw || projRaw.length < 3) {
+      projRaw = /\b3d\b/i.test(lower) ? "Apex 3D Racing" : "2D Arcade Game";
+    }
     return buildWorkspaceBuildWorkflow({
       lang,
       projectTitle: projRaw,
@@ -1439,14 +2010,15 @@ export function parseDeviceAutomationCommand(
     }
   }
 
-  // Multi-step YouTube open & search/play: "YouTube kholo aur lofi music chalao."
+  // Multi-step YouTube / App open & search/play:
+  // "YouTube kholo aur Minecraft tutorials search karke chalao."
+  // "YouTube kholo aur lofi music chalao."
   const ytMulti = trimmed.match(
-    /^(?:youtube|yt|spotify|github|google)\s+(?:open\s+kar(?:o|do)?|khol(?:o|do)?|open|launch)\s*(?:,|aur|and|then|fir)\s+(.{2,100}?)\s+(?:chalao|play(?:\s+karo)?|search(?:\s+karo)?|dikhao|find|open)[.!?]*$/i
+    /^(youtube|yt|spotify|github|google|reddit|amazon|flipkart|play\s*store)\s+(?:open\s+kar(?:o|do)?|khol(?:o|do)?|open|launch)\s*(?:,|aur|and|then|fir)\s+(.{2,100}?)\s+(?:search\s+karke\s+(?:chalao|play(?:\s+karo)?|dikhao|open(?:\s+karo)?)|chalao|play(?:\s+karo)?|search(?:\s+karo)?|dikhao|find|open)[.!?]*$/i
   );
-  if (ytMulti?.[1]) {
-    const appToken = trimmed.split(/\s+/)[0];
-    const app = resolveKnownMobileApp(appToken);
-    const q = ytMulti[1].trim();
+  if (ytMulti?.[1] && ytMulti?.[2]) {
+    const app = resolveKnownMobileApp(ytMulti[1].trim());
+    const q = ytMulti[2].trim();
     if (app && app.searchUrlTemplate) {
       const wfId = createWorkflowId(app.id);
       const targetUrl = app.searchUrlTemplate.replace("{query}", encodeURIComponent(q));
@@ -1462,10 +2034,31 @@ export function parseDeviceAutomationCommand(
         },
         {
           id: `${wfId}-step-2`,
+          code: "NAVIGATE_UI",
+          title: `Open ${app.name} Search`,
+          actionKind: "navigate_ui",
+          packageName: app.packageName,
+          accessibilityAction: "click_text",
+          accessibilityTargetText: "Search",
+          status: "pending",
+        },
+        {
+          id: `${wfId}-step-3`,
+          code: "FILL_FIELD",
+          title: `Type query "${q}"`,
+          actionKind: "fill_field",
+          packageName: app.packageName,
+          accessibilityAction: "type_into",
+          accessibilityTargetText: `Search::${q}`,
+          status: "pending",
+        },
+        {
+          id: `${wfId}-step-4`,
           code: "SEARCH_AND_OPEN",
-          title: `Search & open "${q}" on ${app.name}`,
+          title: `Search & play/open "${q}" on ${app.name}`,
           actionKind: "search_content",
           targetUrl,
+          deepLinkUrl: targetUrl,
           packageName: app.packageName,
           status: "pending",
         },
@@ -1475,8 +2068,11 @@ export function parseDeviceAutomationCommand(
         workflowId: wfId,
         appId: app.id,
         actionType: "search_in_app",
+        category: "app_navigation",
+        safetyRisk: "safe",
         targetName: app.name,
         label: `${app.name}: ${q}`,
+        goalSummary: `Open ${app.name} -> Search -> "${q}" -> Play`,
         packageName: app.packageName,
         query: q,
         webUrl: targetUrl,
@@ -1486,9 +2082,9 @@ export function parseDeviceAutomationCommand(
         supportsWeb: true,
         supportsAndroidNative: true,
         confirmationReply: buildLangText(lang, {
-          en: `Opening **${app.name}** and searching for **${q}**.`,
-          hi: `**${app.name}** खोलकर **${q}** चलाया/खोजा जा रहा है।`,
-          hin: `**${app.name}** kholkar **${q}** search & play kar raha hoon.`,
+          en: `Opening **${app.name}**, searching **${q}**, and launching playback/results.`,
+          hi: `**${app.name}** खोलकर **${q}** खोजा और चलाया जा रहा है।`,
+          hin: `**${app.name}** kholkar **${q}** search karke play kar raha hoon.`,
         }),
       };
     }
@@ -1547,9 +2143,9 @@ export function parseDeviceAutomationCommand(
     };
   }
 
-  // Gmail multi-step: "Gmail kholo aur alice@example.com ko email bhejo subject ... body ..."
+  // Gmail multi-step with email address OR named recipient ("Gmail kholo aur Rahul ko email likhkar bhejo")
   const gmailMulti = trimmed.match(
-    /^(?:gmail|mail|email)\s+(?:open\s+kar(?:o|do)?|khol(?:o|do)?|open)\s*(?:,|aur|and|then)\s*([^\s@]+@[^\s@]+\.[^\s@]+)\s+(?:ko\s+)?(?:e-?mail|mail)?\s*(?:bhej(?:o|do)|send(?:\s+karo)?)(?:\s+(?:subject|sub)\s+["']?([^"'\n]{1,80}?)["']?)?(?:\s+(?:body|message|text|[:,-])\s*["']?(.{1,200})["']?)?$/i
+    /^(?:gmail|mail|email)\s+(?:open\s+kar(?:o|do)?|khol(?:o|do)?|open)\s*(?:,|aur|and|then)\s*([^\s@]+@[^\s@]+\.[^\s@]+)\s+(?:ko\s+)?(?:e-?mail|mail)?\s*(?:likh(?:kar|ke)\s+)?(?:bhej(?:o|do)|send(?:\s+karo)?)(?:\s+(?:subject|sub)\s+["']?([^"'\n]{1,80}?)["']?)?(?:\s+(?:body|message|text|[:,-])\s*["']?(.{1,200})["']?)?$/i
   );
   if (gmailMulti?.[1] && isSafeEmailAddress(gmailMulti[1])) {
     return buildMessagingWorkflow({
@@ -1559,6 +2155,24 @@ export function parseDeviceAutomationCommand(
       recipientRaw: gmailMulti[1].trim(),
       subjectText: gmailMulti[2]?.trim(),
       messageText: gmailMulti[3]?.trim() || gmailMulti[2]?.trim() || "Email message",
+    });
+  }
+
+  const gmailNamedMulti =
+    trimmed.match(
+      /^(?:gmail|e-?mail|mail)\s+(?:open\s+kar(?:o|do)?|khol(?:o|do)?|open)\s*(?:,|aur|and|then)+\s*([a-z][a-z\s._-]{1,32}?)\s+ko\s+(?:ek\s+)?(?:e-?mail|mail)\s+(?:likh(?:kar|ke)?\s+)?(?:bhej(?:o|do)|compose(?:\s+karo)?|send(?:\s+karo)?|likh(?:o|do))(?:\s*(?:subject|sub)\s+["']?([^"'\n]{1,80}?)["']?)?(?:\s*(?:body|message|[:,-])\s*["']?(.{1,200})["']?)?[.!?]*$/i
+    ) ??
+    trimmed.match(
+      /^(?:send|write|compose)\s+(?:an?\s+)?(?:e-?mail|gmail)\s+to\s+([a-z][a-z\s._-]{1,32}?)(?:\s+(?:about|subject)\s+["']?([^"'\n]{1,80}?)["']?)?(?:\s+(?:saying|body|message)\s+["']?(.{1,200})["']?)?[.!?]*$/i
+    );
+  if (gmailNamedMulti?.[1]) {
+    return buildMessagingWorkflow({
+      appId: "gmail",
+      lang,
+      intentMode: "prepare_message",
+      recipientRaw: gmailNamedMulti[1].trim(),
+      subjectText: gmailNamedMulti[2]?.trim(),
+      messageText: gmailNamedMulti[3]?.trim(),
     });
   }
 
@@ -1876,6 +2490,121 @@ export function parseDeviceAutomationCommand(
         en: `Executing **${label}** via Android Accessibility Control.`,
         hi: `Android Accessibility Control द्वारा **${label}** चलाया जा रहा है।`,
         hin: `Android Accessibility Control ke through **${label}** execute kar raha hoon.`,
+      }),
+    };
+  }
+
+  // 6b. Swipe / Screen Inspect / Type-Into UI Interactions
+  const swipeMatch = lower.match(/\bswipe\s+(up|down|left|right)\b/i);
+  if (swipeMatch?.[1]) {
+    const dir = swipeMatch[1].toLowerCase() as "up" | "down" | "left" | "right";
+    const acc = `swipe_${dir}` as AccessibilityActionKind;
+    return {
+      isCommand: true,
+      workflowId: createWorkflowId("swipe"),
+      actionType: "ui_interaction",
+      category: "ui_interaction",
+      safetyRisk: "safe",
+      targetName: "Screen Gesture",
+      label: `Swipe ${dir.toUpperCase()}`,
+      accessibilityAction: acc,
+      gestureDirection: dir,
+      requiresConfirmation: false,
+      supportsWeb: false,
+      supportsAndroidNative: true,
+      requiresAccessibility: true,
+      steps: [
+        {
+          id: "swipe-1",
+          code: acc.toUpperCase(),
+          title: `Perform swipe ${dir} via Android Accessibility`,
+          actionKind: "navigate_ui",
+          accessibilityAction: acc,
+          status: "pending",
+        },
+      ],
+      confirmationReply: buildLangText(lang, {
+        en: `Executing **Swipe ${dir.toUpperCase()}** via Android Accessibility.`,
+        hi: `स्क्रीन पर **${dir.toUpperCase()} स्वाइप** किया जा रहा है।`,
+        hin: `Screen par **Swipe ${dir.toUpperCase()}** execute kar raha hoon.`,
+      }),
+    };
+  }
+
+  if (
+    /^(?:inspect\s+screen|read\s+screen|analyze\s+screen|what'?s\s+on\s+(?:my\s+)?screen|screen\s+(?:dekho|padho|samjho|analyze\s+karo|read\s+karo))[.!?]*$/i.test(
+      lower
+    )
+  ) {
+    return {
+      isCommand: true,
+      workflowId: createWorkflowId("inspect"),
+      actionType: "ui_interaction",
+      category: "ui_interaction",
+      safetyRisk: "safe",
+      targetName: "Screen Understanding",
+      label: "Inspect & Understand Screen",
+      accessibilityAction: "inspect_screen",
+      requiresConfirmation: false,
+      supportsWeb: true,
+      supportsAndroidNative: true,
+      requiresAccessibility: true,
+      steps: [
+        {
+          id: "inspect-1",
+          code: "INSPECT_SCREEN",
+          title: "Capture UI hierarchy / screen context & detect security gates",
+          actionKind: "verify",
+          accessibilityAction: "inspect_screen",
+          status: "pending",
+        },
+      ],
+      confirmationReply: buildLangText(lang, {
+        en: "Ready to inspect the active screen via Android Accessibility UI hierarchy (or permitted screenshot).",
+        hi: "सक्रिय स्क्रीन को Android Accessibility द्वारा पढ़ने के लिए तैयार है।",
+        hin: "Active screen ki UI hierarchy inspect karne ke liye ready hoon.",
+      }),
+    };
+  }
+
+  const typeIntoMatch =
+    trimmed.match(/^(?:type|enter|fill|likho)\s+["'](.{1,120})["']\s+(?:in|into)\s+["']?(.{2,50}?)["']?$/i) ??
+    trimmed.match(/^["']?(.{2,50}?)["']?\s+(?:mein|me|field\s+mein)\s+["']?(.{1,120}?)["']?\s+(?:type\s+karo|likho|fill\s+karo)$/i);
+  if (typeIntoMatch?.[1] && typeIntoMatch?.[2]) {
+    const isHiFirst = /\b(?:mein|me|field)\b/i.test(trimmed);
+    const inputText = (isHiFirst ? typeIntoMatch[2] : typeIntoMatch[1]).trim();
+    const fieldHint = (isHiFirst ? typeIntoMatch[1] : typeIntoMatch[2]).trim();
+    return {
+      isCommand: true,
+      workflowId: createWorkflowId("type"),
+      actionType: "ui_interaction",
+      category: "ui_interaction",
+      safetyRisk: "safe",
+      targetName: fieldHint,
+      label: `Type into "${fieldHint}"`,
+      accessibilityAction: "type_into",
+      accessibilityTargetText: `${fieldHint}::${inputText}`,
+      fieldHint,
+      inputText,
+      requiresConfirmation: false,
+      supportsWeb: false,
+      supportsAndroidNative: true,
+      requiresAccessibility: true,
+      steps: [
+        {
+          id: "type-1",
+          code: "TYPE_INTO",
+          title: `Type "${inputText}" into "${fieldHint}"`,
+          actionKind: "fill_field",
+          accessibilityAction: "type_into",
+          accessibilityTargetText: `${fieldHint}::${inputText}`,
+          status: "pending",
+        },
+      ],
+      confirmationReply: buildLangText(lang, {
+        en: `Ready to type _"${inputText}"_ into **"${fieldHint}"** (password/OTP fields are always skipped for safety).`,
+        hi: `**"${fieldHint}"** फ़ील्ड में _"${inputText}"_ लिखने के लिए तैयार है।`,
+        hin: `**"${fieldHint}"** mein _"${inputText}"_ type karne ke liye ready hoon.`,
       }),
     };
   }

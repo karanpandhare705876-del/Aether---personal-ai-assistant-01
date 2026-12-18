@@ -2,6 +2,7 @@ import type {
   AutomationStepItem,
   DeviceAutomationActionMeta,
 } from "../types/aether";
+import { apiUrl } from "./apiClient";
 
 export interface AetherAndroidBridgeApi {
   speak?: (text: string) => void;
@@ -20,6 +21,9 @@ export interface AetherAndroidBridgeApi {
   setAlarm?: (hour: number, minute: number, label: string) => boolean;
   setTimer?: (seconds: number, label: string) => boolean;
   performAccessibilityAction?: (action: string, targetText: string) => boolean;
+  dumpScreenHierarchy?: () => string;
+  createMediaFolder?: (folderName: string, category?: string) => boolean;
+  downloadFile?: (url: string, fileName: string) => boolean;
   listInstalledApps?: () => string;
   getCapabilities?: () => string;
   getVersionName?: () => string;
@@ -29,6 +33,26 @@ declare global {
   interface Window {
     AetherAndroid?: AetherAndroidBridgeApi;
   }
+}
+
+export interface ScreenAnalysisSummary {
+  ok: boolean;
+  packageName?: string;
+  detectedAppName?: string;
+  screenSummary: string;
+  blockedBySecurityGate: boolean;
+  securityGateReason?: string;
+  interactiveTargets: Array<{
+    label: string;
+    kind: "button" | "input" | "scrollable";
+    viewId?: string;
+  }>;
+  recommendedNextAction?: {
+    action: "click_text" | "type_into" | "scroll_down" | "confirm" | "user_assist";
+    target?: string;
+    reason: string;
+  };
+  userAssistedFallback?: string;
 }
 
 export interface MobileAutomationExecutionResult {
@@ -47,6 +71,16 @@ export interface MobileAutomationExecutionResult {
   steps?: AutomationStepItem[];
   resolvedHandle?: string;
   resolvedMessage?: string;
+  organizedFiles?: Array<{
+    name: string;
+    folder: string;
+    mimeType: string;
+    sizeBytes: number;
+    downloadUrl: string;
+  }>;
+  verificationReport?: DeviceAutomationActionMeta["verificationReport"];
+  snapshotId?: string;
+  screenAnalysis?: ScreenAnalysisSummary;
 }
 
 const RECENT_EXECUTION_TIMESTAMPS = new Map<string, number>();
@@ -62,7 +96,15 @@ export function isAllowedSafeLaunchUrl(rawUrl?: string): boolean {
   if (!rawUrl) return false;
   const trimmed = rawUrl.trim();
   if (/^(javascript|data|vbscript|file|blob|about):/i.test(trimmed)) return false;
-  if (trimmed.startsWith("/api/ide/projects/") && trimmed.includes("/preview")) return true;
+  if (
+    trimmed.startsWith("/api/ide/projects/") &&
+    (trimmed.includes("/preview") || trimmed.endsWith("/export.zip"))
+  ) {
+    return true;
+  }
+  if (trimmed.startsWith("/api/automation/files/download")) {
+    return true;
+  }
   if (trimmed.startsWith("#chatbot")) return true;
   return /^(https?:|tel:|mailto:|sms:|geo:|vscode:)/i.test(trimmed);
 }
@@ -160,8 +202,9 @@ function buildEffectiveTargetUrl(
     return "https://web.telegram.org/k/";
   }
 
-  if (cmd.appId === "gmail" && (cmd.recipientHandle || cmd.recipientName || "").includes("@")) {
-    const toEmail = cmd.recipientHandle || cmd.recipientName || "";
+  if (cmd.appId === "gmail") {
+    const candidateEmail = handle || cmd.recipientHandle || cmd.recipientName || "";
+    const toEmail = candidateEmail.includes("@") ? candidateEmail : "";
     const mailParams: string[] = [];
     if (cmd.subjectText) mailParams.push(`subject=${encodeURIComponent(cmd.subjectText)}`);
     if (msg) mailParams.push(`body=${encodeURIComponent(msg)}`);
@@ -296,8 +339,12 @@ export function executeDeviceAutomation(
     return {
       status: "awaiting_confirmation",
       note: cmd.requiresDisambiguation && !effectiveHandle
-        ? `Verify exact recipient (${cmd.recipientName}) and confirm message before sending.`
-        : "Review recipient and message, then click Confirm & Send / Run.",
+        ? `Verify exact recipient (${cmd.recipientName}) and confirm before proceeding.`
+        : cmd.safetyRisk === "confirm_profile"
+        ? "Preview your selected profile photo and click Confirm & Run to proceed."
+        : cmd.safetyRisk === "confirm_delete"
+        ? "Confirm carefully before deleting files or folders."
+        : "Review details below, then click Confirm & Send / Run.",
       runtimeUsed,
       resolvedHandle: effectiveHandle,
       resolvedMessage: effectiveMessage,
@@ -317,11 +364,107 @@ export function executeDeviceAutomation(
     );
     return {
       status: "awaiting_confirmation",
-      note: `Select a match or enter the exact handle/number for "${cmd.recipientName}" first.`,
+      note: `Select a match or enter the exact handle/email/number for "${cmd.recipientName}" first.`,
       runtimeUsed,
       resolvedHandle: effectiveHandle,
       resolvedMessage: effectiveMessage,
       steps: blockedSteps,
+    };
+  }
+
+  // Profile / DP Change Workflow (honest Android Accessibility navigation or Web Edit-Profile handoff)
+  if (cmd.actionType === "profile_update") {
+    if (!cmd.selectedMedia || cmd.selectedMedia.length === 0) {
+      return {
+        status: "requires_user_action",
+        note: "Please attach or select a photo first so AETHER can preview your new profile picture.",
+        runtimeUsed,
+        steps: clonedSteps,
+      };
+    }
+    if (bridge) {
+      const launched = cmd.packageName
+        ? Boolean(bridge.launchApp?.(cmd.packageName, cmd.webUrl ?? ""))
+        : Boolean(bridge.launchAppByLabel?.(cmd.targetName));
+      if (!launched) {
+        if (clonedSteps?.[0]) clonedSteps[0].status = "failed";
+        return {
+          status: "failed",
+          note: `Could not launch ${cmd.targetName} on this Android device.`,
+          runtimeUsed: "android_native",
+          steps: clonedSteps,
+        };
+      }
+      if (clonedSteps?.[0]) clonedSteps[0].status = "completed";
+
+      if (typeof bridge.dumpScreenHierarchy === "function") {
+        try {
+          const rawTree = bridge.dumpScreenHierarchy();
+          const parsed = JSON.parse(rawTree) as {
+            hasPasswordField?: boolean;
+            hasOtpOrCaptcha?: boolean;
+            hasSensitiveGate?: boolean;
+          };
+          if (parsed.hasPasswordField || parsed.hasOtpOrCaptcha || parsed.hasSensitiveGate) {
+            return {
+              status: "requires_user_action",
+              note: "Login, OTP, or security gate detected on screen — complete it manually, then resume.",
+              runtimeUsed: "android_native",
+              steps: clonedSteps,
+            };
+          }
+        } catch {
+          // Ignore malformed hierarchy string
+        }
+      }
+
+      if (bridge.isAccessibilityEnabled?.()) {
+        for (const step of clonedSteps ?? []) {
+          if (step.actionKind === "navigate_ui" && step.accessibilityAction && step.accessibilityTargetText) {
+            const ok = Boolean(
+              bridge.performAccessibilityAction?.(step.accessibilityAction, step.accessibilityTargetText)
+            );
+            step.status = ok ? "completed" : "requires_user_action";
+          } else if (step.actionKind === "select_media" || step.actionKind === "preview" || step.actionKind === "confirm") {
+            step.status = "completed";
+          }
+        }
+        return {
+          status: "requires_user_action",
+          note: `Opened ${cmd.targetName} and navigated profile controls. Pick/confirm the photo inside ${cmd.targetName} to finalize your DP.`,
+          runtimeUsed: "android_native",
+          steps: clonedSteps,
+        };
+      }
+
+      return {
+        status: "requires_user_action",
+        note: `Opened ${cmd.targetName}. Enable Android Accessibility Control for automatic Profile -> Edit Profile taps, or select "${cmd.selectedMedia[0].name}" manually.`,
+        runtimeUsed: "android_native",
+        steps: clonedSteps,
+      };
+    }
+
+    const editUrl = cmd.webUrl || "https://www.instagram.com/accounts/edit/";
+    const opened = openExternalUrlSafely(editUrl);
+    if (!opened) {
+      return {
+        status: "popup_blocked",
+        note: `Browser blocked opening ${cmd.targetName} Edit Profile automatically — click Retry or launch link.`,
+        runtimeUsed: "web_browser",
+        steps: clonedSteps,
+      };
+    }
+    const nextSteps = clonedSteps?.map((s) =>
+      s.code === "EXECUTE_ACTION"
+        ? { ...s, status: "requires_user_action" as const, detail: `Upload "${cmd.selectedMedia?.[0]?.name || "selected photo"}" in Edit Profile.` }
+        : { ...s, status: "completed" as const }
+    );
+    return {
+      status: "requires_user_action",
+      note: `Opened ${cmd.targetName} Edit Profile in a new tab. Upload & confirm "${cmd.selectedMedia[0].name}" in your logged-in ${cmd.targetName} session.`,
+      runtimeUsed: "web_browser",
+      steps: nextSteps,
     };
   }
 
@@ -665,7 +808,27 @@ export function executeDeviceAutomation(
         });
       }
 
-      if (cmd.actionType === "accessibility" && cmd.accessibilityAction) {
+      if (
+        (cmd.actionType === "accessibility" || cmd.actionType === "ui_interaction") &&
+        cmd.accessibilityAction
+      ) {
+        if (cmd.accessibilityAction === "inspect_screen") {
+          const hierarchy = bridge.dumpScreenHierarchy?.();
+          if (hierarchy) {
+            return {
+              status: "executed",
+              note: "Captured live Android UI hierarchy for screen understanding.",
+              runtimeUsed: "android_native",
+              steps: clonedSteps?.map((s) => ({ ...s, status: "completed" })),
+            };
+          }
+          return {
+            status: "android_required",
+            note: "Enable 'AETHER Mobile Automation' in Android Accessibility Settings to inspect UI hierarchy.",
+            runtimeUsed: "android_native",
+            steps: clonedSteps,
+          };
+        }
         const accEnabled = bridge.isAccessibilityEnabled ? bridge.isAccessibilityEnabled() : false;
         if (!accEnabled) {
           return {
@@ -753,3 +916,257 @@ export function executeDeviceAutomation(
     steps: clonedSteps,
   };
 }
+
+export async function executeDeviceAutomationAsync(
+  cmd: DeviceAutomationActionMeta,
+  options?: {
+    userInitiated?: boolean;
+    executionKey?: string;
+    allowRepeat?: boolean;
+    selectedHandle?: string;
+    allowInboxFallback?: boolean;
+    editedMessage?: string;
+    cancelled?: boolean;
+    verifyAndFix?: boolean;
+    inspectScreen?: boolean;
+    hierarchyJson?: string;
+    screenshotDataUrl?: string;
+  }
+): Promise<MobileAutomationExecutionResult> {
+  const bridge = getAndroidBridge();
+  const runtimeUsed: "android_native" | "web_browser" = bridge ? "android_native" : "web_browser";
+  const clonedSteps = cmd.steps?.map((s) => ({ ...s }));
+
+  if (options?.cancelled) {
+    return executeDeviceAutomation(cmd, { cancelled: true, executionKey: options.executionKey });
+  }
+
+  // 1. Inspect Screen via Android Accessibility hierarchy or permitted screenshot
+  if (
+    options?.inspectScreen ||
+    (cmd.actionType === "ui_interaction" && cmd.accessibilityAction === "inspect_screen")
+  ) {
+    const hierarchyJson = options?.hierarchyJson ?? bridge?.dumpScreenHierarchy?.();
+    if (!hierarchyJson && !options?.screenshotDataUrl) {
+      return {
+        status: "android_required",
+        note: "Enable 'AETHER Mobile Automation' in Android Accessibility Settings (or capture a permitted screenshot) to inspect live UI elements.",
+        runtimeUsed,
+        steps: clonedSteps,
+      };
+    }
+    try {
+      const resp = await fetch(apiUrl("/api/automation/screen/analyze"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          hierarchyJson,
+          screenshotDataUrl: options?.screenshotDataUrl,
+          currentGoal: cmd.goalSummary || cmd.label,
+        }),
+      });
+      const analysis = (await resp.json()) as ScreenAnalysisSummary;
+      return {
+        status: analysis.blockedBySecurityGate
+          ? "requires_user_action"
+          : analysis.ok
+          ? "executed"
+          : "failed",
+        note: analysis.screenSummary,
+        runtimeUsed,
+        screenAnalysis: analysis,
+        steps: clonedSteps?.map((s) => ({
+          ...s,
+          status: analysis.blockedBySecurityGate
+            ? "requires_user_action"
+            : analysis.ok
+            ? "completed"
+            : "failed",
+        })),
+      };
+    } catch (err) {
+      return {
+        status: "failed",
+        note: err instanceof Error ? err.message : "Screen analysis request failed.",
+        runtimeUsed,
+        steps: clonedSteps,
+      };
+    }
+  }
+
+  // 2. IDE Project Run + Test + Auto-Fix + Snapshot Verification
+  if (cmd.actionType === "workspace_build" && options?.verifyAndFix && cmd.projectId) {
+    try {
+      const resp = await fetch(
+        apiUrl(`/api/ide/projects/${encodeURIComponent(cmd.projectId)}/verify-fix`),
+        { method: "POST" }
+      );
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        report?: NonNullable<DeviceAutomationActionMeta["verificationReport"]> & {
+          snapshotId?: string;
+        };
+        error?: string;
+      };
+      if (!resp.ok || !data.report) {
+        return {
+          status: "failed",
+          note: data.error || "Verification run failed.",
+          runtimeUsed,
+          steps: clonedSteps,
+        };
+      }
+      const rep = data.report;
+      return {
+        status: rep.ok ? "executed" : "requires_user_action",
+        note: `Diagnostics: ${rep.diagnosticsOk ? "PASS" : "FAIL"} · Tests: ${rep.testsOk ? "PASS" : "FAIL"}${rep.fixesApplied.length ? ` · Fixed: ${rep.fixesApplied.join(", ")}` : ""}`,
+        runtimeUsed,
+        verificationReport: {
+          ok: rep.ok,
+          diagnosticsOk: rep.diagnosticsOk,
+          testsOk: rep.testsOk,
+          diagnosticsSummary: rep.diagnosticsSummary,
+          testOutput: rep.testOutput,
+          securityFindingsCount: rep.securityFindingsCount,
+          fixesApplied: rep.fixesApplied,
+        },
+        snapshotId: rep.snapshotId,
+        steps: clonedSteps?.map((s) => {
+          if (s.code === "RUN_DIAGNOSTICS") {
+            return { ...s, status: rep.diagnosticsOk ? "completed" : "failed", detail: rep.diagnosticsSummary };
+          }
+          if (s.code === "RUN_TESTS") {
+            return { ...s, status: rep.testsOk ? "completed" : "failed", detail: rep.testOutput };
+          }
+          if (s.code === "FIX_ERRORS") {
+            return {
+              ...s,
+              status: rep.ok ? "completed" : "requires_user_action",
+              title: rep.fixesApplied.length > 0 ? `Auto-fixed: ${rep.fixesApplied.join("; ")}` : s.title,
+            };
+          }
+          return { ...s, status: rep.ok ? "completed" : s.status };
+        }),
+      };
+    } catch (err) {
+      return {
+        status: "failed",
+        note: err instanceof Error ? err.message : "IDE verification failed.",
+        runtimeUsed,
+        steps: clonedSteps,
+      };
+    }
+  }
+
+  // 3. Managed Folder & Photo Organization / Confirmed Deletion
+  if (cmd.actionType === "file_management") {
+    if (cmd.requiresConfirmation && !options?.userInitiated) {
+      return {
+        status: "awaiting_confirmation",
+        note: `Confirm before deleting "${cmd.targetFolderName}".`,
+        runtimeUsed,
+        steps: clonedSteps,
+      };
+    }
+
+    if (cmd.safetyRisk === "confirm_delete") {
+      try {
+        const resp = await fetch(apiUrl("/api/automation/files"), {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            confirmed: true,
+            folderName: cmd.targetFolderName,
+          }),
+        });
+        const data = (await resp.json()) as { ok?: boolean; deleted?: string; error?: string };
+        if (!resp.ok || !data.ok) {
+          return {
+            status: "failed",
+            note: data.error || "Delete operation failed.",
+            runtimeUsed,
+            steps: clonedSteps?.map((s) => ({ ...s, status: "failed" })),
+          };
+        }
+        return {
+          status: "executed",
+          note: `Deleted "${data.deleted}" after explicit user confirmation.`,
+          runtimeUsed,
+          steps: clonedSteps?.map((s) => ({ ...s, status: "completed" })),
+        };
+      } catch (err) {
+        return {
+          status: "failed",
+          note: err instanceof Error ? err.message : "Delete request failed.",
+          runtimeUsed,
+          steps: clonedSteps,
+        };
+      }
+    }
+
+    const folderName = cmd.targetFolderName || "Organized_Photos";
+    const androidCreated = Boolean(bridge?.createMediaFolder?.(folderName, "pictures"));
+    try {
+      const resp = await fetch(apiUrl("/api/automation/files/organize"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          folderName,
+          files: (cmd.selectedMedia ?? []).map((m) => ({
+            name: m.name,
+            mimeType: m.mimeType,
+            dataBase64: m.dataBase64,
+            dataUrl: m.previewDataUrl,
+          })),
+        }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        folder?: string;
+        savedFiles?: MobileAutomationExecutionResult["organizedFiles"];
+        errors?: string[];
+        error?: string;
+      };
+      if (!resp.ok) {
+        return {
+          status: "failed",
+          note: data.error || "Could not create folder.",
+          runtimeUsed,
+          steps: clonedSteps,
+        };
+      }
+      const saved = data.savedFiles ?? [];
+      if (androidCreated && bridge?.downloadFile && typeof window !== "undefined") {
+        for (const f of saved.slice(0, 6)) {
+          bridge.downloadFile(`${window.location.origin}${f.downloadUrl}`, f.name);
+        }
+      }
+      const hasMedia = (cmd.selectedMedia ?? []).length > 0;
+      const done = saved.length > 0 || !hasMedia;
+      return {
+        status: saved.length > 0 ? "executed" : hasMedia ? "requires_user_action" : "requires_user_action",
+        note:
+          saved.length > 0
+            ? `Folder "${data.folder || folderName}" ready with ${saved.length} organized file(s)${androidCreated ? " (synced to Android Pictures folder)" : ""}.`
+            : `Folder "${data.folder || folderName}" created${androidCreated ? " on Android Pictures" : " in managed workspace"}. Attach photos to organize them in.`,
+        runtimeUsed,
+        organizedFiles: saved,
+        steps: clonedSteps?.map((s) => {
+          if (s.code === "CREATE_FOLDER") return { ...s, status: "completed" };
+          if (saved.length > 0) return { ...s, status: "completed" };
+          return { ...s, status: done ? "requires_user_action" : "pending" };
+        }),
+      };
+    } catch (err) {
+      return {
+        status: "failed",
+        note: err instanceof Error ? err.message : "Folder organization failed.",
+        runtimeUsed,
+        steps: clonedSteps,
+      };
+    }
+  }
+
+  return executeDeviceAutomation(cmd, options);
+}
+

@@ -4,6 +4,7 @@ import type { DeviceAutomationActionMeta } from "../types/aether.ts";
 import {
   clearAutomationExecutionHistory,
   executeDeviceAutomation,
+  executeDeviceAutomationAsync,
   isAllowedSafeLaunchUrl,
   type AetherAndroidBridgeApi,
 } from "./mobileAutomation.ts";
@@ -298,5 +299,278 @@ test("executeDeviceAutomation runs multi-step messaging safely, guards duplicate
 
   clearAutomationExecutionHistory();
   uninstallMockGlobals();
+});
+
+test("isAllowedSafeLaunchUrl permits relative IDE export.zip and managed file download endpoints", () => {
+  assert.equal(isAllowedSafeLaunchUrl("/api/ide/projects/race3d/export.zip"), true);
+  assert.equal(
+    isAllowedSafeLaunchUrl("/api/automation/files/download?folder=Trips&file=pic.png"),
+    true
+  );
+  assert.equal(isAllowedSafeLaunchUrl("/api/arbitrary/evil"), false);
+});
+
+test("executeDeviceAutomation handles profile_update Android security-gate halt, Accessibility navigation, and honest web fallback", () => {
+  clearAutomationExecutionHistory();
+  let dumpJson = JSON.stringify({
+    packageName: "com.instagram.android",
+    hasPasswordField: false,
+    hasOtpOrCaptcha: true,
+    hasSensitiveGate: true,
+    nodes: [{ text: "Enter OTP", isPassword: false }],
+  });
+  const performedActions: string[] = [];
+
+  installMockWindow({
+    androidBridge: {
+      launchApp: () => true,
+      openUrl: () => true,
+      isAccessibilityEnabled: () => true,
+      performAccessibilityAction: (action, target) => {
+        performedActions.push(`${action}:${target}`);
+        return true;
+      },
+      dumpScreenHierarchy: () => dumpJson,
+      getCapabilities: () => "{}",
+    },
+  });
+
+  const dpCmd: DeviceAutomationActionMeta = {
+    isCommand: true,
+    workflowId: "wf-dp-1",
+    appId: "instagram",
+    actionType: "profile_update",
+    safetyRisk: "confirm_profile",
+    targetName: "Instagram",
+    label: "Change Instagram Profile Photo (DP)",
+    packageName: "com.instagram.android",
+    webUrl: "https://www.instagram.com/accounts/edit/",
+    selectedMedia: [{ name: "avatar.png", mimeType: "image/png" }],
+    requiresConfirmation: true,
+    supportsWeb: true,
+    supportsAndroidNative: true,
+    steps: [
+      { id: "1", code: "OPEN_APP", title: "Open Instagram", actionKind: "open_app", status: "pending" },
+      { id: "2", code: "NAVIGATE_UI", title: "Profile", actionKind: "navigate_ui", accessibilityAction: "click_text", accessibilityTargetText: "Profile", status: "pending" },
+      { id: "3", code: "SELECT_MEDIA", title: "Photo", actionKind: "select_media", status: "pending" },
+      { id: "4", code: "CONFIRM", title: "Confirm", actionKind: "confirm", requiresConfirmation: true, status: "awaiting_confirmation" },
+    ],
+  };
+
+  // Security gate (OTP/Password) must halt immediately without clicking
+  const halted = executeDeviceAutomation(dpCmd, {
+    userInitiated: true,
+    executionKey: "dp-gate",
+  });
+  assert.equal(halted.status, "requires_user_action");
+  assert.match(halted.note, /login|OTP|CAPTCHA|security/i);
+  assert.equal(performedActions.length, 0);
+
+  // Clean screen proceeds with Accessibility UI navigation
+  dumpJson = JSON.stringify({
+    packageName: "com.instagram.android",
+    hasPasswordField: false,
+    hasOtpOrCaptcha: false,
+    hasSensitiveGate: false,
+    nodes: [{ text: "Profile", clickable: true }],
+  });
+  const okAndroid = executeDeviceAutomation(dpCmd, {
+    userInitiated: true,
+    executionKey: "dp-ok",
+  });
+  assert.equal(okAndroid.status, "requires_user_action");
+  assert.equal(performedActions.includes("click_text:Profile"), true);
+  assert.equal(okAndroid.steps?.[0].status, "completed");
+
+  // Web mode opens Edit Profile honestly without faking silent upload
+  uninstallMockGlobals();
+  clearAutomationExecutionHistory();
+  installMockWindow({ windowOpenReturns: { opener: {} } });
+  const webDp = executeDeviceAutomation(dpCmd, {
+    userInitiated: true,
+    executionKey: "dp-web",
+  });
+  assert.equal(webDp.status, "requires_user_action");
+  assert.match(webDp.note, /Edit Profile/i);
+
+  clearAutomationExecutionHistory();
+  uninstallMockGlobals();
+});
+
+test("executeDeviceAutomationAsync handles screen analysis, IDE verify-fix, and file organize + confirmed delete", async () => {
+  clearAutomationExecutionHistory();
+  const originalFetch = globalThis.fetch;
+  const fetchCalls: Array<{ url: string; method: string; body?: string }> = [];
+
+  installMockWindow({
+    androidBridge: {
+      launchApp: () => true,
+      openUrl: () => true,
+      isAccessibilityEnabled: () => true,
+      performAccessibilityAction: () => true,
+      dumpScreenHierarchy: () =>
+        JSON.stringify({
+          packageName: "com.instagram.android",
+          hasSensitiveGate: false,
+          nodes: [{ text: "Edit profile", clickable: true }],
+        }),
+      createMediaFolder: () => true,
+      getCapabilities: () => "{}",
+    },
+  });
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input.toString();
+    const method = init?.method || "GET";
+    fetchCalls.push({ url, method, body: typeof init?.body === "string" ? init.body : undefined });
+
+    if (url.includes("/api/automation/screen/analyze")) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          screenSummary: "Instagram screen analyzed: 1 interactive element detected.",
+          blockedBySecurityGate: false,
+          interactiveTargets: [{ label: "Edit profile", kind: "button" }],
+          recommendedNextAction: {
+            action: "click_text",
+            target: "Edit profile",
+            reason: 'Found matching UI element "Edit profile" for active goal.',
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    if (url.includes("/api/ide/projects/race3d/verify-fix")) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          report: {
+            ok: true,
+            diagnosticsOk: true,
+            testsOk: true,
+            diagnosticsSummary: "2 clean files",
+            testOutput: "2/2 passed",
+            securityFindingsCount: 0,
+            fixesApplied: [],
+            snapshotId: "snap-1",
+            exportZipUrl: "/api/ide/projects/race3d/export.zip",
+            previewUrl: "/api/ide/projects/race3d/preview/index.html",
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    if (url.includes("/api/automation/files/organize")) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          folder: "TripPhotos",
+          savedFiles: [
+            {
+              folder: "TripPhotos",
+              name: "sunset.png",
+              sizeBytes: 68,
+              mimeType: "image/png",
+              downloadUrl: "/api/automation/files/download?folder=TripPhotos&file=sunset.png",
+            },
+          ],
+          errors: [],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    if (url.endsWith("/api/automation/files") && method === "DELETE") {
+      return new Response(JSON.stringify({ ok: true, deleted: "TripPhotos" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    return new Response(JSON.stringify({ error: "Not mocked" }), { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    // 1. UI Screen inspect
+    const inspectOutcome = await executeDeviceAutomationAsync(
+      {
+        isCommand: true,
+        actionType: "ui_interaction",
+        targetName: "Screen Inspector",
+        label: "Inspect screen",
+        accessibilityAction: "inspect_screen",
+        requiresConfirmation: false,
+        supportsWeb: true,
+        supportsAndroidNative: true,
+      },
+      { userInitiated: true, executionKey: "inspect-1" }
+    );
+    assert.equal(inspectOutcome.status, "executed");
+    assert.equal(inspectOutcome.screenAnalysis?.recommendedNextAction?.target, "Edit profile");
+
+    // 2. IDE Verify & Auto-Fix
+    const verifyOutcome = await executeDeviceAutomationAsync(
+      {
+        isCommand: true,
+        actionType: "workspace_build",
+        targetName: "AETHER IDE",
+        label: "Build 3D Game",
+        projectId: "race3d",
+        requiresConfirmation: false,
+        supportsWeb: true,
+        supportsAndroidNative: false,
+      },
+      { userInitiated: true, verifyAndFix: true, executionKey: "verify-1" }
+    );
+    assert.equal(verifyOutcome.status, "executed");
+    assert.equal(verifyOutcome.verificationReport?.testsOk, true);
+    assert.equal(verifyOutcome.snapshotId, "snap-1");
+
+    // 3. Organize Photos into Folder
+    const orgOutcome = await executeDeviceAutomationAsync(
+      {
+        isCommand: true,
+        actionType: "file_management",
+        targetName: "Folder: TripPhotos",
+        label: "Organize Photos",
+        targetFolderName: "TripPhotos",
+        selectedMedia: [
+          { name: "sunset.png", mimeType: "image/png", dataBase64: "AAAA" },
+        ],
+        requiresConfirmation: false,
+        supportsWeb: true,
+        supportsAndroidNative: true,
+      },
+      { userInitiated: true, executionKey: "org-1" }
+    );
+    assert.equal(orgOutcome.status, "executed");
+    assert.equal(orgOutcome.organizedFiles?.length, 1);
+
+    // 4. Delete Folder requires confirmation and sends confirmed: true
+    const delOutcome = await executeDeviceAutomationAsync(
+      {
+        isCommand: true,
+        actionType: "file_management",
+        safetyRisk: "confirm_delete",
+        targetName: "TripPhotos",
+        label: "Delete TripPhotos",
+        targetFolderName: "TripPhotos",
+        requiresConfirmation: true,
+        supportsWeb: true,
+        supportsAndroidNative: false,
+      },
+      { userInitiated: true, executionKey: "del-1" }
+    );
+    assert.equal(delOutcome.status, "executed");
+    const delReq = fetchCalls.find((c) => c.method === "DELETE");
+    assert.ok(delReq);
+    assert.match(delReq.body || "", /"confirmed":true/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearAutomationExecutionHistory();
+    uninstallMockGlobals();
+  }
 });
 

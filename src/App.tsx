@@ -2679,6 +2679,24 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [activePage, activity, animationSettings.sleepTimeoutSec, isAnyChatStreaming]);
 
+  const handleUpdateMessageAutomation = useCallback(
+    (msgId: string, updated: DeviceAutomationActionMeta) => {
+      setConversations((prev) =>
+        prev.map((c) => {
+          if (!c.messages.some((m) => m.id === msgId)) return c;
+          return {
+            ...c,
+            updatedAt: Date.now(),
+            messages: c.messages.map((m) =>
+              m.id === msgId ? { ...m, deviceAutomation: updated } : m
+            ),
+          };
+        })
+      );
+    },
+    []
+  );
+
   const handleUnifiedStageAsk = useCallback(
     async (prompt: string): Promise<string | null> => {
       const clean = prompt.trim();
@@ -2984,6 +3002,7 @@ export default function App() {
             onInterruptSpeech={handleInterruptSpeech}
             onClearConversation={() => handleNewConversation()}
             preferredLanguage={userProfile.preferredLanguage}
+            onUpdateAutomation={handleUpdateMessageAutomation}
           />
         </main>
       )}
@@ -3182,6 +3201,7 @@ export default function App() {
               )
             );
           }}
+          onUpdateAutomation={handleUpdateMessageAutomation}
         />
       )}
 
@@ -3209,6 +3229,11 @@ export default function App() {
         onQuickAsk={handleUnifiedStageAsk}
         onAmplitudeChange={setSpeechAmplitude}
         onActivityChange={setActivity}
+        onUpdateAutomation={handleUpdateMessageAutomation}
+        onOpenIdeWorkspace={() => {
+          setFloatingOpen(false);
+          navigateTo("chatbot", "ide");
+        }}
         latestAutomation={(() => {
           const lastAssistant = [...activeConversation.messages]
             .reverse()

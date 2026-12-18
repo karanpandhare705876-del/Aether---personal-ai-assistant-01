@@ -30,6 +30,7 @@ import {
   ChatMessage,
   ChatbotWorkspaceTab,
   CoreVisualMode,
+  DeviceAutomationActionMeta,
   HologramCameraPreset,
   HologramExpression,
   InteractionSettingsState,
@@ -93,6 +94,7 @@ interface AetherCoreStageProps {
   muted?: boolean;
   onToggleMute?: () => void;
   preferredLanguage?: string;
+  onUpdateAutomation?: (msgId: string, updated: DeviceAutomationActionMeta) => void;
 }
 
 interface StageSpeechRec {
@@ -134,6 +136,7 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
   onQuickAsk,
   onInterruptSpeech,
   preferredLanguage,
+  onUpdateAutomation,
 }) => {
   const fallbackCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const hologramFileRef = useRef<HTMLInputElement | null>(null);
@@ -916,6 +919,16 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                         automation={latestAutomation.automation}
                         executionKey={latestAutomation.id}
                         compact
+                        onOpenIdeWorkspace={
+                          onOpenWorkspaceTab
+                            ? () => onOpenWorkspaceTab("ide")
+                            : undefined
+                        }
+                        onUpdateAutomation={
+                          onUpdateAutomation
+                            ? (updated) => onUpdateAutomation(latestAutomation.id, updated)
+                            : undefined
+                        }
                       />
                     )}
                   </div>

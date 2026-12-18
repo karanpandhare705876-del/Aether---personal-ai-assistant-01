@@ -221,9 +221,85 @@ class AetherDeviceControlHelper(private val context: Context) {
                 svc.performNavigation(action)
             "scroll_down" -> svc.scrollCurrentScreen(forward = true)
             "scroll_up" -> svc.scrollCurrentScreen(forward = false)
+            "swipe_up", "swipe_down", "swipe_left", "swipe_right" ->
+                svc.performSwipe(action)
             "click_text" -> svc.clickByText(targetText)
+            "scroll_and_click" -> svc.scrollAndClick(targetText)
+            "tap_xy" -> {
+                val parts = targetText.split(",")
+                val x = parts.getOrNull(0)?.trim()?.toFloatOrNull() ?: return false
+                val y = parts.getOrNull(1)?.trim()?.toFloatOrNull() ?: return false
+                svc.performTapAt(x, y)
+            }
             "type_text" -> svc.typeTextIntoFocused(targetText)
+            "type_into" -> {
+                val idx = targetText.indexOf("::")
+                if (idx >= 0) {
+                    svc.typeIntoField(targetText.substring(0, idx), targetText.substring(idx + 2))
+                } else {
+                    svc.typeTextIntoFocused(targetText)
+                }
+            }
             else -> false
+        }
+    }
+
+    fun dumpScreenHierarchyJson(): String {
+        val svc = AetherAccessibilityService.instance
+            ?: return JSONObject().apply {
+                put("ok", false)
+                put("accessibilityRequired", true)
+                put("error", "Accessibility Service is not enabled.")
+            }.toString()
+        return svc.dumpScreenHierarchyJson()
+    }
+
+    fun createMediaFolder(folderName: String, category: String = "pictures"): String {
+        val safeName = folderName.trim().replace(Regex("[^a-zA-Z0-9 _.-]"), "_").take(64)
+        if (safeName.isEmpty()) {
+            return JSONObject().apply {
+                put("ok", false)
+                put("error", "Folder name is required.")
+            }.toString()
+        }
+        return try {
+            val baseDir = when (category.lowercase(Locale.US)) {
+                "documents", "docs" -> context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOCUMENTS)
+                else -> context.getExternalFilesDir(android.os.Environment.DIRECTORY_PICTURES)
+            } ?: context.filesDir
+            val targetDir = java.io.File(baseDir, safeName)
+            val created = targetDir.exists() || targetDir.mkdirs()
+            JSONObject().apply {
+                put("ok", created)
+                put("folderName", safeName)
+                put("path", targetDir.absolutePath)
+                if (!created) put("error", "Could not create folder on device storage.")
+            }.toString()
+        } catch (e: Exception) {
+            JSONObject().apply {
+                put("ok", false)
+                put("error", e.message ?: "Folder creation failed.")
+            }.toString()
+        }
+    }
+
+    fun downloadFile(rawUrl: String, fileName: String): Boolean {
+        val trimmed = rawUrl.trim()
+        val uri = Uri.parse(trimmed)
+        val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
+        if (scheme != "https" && scheme != "http") return false
+        val cleanName = fileName.trim().replace(Regex("[^a-zA-Z0-9._-]"), "_").ifEmpty { "aether_download" }
+        return try {
+            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
+            val req = android.app.DownloadManager.Request(uri).apply {
+                setTitle(cleanName)
+                setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                setDestinationInExternalFilesDir(context, android.os.Environment.DIRECTORY_DOWNLOADS, cleanName)
+            }
+            dm.enqueue(req)
+            true
+        } catch (_: Exception) {
+            false
         }
     }
 

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import test from "node:test";
 import { executeAetherBrainTurn } from "./aetherBrain.ts";
 import {
@@ -6,6 +7,9 @@ import {
   parseDeviceAutomationCommand,
   resolveKnownMobileApp,
 } from "./deviceAutomation.ts";
+import { deleteManagedItem, readManagedFileForDownload } from "./fileAutomation.ts";
+import { deleteIdeProject, readIdeFile } from "./ideWorkspace.ts";
+import { analyzeScreenContext } from "./screenUnderstanding.ts";
 
 test("resolveKnownMobileApp matches exact aliases and fuzzy typos like 'ingarram' / 'engarram'", () => {
   assert.equal(resolveKnownMobileApp("Instagram")?.packageName, "com.instagram.android");
@@ -284,7 +288,10 @@ test("parseDeviceAutomationCommand handles multi-step Instagram, WhatsApp, Teleg
   const ytMulti = parseDeviceAutomationCommand("YouTube kholo aur lofi music chalao.");
   assert.ok(ytMulti);
   assert.equal(ytMulti.actionType, "search_in_app");
-  assert.equal(ytMulti.steps?.map((s) => s.code).join("->"), "OPEN_APP->SEARCH_AND_OPEN");
+  assert.equal(
+    ytMulti.steps?.map((s) => s.code).join("->"),
+    "OPEN_APP->NAVIGATE_UI->FILL_FIELD->SEARCH_AND_OPEN"
+  );
 
   const mapsMulti = parseDeviceAutomationCommand("Maps kholo aur Pune railway station dikhao.");
   assert.ok(mapsMulti);
@@ -351,12 +358,282 @@ test("executeAetherBrainTurn builds real playable 2D Canvas game for 'Open vs co
     webSearch: false,
   });
 
-  assert.equal(res.ok, true);
-  assert.ok(res.deviceAutomation);
-  assert.equal(res.deviceAutomation.actionType, "workspace_build");
-  assert.ok(res.deviceAutomation.projectId);
-  assert.match(res.deviceAutomation.previewUrl || "", /^\/api\/ide\/projects\/.+\/preview\/index\.html$/);
-  assert.match(res.deviceAutomation.vscodeUri || "", /^vscode:\/\/file\//);
-  assert.equal(res.deviceAutomation.steps?.every((s) => s.status === "completed"), true);
+  try {
+    assert.equal(res.ok, true);
+    assert.ok(res.deviceAutomation);
+    assert.equal(res.deviceAutomation.actionType, "workspace_build");
+    assert.ok(res.deviceAutomation.projectId);
+    assert.match(res.deviceAutomation.previewUrl || "", /^\/api\/ide\/projects\/.+\/preview\/index\.html$/);
+    assert.match(res.deviceAutomation.vscodeUri || "", /^vscode:\/\/file\//);
+    assert.equal(res.deviceAutomation.steps?.every((s) => s.status === "completed"), true);
+  } finally {
+    if (res.deviceAutomation?.projectId) {
+      deleteIdeProject(res.deviceAutomation.projectId);
+    }
+  }
+});
+
+test("Automation 3.0 handles Instagram DP change with attached photo preview, follow-up photo binding, and confirmation gating", () => {
+  const withoutPhoto = parseDeviceAutomationCommand(
+    "Instagram kholo aur meri DP change karke ye selected photo laga do."
+  );
+  assert.ok(withoutPhoto);
+  assert.equal(withoutPhoto.actionType, "profile_update");
+  assert.equal(withoutPhoto.appId, "instagram");
+  assert.equal(withoutPhoto.safetyRisk, "confirm_profile");
+  assert.equal(withoutPhoto.requiresConfirmation, true);
+  assert.equal(withoutPhoto.executionStatus, "requires_user_action");
+  assert.equal(
+    withoutPhoto.steps?.map((s) => s.code).join("->"),
+    "OPEN_APP->NAVIGATE_UI->NAVIGATE_UI->SELECT_MEDIA->PREVIEW->CONFIRM->EXECUTE_ACTION"
+  );
+
+  const samplePngBase64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+  const withPhoto = parseDeviceAutomationCommand(
+    "Instagram kholo aur meri DP change karke ye selected photo laga do.",
+    {
+      attachments: [
+        {
+          id: "img-1",
+          name: "avatar.png",
+          mimeType: "image/png",
+          size: 68,
+          dataBase64: samplePngBase64,
+        },
+      ],
+    }
+  );
+  assert.ok(withPhoto);
+  assert.equal(withPhoto.actionType, "profile_update");
+  assert.equal(withPhoto.executionStatus, "awaiting_confirmation");
+  assert.equal(withPhoto.selectedMedia?.length, 1);
+  assert.equal(withPhoto.selectedMedia?.[0].name, "avatar.png");
+  assert.match(withPhoto.selectedMedia?.[0].previewDataUrl || "", /^data:image\/png;base64,/);
+
+  // Follow-up photo attachment updates the waiting DP workflow
+  const followPhoto = parseDeviceAutomationCommand("Ye selected photo laga do", {
+    history: [
+      { role: "user", content: "Instagram kholo aur meri DP change karke ye selected photo laga do." },
+      {
+        role: "assistant",
+        content: withoutPhoto.confirmationReply,
+        deviceAutomation: withoutPhoto as unknown as Record<string, unknown>,
+      },
+    ],
+    attachments: [
+      {
+        id: "img-2",
+        name: "portrait.jpg",
+        mimeType: "image/jpeg",
+        size: 68,
+        dataBase64: samplePngBase64,
+      },
+    ],
+  });
+  assert.ok(followPhoto);
+  assert.equal(followPhoto.actionType, "profile_update");
+  assert.equal(followPhoto.executionStatus, "awaiting_confirmation");
+  assert.equal(followPhoto.selectedMedia?.[0].name, "portrait.jpg");
+});
+
+test("Automation 3.0 handles YouTube tutorial playback, named Gmail compose with follow-ups, and UI gestures", () => {
+  const yt = parseDeviceAutomationCommand(
+    "YouTube kholo aur Minecraft tutorials search karke chalao."
+  );
+  assert.ok(yt);
+  assert.equal(yt.actionType, "search_in_app");
+  assert.equal(yt.appId, "youtube");
+  assert.equal(yt.query, "Minecraft tutorials");
+  assert.equal(yt.webUrl, "https://www.youtube.com/results?search_query=Minecraft%20tutorials");
+  assert.equal(
+    yt.steps?.map((s) => s.code).join("->"),
+    "OPEN_APP->NAVIGATE_UI->FILL_FIELD->SEARCH_AND_OPEN"
+  );
+
+  const gmailNamed = parseDeviceAutomationCommand(
+    "Gmail kholo aur Rahul ko email likhkar bhejo."
+  );
+  assert.ok(gmailNamed);
+  assert.equal(gmailNamed.actionType, "send_email");
+  assert.equal(gmailNamed.appId, "gmail");
+  assert.equal(gmailNamed.recipientName, "Rahul");
+  assert.equal(gmailNamed.requiresConfirmation, true);
+  assert.equal(gmailNamed.requiresDisambiguation, true);
+  assert.equal(gmailNamed.ambiguousCandidates?.[0].handle, "rahul@gmail.com");
+
+  const gmailFollow = parseDeviceAutomationCommand(
+    "rahul.dev@gmail.com ko subject Sprint Demo aur body Slides ready hain",
+    {
+      history: [
+        { role: "user", content: "Gmail kholo aur Rahul ko email likhkar bhejo." },
+        {
+          role: "assistant",
+          content: gmailNamed.confirmationReply,
+          deviceAutomation: gmailNamed as unknown as Record<string, unknown>,
+        },
+      ],
+    }
+  );
+  assert.ok(gmailFollow);
+  assert.equal(gmailFollow.actionType, "send_email");
+  assert.equal(gmailFollow.recipientHandle, "rahul.dev@gmail.com");
+  assert.equal(gmailFollow.subjectText, "Sprint Demo");
+  assert.equal(gmailFollow.messageText, "Slides ready hain");
+  assert.match(gmailFollow.webUrl || "", /mail\.google\.com/);
+
+  const swipeLeft = parseDeviceAutomationCommand("swipe left");
+  assert.ok(swipeLeft);
+  assert.equal(swipeLeft.actionType, "ui_interaction");
+  assert.equal(swipeLeft.accessibilityAction, "swipe_left");
+
+  const typeInto = parseDeviceAutomationCommand('type "Minecraft" into search bar');
+  assert.ok(typeInto);
+  assert.equal(typeInto.actionType, "ui_interaction");
+  assert.equal(typeInto.accessibilityAction, "type_into");
+  assert.equal(typeInto.inputText, "Minecraft");
+  assert.equal(typeInto.fieldHint, "search bar");
+  assert.equal(typeInto.accessibilityTargetText, "search bar::Minecraft");
+
+  const inspectCmd = parseDeviceAutomationCommand("analyze screen");
+  assert.ok(inspectCmd);
+  assert.equal(inspectCmd.actionType, "ui_interaction");
+  assert.equal(inspectCmd.accessibilityAction, "inspect_screen");
+});
+
+test("executeAetherBrainTurn generates, tests, auto-fixes, snapshots, and prepares ZIP export for 3D racing game", async () => {
+  const res = await executeAetherBrainTurn({
+    messages: [
+      {
+        role: "user",
+        content: "VS Code kholo aur ek complete playable 3D racing game banao.",
+      },
+    ],
+    modelRouterPref: { mode: "auto", operatingMode: "offline" },
+    webSearch: false,
+  });
+
+  const projectId = res.deviceAutomation?.projectId;
+  try {
+    assert.equal(res.ok, true);
+    assert.ok(res.deviceAutomation);
+    assert.equal(res.deviceAutomation.actionType, "workspace_build");
+    assert.equal(res.deviceAutomation.projectKind, "game-3d");
+    assert.ok(projectId);
+    assert.ok(res.deviceAutomation.snapshotId);
+    assert.match(
+      res.deviceAutomation.exportZipUrl || "",
+      /^\/api\/ide\/projects\/.+\/export\.zip$/
+    );
+    assert.equal(res.deviceAutomation.verificationReport?.diagnosticsOk, true);
+    assert.equal(res.deviceAutomation.verificationReport?.testsOk, true);
+    assert.equal(res.deviceAutomation.steps?.every((s) => s.status === "completed"), true);
+
+    const physicsFile = readIdeFile(projectId, "physics.mjs");
+    assert.match(physicsFile.content, /stepVehiclePhysics/);
+    const game3dFile = readIdeFile(projectId, "game3d.js");
+    assert.match(game3dFile.content, /\/api\/ide\/vendor\/three\.module\.js/);
+  } finally {
+    if (projectId) {
+      deleteIdeProject(projectId);
+    }
+  }
+});
+
+test("executeAetherBrainTurn creates real managed folder, organizes attached photos, provides download links, and gates deletion", async () => {
+  const folderName = `Test_Trip_${Date.now().toString(36)}`;
+  const samplePngBase64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+
+  try {
+    const res = await executeAetherBrainTurn({
+      messages: [
+        {
+          role: "user",
+          content: `Mere phone mein "${folderName}" folder banao aur selected photos usmein organize karo.`,
+          attachments: [
+            {
+              name: "sunset.png",
+              mimeType: "image/png",
+              dataBase64: samplePngBase64,
+            },
+          ],
+        },
+      ],
+      modelRouterPref: { mode: "auto", operatingMode: "offline" },
+      webSearch: false,
+    });
+
+    assert.equal(res.ok, true);
+    assert.ok(res.deviceAutomation);
+    assert.equal(res.deviceAutomation.actionType, "file_management");
+    assert.equal(res.deviceAutomation.targetFolderName, folderName);
+    assert.equal(res.deviceAutomation.organizedFiles?.length, 1);
+    const saved = res.deviceAutomation.organizedFiles?.[0];
+    assert.ok(saved);
+    assert.equal(saved.name, "sunset.png");
+    assert.match(saved.downloadUrl, /\/api\/automation\/files\/download\?/);
+
+    const readBack = readManagedFileForDownload(folderName, "sunset.png");
+    assert.equal(readBack.safeName, "sunset.png");
+    assert.equal(fs.statSync(readBack.filePath).size > 0, true);
+    assert.equal(res.deviceAutomation.steps?.every((s) => s.status === "completed"), true);
+
+    const deleteCmd = parseDeviceAutomationCommand(`Delete folder "${folderName}"`);
+    assert.ok(deleteCmd);
+    assert.equal(deleteCmd.actionType, "file_management");
+    assert.equal(deleteCmd.safetyRisk, "confirm_delete");
+    assert.equal(deleteCmd.requiresConfirmation, true);
+    assert.equal(deleteCmd.executionStatus, "awaiting_confirmation");
+  } finally {
+    try {
+      deleteManagedItem({ folderName });
+    } catch {
+      // Ignore cleanup errors if folder was never created
+    }
+  }
+});
+
+test("analyzeScreenContext extracts UI targets on normal screens and halts strictly on password, OTP, or CAPTCHA gates", () => {
+  const safeHierarchy = JSON.stringify({
+    packageName: "com.instagram.android",
+    nodeCount: 3,
+    hasPasswordField: false,
+    hasOtpOrCaptcha: false,
+    hasSensitiveGate: false,
+    nodes: [
+      { text: "Profile", clickable: true, editable: false, scrollable: false, isPassword: false, bounds: "[0,1800][200,1920]" },
+      { text: "Edit profile", clickable: true, editable: false, scrollable: false, isPassword: false, bounds: "[40,500][400,580]" },
+      { hint: "Bio", clickable: false, editable: true, scrollable: false, isPassword: false, bounds: "[40,650][900,760]" },
+    ],
+  });
+
+  const safeResult = analyzeScreenContext({
+    hierarchyJson: safeHierarchy,
+    currentGoal: "Edit profile",
+  });
+  assert.equal(safeResult.blockedBySecurityGate, false);
+  assert.equal(safeResult.recommendedNextAction?.action, "click_text");
+  assert.equal(safeResult.recommendedNextAction?.target, "Edit profile");
+
+  const otpHierarchy = JSON.stringify({
+    packageName: "com.instagram.android",
+    nodeCount: 2,
+    hasPasswordField: false,
+    hasOtpOrCaptcha: true,
+    hasSensitiveGate: true,
+    nodes: [
+      { text: "Enter 6-digit OTP verification code", clickable: false, editable: true, scrollable: false, isPassword: false },
+      { text: "Verify", clickable: true, editable: false, scrollable: false, isPassword: false },
+    ],
+  });
+
+  const blockedResult = analyzeScreenContext({
+    hierarchyJson: otpHierarchy,
+    currentGoal: "Change profile photo",
+  });
+  assert.equal(blockedResult.blockedBySecurityGate, true);
+  assert.equal(blockedResult.recommendedNextAction?.action, "user_assist");
+  assert.match(blockedResult.securityGateReason || "", /OTP|CAPTCHA|security/i);
 });
 

@@ -82,6 +82,7 @@ import {
   ChatMessage,
   ChatProject,
   ChatbotWorkspaceTab,
+  DeviceAutomationActionMeta,
   GeneratedImageArtifact,
   LibraryItem,
   ModelRouterPreference,
@@ -242,6 +243,7 @@ interface MainChatbotProps {
   proactiveCheckIn?: { id: string; title: string; message: string } | null;
   onDismissProactiveCheckIn?: (id: string) => void;
   onAcceptProactiveCheckIn?: (id: string, message: string) => void;
+  onUpdateAutomation?: (msgId: string, updated: DeviceAutomationActionMeta) => void;
 }
 
 interface SpeechRecognitionResultItem {
@@ -349,6 +351,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
   proactiveCheckIn,
   onDismissProactiveCheckIn,
   onAcceptProactiveCheckIn,
+  onUpdateAutomation,
 }) => {
   const activeConversation = useMemo(
     () =>
@@ -2854,6 +2857,11 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                         onOpenIntegrations={handleOpenIntegrations}
                         onLongPressMessage={openMessageContextMenuAt}
                         onSelectText={(m) => setSelectTextModal(m.content)}
+                        onUpdateAutomation={onUpdateAutomation}
+                        onOpenIdeWorkspace={(projectId) => {
+                          if (projectId) setIdeInitialProjectId(projectId);
+                          setWorkspaceTab("ide");
+                        }}
                         isFindMatched={findInChatOpen && findMatches.includes(msg.id)}
                         isFindCurrent={findInChatOpen && activeFindMessageId === msg.id}
                       />

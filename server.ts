@@ -392,8 +392,18 @@ import {
   runIdeCodingAgentTask,
   runIdeCommand,
   searchIdeFiles,
+  verifyAndAutoFixIdeProject,
   writeIdeFile,
 } from "./server/ideWorkspace.ts";
+import {
+  createManagedFolder,
+  deleteManagedItem,
+  listManagedFolders,
+  organizeFilesIntoManagedFolder,
+  type OrganizeFileInput,
+  readManagedFileForDownload,
+} from "./server/fileAutomation.ts";
+import { analyzeScreenContext } from "./server/screenUnderstanding.ts";
 
 const PORT = Number(process.env.PORT ?? 3000);
 const IS_PROD = process.env.NODE_ENV === "production";
@@ -2806,12 +2816,200 @@ async function createApp(): Promise<express.Express> {
     }
   });
 
+  app.get("/api/ide/vendor/three.module.js", (_req, res) => {
+    const vendorPath = path.resolve(process.cwd(), "node_modules/three/build/three.module.js");
+    if (!fs.existsSync(vendorPath)) {
+      res.status(404).send("Three.js module not found.");
+      return;
+    }
+    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.sendFile(vendorPath);
+  });
+
+  app.get("/api/ide/vendor/three.core.js", (_req, res) => {
+    const vendorPath = path.resolve(process.cwd(), "node_modules/three/build/three.core.js");
+    if (!fs.existsSync(vendorPath)) {
+      res.status(404).send("Three.js core module not found.");
+      return;
+    }
+    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.sendFile(vendorPath);
+  });
+
+  app.post("/api/ide/projects/:id/verify-fix", execLimiter, async (req, res) => {
+    try {
+      const report = await verifyAndAutoFixIdeProject(req.params.id);
+      res.json({ ok: true, report });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Project verification failed." });
+    }
+  });
+
   app.get("/api/ide/android-companion", async (_req, res) => {
     try {
       const report = await inspectAndroidCompanion();
       res.json({ ok: true, ...report });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : "Inspection failed." });
+    }
+  });
+
+  // Automation 3.0: File/Photo Management, Screen Understanding & Step Verification
+  app.get("/api/automation/files", (_req, res) => {
+    try {
+      res.json({ ok: true, folders: listManagedFolders() });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "Failed to list managed folders." });
+    }
+  });
+
+  app.post("/api/automation/files/folder", (req, res) => {
+    try {
+      const { folderName } = req.body as { folderName?: string };
+      if (!folderName || !folderName.trim()) {
+        res.status(400).json({ error: "folderName is required." });
+        return;
+      }
+      const created = createManagedFolder(folderName);
+      res.json(created);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to create folder." });
+    }
+  });
+
+  app.post("/api/automation/files/organize", (req, res) => {
+    try {
+      const { folderName, files } = req.body as {
+        folderName?: string;
+        files?: OrganizeFileInput[];
+      };
+      if (!folderName || !folderName.trim()) {
+        res.status(400).json({ error: "folderName is required." });
+        return;
+      }
+      const safeFiles = Array.isArray(files) ? files : [];
+      if (safeFiles.length === 0) {
+        const created = createManagedFolder(folderName);
+        res.json({ ok: true, folder: created.folder, savedFiles: [], errors: [] });
+        return;
+      }
+      const result = organizeFilesIntoManagedFolder({ folderName, files: safeFiles });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to organize files." });
+    }
+  });
+
+  app.get("/api/automation/files/download", (req, res) => {
+    try {
+      const folder = String(req.query.folder || "");
+      const file = String(req.query.file || "");
+      if (!folder || !file) {
+        res.status(400).json({ error: "folder and file query parameters are required." });
+        return;
+      }
+      const info = readManagedFileForDownload(folder, file);
+      res.setHeader("Content-Type", info.mimeType);
+      res.setHeader("Content-Disposition", `attachment; filename="${info.safeName}"`);
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.sendFile(info.filePath);
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : "File not found." });
+    }
+  });
+
+  app.delete("/api/automation/files", (req, res) => {
+    try {
+      const confirmed = req.body?.confirmed === true || req.query.confirmed === "true";
+      if (!confirmed) {
+        res.status(400).json({
+          error: "Explicit user confirmation (confirmed: true) is required before deleting files or folders.",
+          requiresConfirmation: true,
+        });
+        return;
+      }
+      const folderName = String(req.body?.folderName || req.query.folder || "");
+      const fileName = req.body?.fileName ? String(req.body.fileName) : req.query.file ? String(req.query.file) : undefined;
+      if (!folderName) {
+        res.status(400).json({ error: "folderName is required." });
+        return;
+      }
+      const deleted = deleteManagedItem({ folderName, fileName });
+      res.json(deleted);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Delete failed." });
+    }
+  });
+
+  app.post("/api/automation/screen/analyze", (req, res) => {
+    try {
+      const { hierarchyJson, screenshotDataUrl, currentGoal, currentStepCode } = req.body as {
+        hierarchyJson?: string;
+        screenshotDataUrl?: string;
+        currentGoal?: string;
+        currentStepCode?: string;
+      };
+      const analysis = analyzeScreenContext({
+        hierarchyJson,
+        screenshotDataUrl,
+        currentGoal,
+        currentStepCode,
+      });
+      res.json(analysis);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Screen analysis failed." });
+    }
+  });
+
+  app.post("/api/automation/execute", execLimiter, async (req, res) => {
+    try {
+      const { actionType, projectId, folderName, files, hierarchyJson, screenshotDataUrl, currentGoal } = req.body as {
+        actionType?: string;
+        projectId?: string;
+        folderName?: string;
+        files?: OrganizeFileInput[];
+        hierarchyJson?: string;
+        screenshotDataUrl?: string;
+        currentGoal?: string;
+      };
+
+      if (actionType === "workspace_build" && projectId) {
+        const report = await verifyAndAutoFixIdeProject(projectId);
+        res.json({ ok: true, actionType, verificationReport: report });
+        return;
+      }
+
+      if (actionType === "file_management") {
+        if (!folderName) {
+          res.status(400).json({ error: "folderName is required for file_management execution." });
+          return;
+        }
+        const safeFiles = Array.isArray(files) ? files : [];
+        const result =
+          safeFiles.length > 0
+            ? organizeFilesIntoManagedFolder({ folderName, files: safeFiles })
+            : { ...createManagedFolder(folderName), savedFiles: [], errors: [] };
+        res.json({ ok: result.ok, actionType, result });
+        return;
+      }
+
+      if (actionType === "screen_analyze" || hierarchyJson || screenshotDataUrl) {
+        const analysis = analyzeScreenContext({
+          hierarchyJson,
+          screenshotDataUrl,
+          currentGoal,
+        });
+        res.json({ ok: analysis.ok, actionType: "screen_analyze", analysis });
+        return;
+      }
+
+      res.status(400).json({
+        error: "Unsupported server automation actionType. Native app UI steps execute via Android Accessibility or verified intents.",
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Automation execution failed." });
     }
   });
 

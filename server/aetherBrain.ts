@@ -7,7 +7,12 @@ import {
 } from "./communicationEngine.ts";
 import { type DeviceAutomationCommand } from "./deviceAutomation.ts";
 import { generateStudioProject } from "./creationStudio.ts";
-import { analyzeIdeProjectDiagnostics, getProjectRoot } from "./ideWorkspace.ts";
+import { createManagedFolder, organizeFilesIntoManagedFolder } from "./fileAutomation.ts";
+import {
+  analyzeIdeProjectDiagnostics,
+  getProjectRoot,
+  verifyAndAutoFixIdeProject,
+} from "./ideWorkspace.ts";
 import {
   classifyPromptCapabilities,
   orchestrateIntelligenceTurn,
@@ -994,6 +999,7 @@ export async function executeAetherBrainTurn(
     history: historyTurns,
     manualPreferredLocale: params.userProfile?.preferredLanguage,
     activeCompanion: params.activeCompanion,
+    attachments: lastUserEntry?.attachments,
   });
 
   // Extract explicit personal facts/projects into central persistent Brain Memory
@@ -1306,28 +1312,52 @@ export async function executeAetherBrainTurn(
     let automation = commAnalysis.deviceAutomation;
     if (automation.actionType === "workspace_build") {
       params.onState?.("working");
-      const title = automation.query || "Neon 2D Arcade Game";
+      const targetKind = automation.projectKind || "game";
+      const title =
+        automation.query ||
+        (targetKind === "game-3d"
+          ? "Apex 3D Racing"
+          : targetKind === "threejs-scene"
+          ? "AETHER 3D Spatial Scene"
+          : targetKind === "website"
+          ? "AETHER Web Studio Site"
+          : "Neon 2D Arcade Game");
       const created = generateStudioProject({
         title,
-        kind: "game",
+        kind: targetKind,
         prompt: lastUserMsg,
       });
       const diag = analyzeIdeProjectDiagnostics(created.projectId);
-      const previewUrl = `/api/ide/projects/${encodeURIComponent(created.projectId)}/preview/index.html`;
+      const verifyReport = await verifyAndAutoFixIdeProject(created.projectId);
+      const previewUrl = verifyReport.previewUrl;
+      const exportZipUrl = verifyReport.exportZipUrl;
       const projectFolder = getProjectRoot(created.projectId).replace(/\\/g, "/");
       const vscodeUri = `vscode://file/${projectFolder}`;
       const issueCount = diag.securityAndDependencies.findings.length;
+      const is3D = targetKind === "game-3d" || targetKind === "threejs-scene";
 
       automation = {
         ...automation,
         projectId: created.projectId,
+        projectKind: targetKind,
         previewUrl,
+        exportZipUrl,
+        snapshotId: verifyReport.snapshotId,
+        verificationReport: {
+          ok: verifyReport.ok,
+          diagnosticsOk: verifyReport.diagnosticsOk,
+          testsOk: verifyReport.testsOk,
+          diagnosticsSummary: verifyReport.diagnosticsSummary,
+          testOutput: verifyReport.testOutput,
+          securityFindingsCount: verifyReport.securityFindingsCount,
+          fixesApplied: verifyReport.fixesApplied,
+        },
         webUrl: previewUrl,
         deepLinkUrl: vscodeUri,
         ideTabTarget: "#chatbot/ide",
         vscodeUri,
-        executionStatus: "executed",
-        executionNote: `Built project "${created.title}" (${created.filesCreated.join(", ")}) inside .aether-projects/${created.projectId}.`,
+        executionStatus: verifyReport.ok ? "executed" : "requires_user_action",
+        executionNote: `Built ${targetKind} "${created.title}" (${created.filesCreated.join(", ")}) in .aether-projects/${created.projectId} · Diagnostics: ${verifyReport.diagnosticsOk ? "PASS" : "CHECK"} · Tests: ${verifyReport.testsOk ? "PASS" : "FAIL"}.`,
         steps: [
           {
             id: `${automation.workflowId || "ide"}-1`,
@@ -1340,31 +1370,117 @@ export async function executeAetherBrainTurn(
           },
           {
             id: `${automation.workflowId || "ide"}-2`,
-            code: "GENERATE_2D_GAME",
+            code: is3D ? "GENERATE_3D_GAME" : "GENERATE_2D_GAME",
             title: `Created ${created.filesCreated.join(", ")}`,
             actionKind: "build_project",
             status: "completed",
-            detail: "Playable HTML5 2D Canvas arcade game with controls, hazards & score HUD",
+            detail: is3D
+              ? "3D Three.js track, car physics, AI rivals, controls & HUD generated"
+              : "Playable HTML5 project with responsive controls & score HUD",
           },
           {
             id: `${automation.workflowId || "ide"}-3`,
             code: "RUN_DIAGNOSTICS",
-            title: `Diagnostics check (${issueCount} issues)`,
+            title: `Diagnostics & security check (${issueCount} findings)`,
             actionKind: "build_project",
-            status: "completed",
+            status: verifyReport.diagnosticsOk ? "completed" : "failed",
+            detail: verifyReport.diagnosticsSummary,
           },
           {
             id: `${automation.workflowId || "ide"}-4`,
+            code: "RUN_TESTS",
+            title: verifyReport.testsOk
+              ? "Automated physics & project tests passed"
+              : "Automated tests reported failures",
+            actionKind: "run_tests",
+            status: verifyReport.testsOk ? "completed" : "failed",
+            detail: verifyReport.testOutput,
+          },
+          {
+            id: `${automation.workflowId || "ide"}-5`,
+            code: "FIX_ERRORS",
+            title:
+              verifyReport.fixesApplied.length > 0
+                ? `Auto-fixed: ${verifyReport.fixesApplied.join("; ")}`
+                : verifyReport.ok
+                ? "Verified zero syntax/test blockers"
+                : "Manual fix review requested",
+            actionKind: "fix_errors",
+            status: verifyReport.ok ? "completed" : "requires_user_action",
+          },
+          {
+            id: `${automation.workflowId || "ide"}-6`,
+            code: "SAVE_AND_EXPORT",
+            title: `Saved snapshot (${verifyReport.snapshotId}) & Export ZIP ready`,
+            actionKind: "save_export",
+            targetUrl: exportZipUrl,
+            status: "completed",
+            detail: exportZipUrl,
+          },
+          {
+            id: `${automation.workflowId || "ide"}-7`,
             code: "READY_TO_PREVIEW",
-            title: "Playable 2D Game Preview Ready",
+            title: is3D ? "Playable 3D Game Preview Ready" : "Playable Preview Ready",
             actionKind: "preview",
             targetUrl: previewUrl,
-            status: "completed",
+            status: verifyReport.ok ? "completed" : "pending",
             detail: previewUrl,
           },
         ],
-        confirmationReply: `Created playable 2D game **${created.title}** inside AETHER Master IDE (\`.aether-projects/${created.projectId}\`):\n\n- Files generated: ${created.filesCreated.map((f) => `\`${f}\``).join(", ")}\n- Controls: Arrow keys / WASD / pointer / touch, with crystals, hazards, shields, levels & local high score.\n- Use **Play 2D Game**, **Open in AETHER IDE**, or **Open in VS Code** below. *(Note: Browsers cannot auto-inject code into an unattached desktop VS Code window directly, so AETHER generates the full disk project and opens it via the VS Code deep link or built-in IDE.)*`,
+        confirmationReply: `Created **${created.title}** (\`${targetKind}\`) inside AETHER Master IDE (\`.aether-projects/${created.projectId}\`):\n\n- **Files generated**: ${created.filesCreated.map((f) => `\`${f}\``).join(", ")}\n- **Verification**: Diagnostics **${verifyReport.diagnosticsOk ? "PASSED" : "CHECK"}**, Automated Tests **${verifyReport.testsOk ? "PASSED" : "CHECK"}**, Snapshot \`${verifyReport.snapshotId}\` saved.\n- Use **Play ${is3D ? "3D" : "2D"} Game**, **Open in AETHER IDE**, **Export ZIP**, or **Open in VS Code** below.`,
       };
+    } else if (
+      automation.actionType === "file_management" &&
+      !automation.requiresConfirmation &&
+      automation.targetFolderName
+    ) {
+      params.onState?.("working");
+      const folderResult = createManagedFolder(automation.targetFolderName);
+      const media = automation.selectedMedia ?? [];
+      if (media.length > 0) {
+        const organized = organizeFilesIntoManagedFolder({
+          folderName: folderResult.folder,
+          files: media.map((m) => ({
+            name: m.name,
+            mimeType: m.mimeType,
+            dataBase64: m.dataBase64,
+            dataUrl: m.previewDataUrl,
+          })),
+        });
+        const allOk = organized.savedFiles.length > 0;
+        automation = {
+          ...automation,
+          targetFolderName: organized.folder,
+          organizedFiles: organized.savedFiles.map((f) => ({
+            name: f.name,
+            folder: f.folder,
+            mimeType: f.mimeType,
+            sizeBytes: f.sizeBytes,
+            downloadUrl: f.downloadUrl,
+          })),
+          executionStatus: allOk ? "executed" : "requires_user_action",
+          executionNote: allOk
+            ? `Created folder "${organized.folder}" and saved ${organized.savedFiles.length} file(s).`
+            : organized.errors.join("; ") || "Selected attachments contained no binary payload.",
+          steps: (automation.steps ?? []).map((s) => ({
+            ...s,
+            status: allOk ? "completed" : s.code === "CREATE_FOLDER" ? "completed" : "requires_user_action",
+          })),
+          confirmationReply: allOk
+            ? `Created folder **${organized.folder}** and organized **${organized.savedFiles.length}** file(s) with verified download links below. Tap **Sync to Phone Folder** if running inside Android Companion.`
+            : `Created folder **${organized.folder}**, but attached media lacked raw file payloads (${organized.errors.join("; ")}).`,
+        };
+      } else {
+        automation = {
+          ...automation,
+          targetFolderName: folderResult.folder,
+          executionStatus: "requires_user_action",
+          executionNote: `Created managed folder "${folderResult.folder}". Attach photos to organize them into this folder.`,
+          steps: (automation.steps ?? []).map((s) =>
+            s.code === "CREATE_FOLDER" ? { ...s, status: "completed" } : s
+          ),
+        };
+      }
     }
 
     const enginesUsed = [

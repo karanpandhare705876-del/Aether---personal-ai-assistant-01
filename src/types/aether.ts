@@ -579,14 +579,31 @@ export type AutomationStepStatus =
 export type AutomationStepKind =
   | "open_app"
   | "open_messages"
+  | "navigate_ui"
   | "find_recipient"
   | "prepare_message"
+  | "fill_field"
+  | "select_media"
+  | "file_operation"
   | "confirm"
   | "send_message"
   | "search_content"
   | "build_project"
+  | "run_tests"
+  | "fix_errors"
+  | "save_export"
+  | "verify"
   | "preview"
   | "native_hardware";
+
+export interface AutomationMediaItem {
+  id?: string;
+  name: string;
+  mimeType: string;
+  size?: number;
+  dataBase64?: string;
+  previewDataUrl?: string;
+}
 
 export interface AutomationStepItem {
   id: string;
@@ -625,6 +642,9 @@ export interface DeviceAutomationActionMeta {
     | "dial_call"
     | "send_sms"
     | "send_email"
+    | "profile_update"
+    | "file_management"
+    | "ui_interaction"
     | "device_setting"
     | "flashlight"
     | "volume"
@@ -636,6 +656,9 @@ export interface DeviceAutomationActionMeta {
     | "cancel_workflow";
   targetName: string;
   label: string;
+  goalSummary?: string;
+  category?: "app_navigation" | "creation_ide" | "communication" | "file_media" | "device_control" | "ui_interaction";
+  safetyRisk?: "safe" | "confirm_send" | "confirm_call" | "confirm_delete" | "confirm_profile" | "confirm_publish";
   packageName?: string;
   webUrl?: string;
   deepLinkUrl?: string;
@@ -654,13 +677,38 @@ export interface DeviceAutomationActionMeta {
   timerSeconds?: number;
   accessibilityAction?: string;
   accessibilityTargetText?: string;
+  gestureDirection?: "up" | "down" | "left" | "right";
+  fieldHint?: string;
+  inputText?: string;
+  selectedMedia?: AutomationMediaItem[];
+  targetFolderName?: string;
+  downloadUrl?: string;
+  organizedFiles?: Array<{
+    name: string;
+    folder: string;
+    mimeType: string;
+    sizeBytes: number;
+    downloadUrl: string;
+  }>;
   requiresConfirmation: boolean;
   requiresDisambiguation?: boolean;
   ambiguousCandidates?: AutomationRecipientCandidate[];
   userAssistedFallback?: string;
   steps?: AutomationStepItem[];
   projectId?: string;
+  projectKind?: "game-3d" | "game" | "threejs-scene" | "website" | "webapp";
   previewUrl?: string;
+  exportZipUrl?: string;
+  snapshotId?: string;
+  verificationReport?: {
+    ok: boolean;
+    diagnosticsOk: boolean;
+    testsOk: boolean;
+    diagnosticsSummary: string;
+    testOutput?: string;
+    securityFindingsCount: number;
+    fixesApplied: string[];
+  };
   ideTabTarget?: string;
   vscodeUri?: string;
   supportsWeb: boolean;

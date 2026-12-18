@@ -27,7 +27,7 @@ import {
   VolumeX,
   Type as TypeIcon,
 } from "lucide-react";
-import { AssistantCompanionId, ChatMessage } from "../types/aether";
+import { AssistantCompanionId, ChatMessage, DeviceAutomationActionMeta } from "../types/aether";
 import { authFetch } from "../utils/apiClient";
 import { VoicePlaybackStatus, voiceAudioController } from "../utils/voicePlayer";
 import { DeviceAutomationCard } from "./DeviceAutomationCard";
@@ -89,6 +89,8 @@ export interface ChatMessageRowProps {
   onOpenIntegrations: () => void;
   onLongPressMessage: (msg: ChatMessage, clientX: number, clientY: number) => void;
   onSelectText?: (msg: ChatMessage) => void;
+  onUpdateAutomation?: (msgId: string, updated: DeviceAutomationActionMeta) => void;
+  onOpenIdeWorkspace?: (projectId?: string) => void;
   isFindMatched?: boolean;
   isFindCurrent?: boolean;
 }
@@ -123,6 +125,8 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
   onOpenIntegrations,
   onLongPressMessage,
   onSelectText,
+  onUpdateAutomation,
+  onOpenIdeWorkspace,
   isFindMatched = false,
   isFindCurrent = false,
 }) => {
@@ -544,7 +548,20 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
 
         {/* Mobile & Web Automation Action Card */}
         {msg.deviceAutomation?.isCommand && !msg.isStreaming && (
-          <DeviceAutomationCard automation={msg.deviceAutomation} executionKey={msg.id} />
+          <DeviceAutomationCard
+            automation={msg.deviceAutomation}
+            executionKey={msg.id}
+            onOpenIdeWorkspace={
+              onOpenIdeWorkspace
+                ? () => onOpenIdeWorkspace(msg.deviceAutomation?.projectId)
+                : undefined
+            }
+            onUpdateAutomation={
+              onUpdateAutomation
+                ? (updated) => onUpdateAutomation(msg.id, updated)
+                : undefined
+            }
+          />
         )}
 
         {/* Verified Internal & Web Sources */}

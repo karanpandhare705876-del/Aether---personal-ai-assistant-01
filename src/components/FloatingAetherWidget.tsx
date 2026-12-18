@@ -45,6 +45,8 @@ interface FloatingAetherWidgetProps {
   onQuickAsk: (prompt: string) => Promise<string | null>;
   onAmplitudeChange: (amp: number) => void;
   onActivityChange: (state: AetherActivityState) => void;
+  onUpdateAutomation?: (msgId: string, updated: DeviceAutomationActionMeta) => void;
+  onOpenIdeWorkspace?: () => void;
 }
 
 export const FloatingAetherWidget: React.FC<FloatingAetherWidgetProps> = ({
@@ -61,6 +63,8 @@ export const FloatingAetherWidget: React.FC<FloatingAetherWidgetProps> = ({
   onQuickAsk,
   onAmplitudeChange,
   onActivityChange,
+  onUpdateAutomation,
+  onOpenIdeWorkspace,
 }) => {
   const [pos, setPos] = useState({ x: 24, y: 84 });
   const [size, setSize] = useState({ w: 310, h: 390 });
@@ -395,6 +399,12 @@ export const FloatingAetherWidget: React.FC<FloatingAetherWidgetProps> = ({
               automation={latestAutomation.automation}
               executionKey={latestAutomation.id}
               compact
+              onOpenIdeWorkspace={onOpenIdeWorkspace}
+              onUpdateAutomation={
+                onUpdateAutomation
+                  ? (updated) => onUpdateAutomation(latestAutomation.id, updated)
+                  : undefined
+              }
             />
           )}
         </div>
