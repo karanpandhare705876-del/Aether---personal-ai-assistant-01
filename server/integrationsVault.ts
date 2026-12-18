@@ -24,6 +24,7 @@ export type IntegrationProviderId =
   | "replit"
   | "tavily_search"
   | "brave_search"
+  | "google_search"
   | "google_calendar"
   | "gmail_api"
   | "todoist_tasks"
@@ -68,6 +69,13 @@ export interface StoredIntegrationRecord {
   updatedAt: number;
 }
 
+export type IntegrationConnectionStatus =
+  | "connected"
+  | "missing_credentials"
+  | "invalid_credentials"
+  | "connection_failed"
+  | "disabled";
+
 export interface PublicIntegrationView {
   id: IntegrationProviderId;
   name: string;
@@ -85,6 +93,8 @@ export interface PublicIntegrationView {
   lastTestMessage?: string;
   lastLatencyMs?: number;
   usageCount: number;
+  connectionStatus?: IntegrationConnectionStatus;
+  statusDetail?: string;
 }
 
 export interface PluginLogEntry {
@@ -102,7 +112,9 @@ interface SecretBundle {
   apiSecret?: string;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), ".aether-data");
+const DATA_DIR = process.env.AETHER_DATA_DIR?.trim()
+  ? path.resolve(process.env.AETHER_DATA_DIR.trim())
+  : path.resolve(process.cwd(), ".aether-data");
 const VAULT_KEY_FILE = path.join(DATA_DIR, ".vault-key");
 const VAULT_STORE_FILE = path.join(DATA_DIR, "integrations-vault.json");
 
@@ -136,7 +148,8 @@ export function redactSecrets(input: string): string {
   return input
     .replace(/\b(Bearer\s+)[A-Za-z0-9._\-+=]+/gi, "$1[REDACTED]")
     .replace(/\b(sk-[A-Za-z0-9\-_]{8,}|AIza[A-Za-z0-9\-_]{10,}|ghp_[A-Za-z0-9]{10,}|glpat-[A-Za-z0-9\-_]{8,}|tvly-[A-Za-z0-9\-_]{8,}|xai-[A-Za-z0-9\-_]{8,}|or-[A-Za-z0-9\-_]{8,})\b/g, "[REDACTED_KEY]")
-    .replace(/(api[_-]?key|api[_-]?secret|signature|token|password)=([^&\s]+)/gi, "$1=[REDACTED]");
+    .replace(/(api[_-]?key|api[_-]?secret|signature|token|password)=([^&\s]+)/gi, "$1=[REDACTED]")
+    .replace(/([?&])(key|cx)=([^&\s]+)/gi, "$1$2=[REDACTED]");
 }
 
 export function recordPluginLog(entry: Omit<PluginLogEntry, "id" | "timestamp">): void {
@@ -518,6 +531,20 @@ const DEFAULT_RECORDS: StoredIntegrationRecord[] = [
     updatedAt: Date.now(),
   },
   {
+    id: "google_search",
+    name: "Google Search (Custom Search API)",
+    category: "research",
+    connected: Boolean(
+      process.env.GOOGLE_SEARCH_API_KEY?.trim() && process.env.GOOGLE_SEARCH_CX?.trim()
+    ),
+    enabled: true,
+    endpointUrl: "https://www.googleapis.com/customsearch/v1",
+    permissions: { readData: true, generateContent: false, executeActions: false },
+    lastTestStatus: "untested",
+    usageCount: 0,
+    updatedAt: Date.now(),
+  },
+  {
     id: "google_calendar",
     name: "Google Calendar",
     category: "productivity",
@@ -583,6 +610,10 @@ const ENV_KEY_LOOKUP: Partial<Record<IntegrationProviderId, () => string | undef
   elevenlabs: () => process.env.ELEVENLABS_API_KEY?.trim() || undefined,
   tavily_search: () => process.env.TAVILY_API_KEY?.trim() || undefined,
   brave_search: () => process.env.BRAVE_SEARCH_API_KEY?.trim() || undefined,
+  google_search: () =>
+    process.env.GOOGLE_SEARCH_API_KEY?.trim() && process.env.GOOGLE_SEARCH_CX?.trim()
+      ? process.env.GOOGLE_SEARCH_API_KEY.trim()
+      : undefined,
 };
 
 function saveVaultToDisk(): void {
@@ -679,12 +710,44 @@ export function listIntegrations(): PublicIntegrationView[] {
     const hasEnv = Boolean(envVal);
     const managedByServer =
       rec.id === "gemini" || (hasEnv && !rec.encryptedSecret);
+    const isConnected = rec.id === "gemini" ? hasEnv : rec.connected || hasEnv;
+
+    let connectionStatus: IntegrationConnectionStatus = "connected";
+    let statusDetail: string | undefined;
+
+    if (!isConnected) {
+      connectionStatus = "missing_credentials";
+      if (rec.id === "google_search") {
+        const hasKey = Boolean(process.env.GOOGLE_SEARCH_API_KEY?.trim());
+        const hasCx = Boolean(process.env.GOOGLE_SEARCH_CX?.trim());
+        if (hasKey && !hasCx) {
+          statusDetail = "GOOGLE_SEARCH_API_KEY is set, but Search Engine ID (CX) is missing.";
+        } else if (!hasKey && hasCx) {
+          statusDetail = "GOOGLE_SEARCH_CX is set, but GOOGLE_SEARCH_API_KEY is missing.";
+        } else {
+          statusDetail = "Missing GOOGLE_SEARCH_API_KEY and GOOGLE_SEARCH_CX.";
+        }
+      }
+    } else if (!rec.enabled) {
+      connectionStatus = "disabled";
+      statusDetail = "Integration is disabled.";
+    } else if (rec.lastTestStatus === "error") {
+      const msg = rec.lastTestMessage ?? "";
+      if (/invalid credentials|api key not valid|invalid api key|unauthorized|forbidden|http 400|http 401|http 403/i.test(msg)) {
+        connectionStatus = "invalid_credentials";
+      } else {
+        connectionStatus = "connection_failed";
+      }
+      statusDetail = msg || "Last connection test failed.";
+    } else {
+      connectionStatus = "connected";
+    }
+
     return {
       id: rec.id,
       name: rec.name,
       category: rec.category,
-      connected:
-        rec.id === "gemini" ? hasEnv : rec.connected || hasEnv,
+      connected: isConnected,
       enabled: rec.enabled,
       managedByServer,
       maskedKey: rec.id === "gemini" ? undefined : rec.maskedKey,
@@ -698,6 +761,8 @@ export function listIntegrations(): PublicIntegrationView[] {
       lastTestMessage: rec.lastTestMessage,
       lastLatencyMs: rec.lastLatencyMs,
       usageCount: rec.usageCount,
+      connectionStatus,
+      statusDetail,
     };
   });
 }
@@ -712,7 +777,12 @@ export function getDecryptedSecret(id: IntegrationProviderId): SecretBundle | nu
     return decryptBundle(rec.encryptedSecret);
   }
   const envVal = ENV_KEY_LOOKUP[id]?.();
-  if (envVal) return { apiKey: envVal };
+  if (envVal) {
+    if (id === "google_search") {
+      return { apiKey: envVal, apiSecret: process.env.GOOGLE_SEARCH_CX?.trim() || undefined };
+    }
+    return { apiKey: envVal };
+  }
   return null;
 }
 
@@ -791,7 +861,16 @@ export function connectIntegration(params: {
   ) {
     throw new Error(`A valid endpoint URL is required for ${existing.name}.`);
   }
-  if (
+  const priorSecret = existing.encryptedSecret ? decryptBundle(existing.encryptedSecret) : null;
+  if (params.id === "google_search") {
+    const effectiveKey = cleanKey || priorSecret?.apiKey || "";
+    const effectiveCx = cleanSecret || priorSecret?.apiSecret || "";
+    if (!effectiveKey || !effectiveCx) {
+      throw new Error(
+        "Both Google API Key and Search Engine ID (CX) are required for Google Search."
+      );
+    }
+  } else if (
     params.id !== "custom_api" &&
     params.id !== "opensource_llm" &&
     params.id !== "ollama" &&
@@ -813,14 +892,18 @@ export function connectIntegration(params: {
     ...(params.permissions ?? {}),
   };
 
+  const mergedKey = cleanKey || priorSecret?.apiKey || "";
+  const mergedSecret = cleanSecret ?? priorSecret?.apiSecret;
+  const shouldSaveSecret = Boolean(cleanKey || (cleanSecret && priorSecret?.apiKey));
+
   const nextRec: StoredIntegrationRecord = {
     ...existing,
     connected: true,
     enabled: true,
-    encryptedSecret: cleanKey
-      ? encryptBundle({ apiKey: cleanKey, apiSecret: cleanSecret })
+    encryptedSecret: shouldSaveSecret
+      ? encryptBundle({ apiKey: mergedKey, apiSecret: mergedSecret })
       : existing.encryptedSecret,
-    maskedKey: cleanKey ? maskKey(cleanKey) : existing.maskedKey,
+    maskedKey: mergedKey ? maskKey(mergedKey) : existing.maskedKey,
     endpointUrl: validatedUrl,
     modelName: params.modelName?.trim() || existing.modelName,
     permissions: safePerms,
@@ -1382,6 +1465,37 @@ export async function testIntegrationConnection(
         message = resp.ok
           ? "Brave Search API verified."
           : `Brave Search returned HTTP ${resp.status}.`;
+      }
+    } else if (id === "google_search") {
+      const secret = getDecryptedSecret("google_search");
+      if (!secret?.apiKey || !secret.apiSecret) {
+        message = "Missing Credentials: Google API Key and Search Engine ID (CX) are required.";
+      } else {
+        const testUrl = `https://www.googleapis.com/customsearch/v1?key=${encodeURIComponent(
+          secret.apiKey
+        )}&cx=${encodeURIComponent(secret.apiSecret)}&q=aether&num=1`;
+        const resp = await fetchTimed(testUrl, {}, 6000);
+        if (resp.ok) {
+          status = "ok";
+          message = "Official Google Custom Search JSON API verified.";
+        } else {
+          status = "error";
+          let apiErr = "";
+          try {
+            const errJson = (await resp.json()) as { error?: { message?: string } };
+            apiErr = errJson?.error?.message ?? "";
+          } catch {
+            // Non-JSON body
+          }
+          const isAuthErr =
+            resp.status === 400 ||
+            resp.status === 401 ||
+            resp.status === 403 ||
+            /api key not valid|invalid|cx/i.test(apiErr);
+          message = isAuthErr
+            ? `Invalid Credentials (HTTP ${resp.status}): ${redactSecrets(apiErr || "Check Google API Key and CX.")}`
+            : `Connection Failed: Google Search API returned HTTP ${resp.status}${apiErr ? ` (${redactSecrets(apiErr)})` : ""}.`;
+        }
       }
     } else if (id === "todoist_tasks") {
       const secret = getDecryptedSecret("todoist_tasks");

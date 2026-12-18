@@ -3,6 +3,7 @@ import {
   Activity,
   AlertTriangle,
   BarChart3,
+  BookmarkPlus,
   BookOpen,
   Bot,
   Check,
@@ -57,7 +58,7 @@ import {
   buildHonestSubsystemTracker,
 } from "../architecture/aetherCapabilities";
 import { performanceManager, QualityPreset } from "../utils/performanceManager";
-import { apiUrl } from "../utils/apiClient";
+import { apiUrl, authFetch } from "../utils/apiClient";
 
 interface DiscoveredToolItem {
   id: string;
@@ -138,6 +139,7 @@ interface ResearchReportView {
     snippet: string;
     source: string;
     publishedAt?: string;
+    retrievedAt?: number;
     reliabilityScore?: number;
     reliabilityTier?: string;
   }>;
@@ -506,6 +508,9 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
   const [researchQuery, setResearchQuery] = useState("");
   const [runningResearch, setRunningResearch] = useState(false);
   const [researchReport, setResearchReport] = useState<ResearchReportView | null>(null);
+  const [savedResearchUrls, setSavedResearchUrls] = useState<
+    Record<string, "saving" | "saved" | "exists" | "error">
+  >({});
   const [comparingOptions, setComparingOptions] = useState(false);
   const [deepCompareRead, setDeepCompareRead] = useState(true);
   const [freshSearch, setFreshSearch] = useState(false);
@@ -1254,6 +1259,44 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
       });
     } finally {
       setIngestingUrl(false);
+    }
+  };
+
+  const handleSaveResearchSourceToKnowledge = async (url: string, title: string) => {
+    if (!url || savedResearchUrls[url] === "saving") return;
+    setSavedResearchUrls((prev) => ({ ...prev, [url]: "saving" }));
+    try {
+      const resp = await authFetch("/api/learning/universal/ingest-url", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url, title }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        action?: "created" | "updated" | "duplicate_skipped";
+        entry?: UniversalKnowledgeEntryView;
+        chunksCreated?: number;
+        error?: string;
+      };
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || "Could not save source to knowledge.");
+      }
+      const nextState = data.action === "duplicate_skipped" ? "exists" : "saved";
+      setSavedResearchUrls((prev) => ({ ...prev, [url]: nextState }));
+      setNotice({
+        type: "ok",
+        text:
+          nextState === "exists"
+            ? `"${title}" is already indexed in Knowledge Center.`
+            : `Saved "${data.entry?.title || title}" (${data.chunksCreated ?? 1} chunks) to Knowledge Center.`,
+      });
+      await refreshOverview();
+    } catch (err) {
+      setSavedResearchUrls((prev) => ({ ...prev, [url]: "error" }));
+      setNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : "Failed to save source to Knowledge Center.",
+      });
     }
   };
 
@@ -3330,28 +3373,77 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
                   )}
 
                   <div className="space-y-2 max-h-96 overflow-y-auto">
-                    {researchReport.sources.map((src, idx) => (
-                      <a
-                        key={`${src.url}-${idx}`}
-                        href={src.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="block rounded-xl border border-neutral-800 bg-black p-3 hover:border-neutral-600 transition-colors space-y-1"
-                      >
-                        <div className="flex items-center justify-between gap-2 text-xs font-medium text-white">
-                          <span className="truncate">{src.title}</span>
-                          <ExternalLink className="h-3 w-3 shrink-0 text-neutral-400" />
+                    {researchReport.sources.map((src, idx) => {
+                      const saveStatus = savedResearchUrls[src.url];
+                      const retrievedLabel = src.retrievedAt
+                        ? new Date(src.retrievedAt).toISOString().replace("T", " ").slice(0, 16) +
+                          " UTC"
+                        : null;
+                      return (
+                        <div
+                          key={`${src.url}-${idx}`}
+                          className="rounded-xl border border-neutral-800 bg-black p-3 hover:border-neutral-600 transition-colors space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-xs font-medium text-white">
+                            <a
+                              href={src.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 min-w-0 flex-1 hover:underline"
+                            >
+                              <span className="truncate">{src.title}</span>
+                              <ExternalLink className="h-3 w-3 shrink-0 text-neutral-400" />
+                            </a>
+                            <button
+                              type="button"
+                              disabled={
+                                saveStatus === "saving" ||
+                                saveStatus === "saved" ||
+                                saveStatus === "exists"
+                              }
+                              onClick={() =>
+                                void handleSaveResearchSourceToKnowledge(src.url, src.title)
+                              }
+                              className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-medium cursor-pointer disabled:opacity-70 ${
+                                saveStatus === "saved" || saveStatus === "exists"
+                                  ? "border-emerald-500/40 bg-emerald-950/20 text-emerald-300"
+                                  : saveStatus === "error"
+                                  ? "border-rose-500/40 bg-rose-950/20 text-rose-300"
+                                  : "border-neutral-800 bg-[#0d0d0f] text-neutral-300 hover:border-neutral-600 hover:text-white"
+                              }`}
+                            >
+                              {saveStatus === "saving" ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : saveStatus === "saved" || saveStatus === "exists" ? (
+                                <Check className="h-3 w-3" />
+                              ) : (
+                                <BookmarkPlus className="h-3 w-3" />
+                              )}
+                              <span>
+                                {saveStatus === "saving"
+                                  ? "Saving..."
+                                  : saveStatus === "saved"
+                                  ? "Saved to KB"
+                                  : saveStatus === "exists"
+                                  ? "In KB"
+                                  : saveStatus === "error"
+                                  ? "Retry Save"
+                                  : "Save to Knowledge"}
+                              </span>
+                            </button>
+                          </div>
+                          <div className="text-[10px] font-mono text-neutral-400 tabular-nums">
+                            {src.source}
+                            {src.publishedAt ? ` · Published: ${src.publishedAt}` : ""}
+                            {retrievedLabel ? ` · Retrieved: ${retrievedLabel}` : ""} · Reliability{" "}
+                            {src.reliabilityScore ?? 60}/100 ({src.reliabilityTier ?? "standard"})
+                          </div>
+                          <p className="text-[11px] text-neutral-400 line-clamp-2">
+                            {src.snippet}
+                          </p>
                         </div>
-                        <div className="text-[10px] font-mono text-neutral-400 tabular-nums">
-                          {src.source}
-                          {src.publishedAt ? ` · ${src.publishedAt}` : ""} · Reliability{" "}
-                          {src.reliabilityScore ?? 60}/100 ({src.reliabilityTier ?? "standard"})
-                        </div>
-                        <p className="text-[11px] text-neutral-400 line-clamp-2">
-                          {src.snippet}
-                        </p>
-                      </a>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}

@@ -1,7 +1,41 @@
+import org.gradle.api.GradleException
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+val isReleaseTask = gradle.startParameter.taskNames.any {
+    it.contains("release", ignoreCase = true)
+}
+
+val configuredHostUrl = (
+    System.getenv("AETHER_ANDROID_HOST_URL")?.takeIf { it.isNotBlank() }
+        ?: (findProperty("aetherHostUrl") as String?)?.takeIf { it.isNotBlank() }
+        ?: System.getenv("APP_URL")?.takeIf { it.isNotBlank() }
+    )?.trim()
+
+if (isReleaseTask) {
+    if (configuredHostUrl.isNullOrBlank()) {
+        throw GradleException(
+            "Release build blocked: set AETHER_ANDROID_HOST_URL (or -PaetherHostUrl=https://your-domain.com) to a real reachable HTTPS host. Emulator fallback 10.0.2.2 is disallowed in release APKs."
+        )
+    }
+    val lowerHost = configuredHostUrl.lowercase()
+    if (
+        lowerHost.contains("10.0.2.2") ||
+        lowerHost.contains("localhost") ||
+        lowerHost.contains("127.0.0.1") ||
+        lowerHost.contains("0.0.0.0")
+    ) {
+        throw GradleException(
+            "Release build blocked invalid local/emulator host URL ($configuredHostUrl). Set AETHER_ANDROID_HOST_URL to your deployed HTTPS URL."
+        )
+    }
+}
+
+val effectiveHostUrl = configuredHostUrl ?: "http://10.0.2.2:3000"
+val escapedHostUrl = effectiveHostUrl.replace("\\", "\\\\").replace("\"", "\\\"")
 
 android {
     namespace = "ai.aether.companion"
@@ -14,10 +48,8 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
-        val defaultHost = System.getenv("AETHER_ANDROID_HOST_URL")
-            ?: System.getenv("APP_URL")
-            ?: "http://10.0.2.2:3000"
-        buildConfigField("String", "DEFAULT_HOST_URL", "\"$defaultHost\"")
+        buildConfigField("String", "DEFAULT_HOST_URL", "\"$escapedHostUrl\"")
+        manifestPlaceholders["usesCleartextTraffic"] = "true"
     }
 
     signingConfigs {
@@ -36,6 +68,11 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            val allowReleaseCleartext =
+                (findProperty("aetherAllowReleaseCleartext") as String?) == "true" &&
+                    effectiveHostUrl.startsWith("http://", ignoreCase = true)
+            manifestPlaceholders["usesCleartextTraffic"] =
+                if (allowReleaseCleartext) "true" else "false"
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -48,6 +85,7 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             isDebuggable = true
+            manifestPlaceholders["usesCleartextTraffic"] = "true"
         }
     }
 

@@ -77,9 +77,15 @@ export function splitIntoCleanSentences(text: string, minLength = 18): string[] 
   const seen = new Set<string>();
 
   for (const seg of rawSegments) {
-    const clean = seg.replace(/\s+/g, " ").trim();
+    const clean = seg
+      .replace(/<br\s*\/?>/gi, " ")
+      .replace(/\[\[(?:[^|\]]+\|)?([^\]]+)\]\]/g, "$1")
+      .replace(/\s+/g, " ")
+      .trim();
     if (clean.length < minLength) continue;
     if (/^(https?:\/\/|---+$|source:|license:|metadata & attribution:)/i.test(clean)) continue;
+    if (/"(?:wt|parts|template|target)"\s*:/i.test(clean)) continue;
+    if (/[{}[\]]{2,}/.test(clean) && /":|"[:,]/.test(clean)) continue;
     const key = clean.toLowerCase().slice(0, 120);
     if (seen.has(key)) continue;
     seen.add(key);
@@ -606,28 +612,49 @@ export function parseContextBlocksForExtraction(params: {
 export function synthesizeWebSearchAnswer(
   query: string,
   webResults: WebSearchResult[],
-  options?: { language?: DetectedTextLanguage }
+  options?: {
+    language?: DetectedTextLanguage;
+    internalKnowledge?: Array<{
+      title: string;
+      domain?: string;
+      content: string;
+      citation?: string;
+      sourceUrl?: string;
+    }>;
+    conflictNotes?: string[];
+  }
 ): string {
   const lang = options?.language ?? detectTextLanguageDetailed(query);
   const wantsCompare = isComparisonOrRecommendationQuery(query);
   const top = webResults.slice(0, 6);
+  const internalHits = (options?.internalKnowledge ?? []).slice(0, 2);
 
-  const contexts: ExtractiveContextSource[] = top.map((r) => {
-    const combinedText = [
-      r.keyFacts && r.keyFacts.length > 0 ? r.keyFacts.join(" ") : "",
-      r.excerpt || "",
-      r.snippet || "",
-    ]
-      .filter(Boolean)
-      .join(" ");
-    return {
-      title: r.title,
-      sourceType: "web",
-      text: combinedText,
-      url: r.url,
-      reliabilityScore: r.reliabilityScore ?? 70,
-    };
-  });
+  const contexts: ExtractiveContextSource[] = [
+    ...internalHits.map((k) => ({
+      title: `${k.title} (Internal Knowledge)`,
+      sourceType: "knowledge" as const,
+      text: k.content,
+      url: k.sourceUrl,
+      citation: k.citation,
+      reliabilityScore: 90,
+    })),
+    ...top.map((r) => {
+      const combinedText = [
+        r.keyFacts && r.keyFacts.length > 0 ? r.keyFacts.join(" ") : "",
+        r.excerpt || "",
+        r.snippet || "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      return {
+        title: r.title,
+        sourceType: "web" as const,
+        text: combinedText,
+        url: r.url,
+        reliabilityScore: r.reliabilityScore ?? 70,
+      };
+    }),
+  ];
 
   const extracted = extractAnswerFromContexts({
     query,
@@ -668,10 +695,24 @@ export function synthesizeWebSearchAnswer(
     sections.push(`${synHeading}\n${synthesizedBody}`);
   }
 
+  if (internalHits.length > 0) {
+    const kbLines = internalHits.map(
+      (k) =>
+        `- **[Internal Knowledge] ${k.title}**${k.domain ? ` _(${k.domain})_` : ""}: ${k.content.slice(0, 220)}${
+          k.citation ? ` — _${k.citation}_` : ""
+        }`
+    );
+    sections.push(["**Internal Knowledge Matches:**", ...kbLines].join("\n"));
+  }
+
   const lines = top.map((r, idx) => {
+    const retrievedLabel = r.retrievedAt
+      ? `Retrieved: ${new Date(r.retrievedAt).toISOString().slice(0, 16).replace("T", " ")} UTC`
+      : null;
     const metaParts = [
-      r.source,
+      `Live Web · ${r.source}`,
       r.publishedAt ? `Date: ${r.publishedAt}` : null,
+      retrievedLabel,
       `Reliability: ${r.reliabilityScore ?? 65}/100`,
     ].filter(Boolean);
     const detail =
@@ -682,7 +723,13 @@ export function synthesizeWebSearchAnswer(
         : r.snippet;
     return `${idx + 1}. **[${r.title}](${r.url})** _(${metaParts.join(" · ")})_\n   ${detail}`;
   });
-  sections.push(lines.join("\n"));
+  sections.push(`**[Live Web Evidence]**\n${lines.join("\n")}`);
+
+  if (options?.conflictNotes && options.conflictNotes.length > 0) {
+    sections.push(
+      ["**Source Notes / Discrepancies:**", ...options.conflictNotes.map((n) => `- ${n}`)].join("\n")
+    );
+  }
 
   if (wantsCompare && top.length >= 2) {
     const primary = top[0];
@@ -1056,6 +1103,7 @@ export function trySynthesizeCodeAndArchitectureReply(
   // 3. "How does a computer work?" / "Computer kaise kaam karta hai?"
   if (
     /\bcomputer\b/i.test(lower) &&
+    !/\b(network(?:s|ing)?|lan|wan|man|router|switch)\b/i.test(lower) &&
     /\b(how|works|work|kaise|kaam|karta|architecture|parts|cpu|ram)\b/i.test(lower)
   ) {
     if (isHin) {

@@ -228,9 +228,9 @@ export function classifyPromptCapabilities(params: {
   const isMathOrData =
     /\b(calculate|math|equation|probability|statistics|analyze data|csv|json|chart|compute)\b/i.test(
       lower
-    ) || /\d+\s*[\^*/+\-]\s*\d+/.test(lower);
+    ) || /\d+\s*[\^*/+\-×÷−]\s*\d+/.test(lower);
   const isPureArithmetic =
-    /^(?:(?:what is|calculate|compute|solve|eval)\s+)?[0-9\s+\-*/().^%]+(?:\?+)?$/i.test(
+    /^(?:(?:what is|calculate|compute|solve|eval)\s+)?[0-9\s+\-*/().^%×÷−]+(?:\?+)?$/i.test(
       params.prompt.trim()
     ) && /[0-9]/.test(params.prompt);
   const isIdentityOrCapability =
@@ -556,6 +556,7 @@ export async function orchestrateIntelligenceTurn(params: {
     !commAnalysis.switchDetection.isSwitchOnly &&
     !commAnalysis.switchDetection.isFluencyQuery &&
     !commAnalysis.interfaceCommand?.isPureSwitchCommand &&
+    !commAnalysis.deviceAutomation?.isCommand &&
     commAnalysis.intent !== "greeting" &&
     commAnalysis.intent !== "capabilities_query" &&
     commAnalysis.intent !== "casual_chat";

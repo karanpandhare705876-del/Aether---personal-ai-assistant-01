@@ -452,20 +452,24 @@ export function tryDeterministicRuleIntelligence(query: string): {
     }
   }
 
-  // 3. Direct arithmetic / scientific expression (inline-expand percentages before evaluating)
-  const mathCandidate = q
+  // 3. Direct arithmetic / scientific expression (inline-expand percentages & normalize Unicode ops before evaluating)
+  const rawMathCandidate = q
     .replace(/^(?:what is|calculate|compute|evaluate|solve|kitna hota hai|hisaab karo|गणना करें)\s+/i, "")
     .replace(/\s+(?:kitna hota hai|kya hoga)$/i, "")
     .replace(/[?？=।]+$/g, "")
     .replace(/(\d+(?:\.\d+)?)\s*(?:%|percent|pratishat)\s+(?:of|ka)\s+(\d+(?:\.\d+)?)/gi, "(($1/100)*$2)")
     .trim();
+  const mathCandidate = rawMathCandidate
+    .replace(/×/g, "*")
+    .replace(/÷/g, "/")
+    .replace(/[−–—]/g, "-");
   if (/\d/.test(mathCandidate) && /[+\-*/^%]|sqrt|sin|cos|tan|log/.test(mathCandidate)) {
     const val = evaluateSafeMathExpression(mathCandidate);
     if (val !== null) {
       return {
         matched: true,
         methodUsed: "deterministic_math",
-        answer: `${mathCandidate} = ${val}.`,
+        answer: `${rawMathCandidate} = ${val}.`,
         confidence: 1,
       };
     }

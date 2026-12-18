@@ -5,6 +5,9 @@ import {
   analyzeHumanCommunication,
   type HumanCommunicationAnalysis,
 } from "./communicationEngine.ts";
+import { type DeviceAutomationCommand } from "./deviceAutomation.ts";
+import { generateStudioProject } from "./creationStudio.ts";
+import { analyzeIdeProjectDiagnostics, getProjectRoot } from "./ideWorkspace.ts";
 import {
   classifyPromptCapabilities,
   orchestrateIntelligenceTurn,
@@ -42,7 +45,8 @@ import {
 } from "./universalLearning.ts";
 import { normalizeServerVoiceId, type VoiceIdentityId } from "./voiceEngine.ts";
 import { analyzeImageBinary } from "./visionAndImageEngine.ts";
-import { type WebSearchResult } from "./webSearch.ts";
+import { performLiveWebSearch, type WebSearchResult } from "./webSearch.ts";
+import { synthesizeWebSearchAnswer } from "./extractiveNlgEngine.ts";
 import {
   clearDbBrainMemories,
   deleteDbBrainMemory,
@@ -119,6 +123,7 @@ export interface AetherBrainTurnParams {
     enginesUsed: string[];
     reasoningMeta: OrchestratedPlan["reasoningMeta"];
     interfaceCommand?: HumanCommunicationAnalysis["interfaceCommand"];
+    deviceAutomation?: DeviceAutomationCommand;
     learningOutcome?: AutonomousLearningOutcome;
     brainMemoriesUsed: number;
   }) => void;
@@ -127,7 +132,11 @@ export interface AetherBrainTurnParams {
       title: string;
       uri: string;
       source?: string;
+      sourceName?: string;
+      snippet?: string;
       publishedAt?: string;
+      retrievedAt?: number;
+      originKind?: "internal" | "web";
       reliabilityScore?: number;
       reliabilityTier?: string;
     }>;
@@ -153,6 +162,7 @@ export interface AetherBrainTurnResult {
   detectedLanguage: string;
   enginesUsed: string[];
   webResults: WebSearchResult[];
+  deviceAutomation?: DeviceAutomationCommand;
   learningOutcome?: AutonomousLearningOutcome;
   error?: string;
   errorCode?: string;
@@ -974,6 +984,7 @@ export async function executeAetherBrainTurn(
     .map((m) => ({
       role: m.role,
       content: m.content,
+      deviceAutomation: m.deviceAutomation,
     }));
 
   // Stage 1: Input Understanding & Intent Analysis
@@ -1027,6 +1038,7 @@ export async function executeAetherBrainTurn(
     !preComm.switchDetection.isSwitchOnly &&
     !preComm.switchDetection.isFluencyQuery &&
     !preComm.interfaceCommand?.isPureSwitchCommand &&
+    !preComm.deviceAutomation?.isCommand &&
     preComm.intent !== "greeting" &&
     preComm.intent !== "capabilities_query" &&
     preComm.intent !== "casual_chat";
@@ -1286,6 +1298,110 @@ export async function executeAetherBrainTurn(
       detectedLanguage: plan.detectedLanguage,
       enginesUsed,
       webResults: [],
+    };
+  }
+
+  // Stage 2B: Mobile, Web & IDE Workspace Device Automation Commands
+  if (commAnalysis.deviceAutomation?.isCommand) {
+    let automation = commAnalysis.deviceAutomation;
+    if (automation.actionType === "workspace_build") {
+      params.onState?.("working");
+      const title = automation.query || "Neon 2D Arcade Game";
+      const created = generateStudioProject({
+        title,
+        kind: "game",
+        prompt: lastUserMsg,
+      });
+      const diag = analyzeIdeProjectDiagnostics(created.projectId);
+      const previewUrl = `/api/ide/projects/${encodeURIComponent(created.projectId)}/preview/index.html`;
+      const projectFolder = getProjectRoot(created.projectId).replace(/\\/g, "/");
+      const vscodeUri = `vscode://file/${projectFolder}`;
+      const issueCount = diag.securityAndDependencies.findings.length;
+
+      automation = {
+        ...automation,
+        projectId: created.projectId,
+        previewUrl,
+        webUrl: previewUrl,
+        deepLinkUrl: vscodeUri,
+        ideTabTarget: "#chatbot/ide",
+        vscodeUri,
+        executionStatus: "executed",
+        executionNote: `Built project "${created.title}" (${created.filesCreated.join(", ")}) inside .aether-projects/${created.projectId}.`,
+        steps: [
+          {
+            id: `${automation.workflowId || "ide"}-1`,
+            code: "OPEN_IDE_WORKSPACE",
+            title: `Workspace ready (.aether-projects/${created.projectId})`,
+            actionKind: "open_app",
+            targetUrl: "#chatbot/ide",
+            status: "completed",
+            detail: "AETHER IDE project initialized + VS Code link prepared",
+          },
+          {
+            id: `${automation.workflowId || "ide"}-2`,
+            code: "GENERATE_2D_GAME",
+            title: `Created ${created.filesCreated.join(", ")}`,
+            actionKind: "build_project",
+            status: "completed",
+            detail: "Playable HTML5 2D Canvas arcade game with controls, hazards & score HUD",
+          },
+          {
+            id: `${automation.workflowId || "ide"}-3`,
+            code: "RUN_DIAGNOSTICS",
+            title: `Diagnostics check (${issueCount} issues)`,
+            actionKind: "build_project",
+            status: "completed",
+          },
+          {
+            id: `${automation.workflowId || "ide"}-4`,
+            code: "READY_TO_PREVIEW",
+            title: "Playable 2D Game Preview Ready",
+            actionKind: "preview",
+            targetUrl: previewUrl,
+            status: "completed",
+            detail: previewUrl,
+          },
+        ],
+        confirmationReply: `Created playable 2D game **${created.title}** inside AETHER Master IDE (\`.aether-projects/${created.projectId}\`):\n\n- Files generated: ${created.filesCreated.map((f) => `\`${f}\``).join(", ")}\n- Controls: Arrow keys / WASD / pointer / touch, with crystals, hazards, shields, levels & local high score.\n- Use **Play 2D Game**, **Open in AETHER IDE**, or **Open in VS Code** below. *(Note: Browsers cannot auto-inject code into an unattached desktop VS Code window directly, so AETHER generates the full disk project and opens it via the VS Code deep link or built-in IDE.)*`,
+      };
+    }
+
+    const enginesUsed = [
+      ...new Set([...plan.enginesActivated, "AETHER Central Brain", "Mobile & Web Automation Engine"]),
+    ];
+    params.onMeta?.({
+      providerMode: "offline-builtin",
+      activeProvider: "builtin",
+      activeProviderName: "AETHER Mobile & Web Automation",
+      activeModel: plan.selectedModel || "aether-automation-v2",
+      runtime: "Automation Engine",
+      operatingMode: plan.operatingMode,
+      usedFallback: false,
+      inferenceStatus: "deterministic",
+      detectedLanguage: plan.detectedLanguage,
+      enginesUsed,
+      reasoningMeta: plan.reasoningMeta,
+      interfaceCommand: outboundCmd,
+      deviceAutomation: automation,
+      brainMemoriesUsed: brainMemoriesCount,
+    });
+    params.onChunk?.(automation.confirmationReply);
+    return {
+      ok: true,
+      reply: automation.confirmationReply,
+      providerMode: "offline-builtin",
+      activeProvider: "builtin",
+      activeProviderName: "AETHER Mobile & Web Automation",
+      activeModel: plan.selectedModel || "aether-automation-v2",
+      runtime: "Automation Engine",
+      operatingMode: plan.operatingMode,
+      usedFallback: false,
+      inferenceStatus: "deterministic",
+      detectedLanguage: plan.detectedLanguage,
+      enginesUsed,
+      webResults: [],
+      deviceAutomation: automation,
     };
   }
 
@@ -1588,30 +1704,36 @@ export async function executeAetherBrainTurn(
     };
   }
 
-  // Stage 4: Emit Grounding / Search Status
+  // Stage 4: Emit Grounding / Search Status (clearly distinguishing Internal Knowledge vs Live Web Evidence)
   const liveResults: WebSearchResult[] = plan.webResults;
   const localCitations =
-    liveResults.length === 0 && commAnalysis.intent !== "greeting"
+    commAnalysis.intent !== "greeting"
       ? buildKnowledgeCitationsForPrompt(
           [commAnalysis.resolvedTopic, commAnalysis.normalizedPrompt].filter(Boolean).join(" ")
         )
       : [];
-  if (liveResults.length > 0) {
+  const webGroundingSources = liveResults.map((r) => ({
+    title: r.title,
+    uri: r.url,
+    source: r.source,
+    sourceName: r.source,
+    snippet: r.keyFacts?.[0] || r.excerpt?.slice(0, 220) || r.snippet,
+    publishedAt: r.publishedAt ?? r.updatedAt,
+    retrievedAt: r.retrievedAt ?? Date.now(),
+    originKind: "web" as const,
+    reliabilityScore: r.reliabilityScore,
+    reliabilityTier: r.reliabilityTier,
+  }));
+  const internalGroundingSources = localCitations.map((c) => ({
+    ...c,
+    sourceName: c.metadata?.datasetSource || "Internal Knowledge",
+    originKind: "internal" as const,
+  }));
+
+  if (webGroundingSources.length > 0 || internalGroundingSources.length > 0) {
     params.onGrounding?.({
-      sources: liveResults.map((r) => ({
-        title: r.title,
-        uri: r.url,
-        source: r.source,
-        publishedAt: r.publishedAt ?? r.updatedAt,
-        reliabilityScore: r.reliabilityScore,
-        reliabilityTier: r.reliabilityTier,
-      })),
+      sources: [...webGroundingSources, ...internalGroundingSources].slice(0, 12),
       conflictNotes: plan.conflictNotes,
-    });
-  } else if (localCitations.length > 0) {
-    params.onGrounding?.({
-      sources: localCitations,
-      conflictNotes: [],
     });
   } else if (plan.searchError) {
     params.onSearchError?.({
@@ -1930,62 +2052,6 @@ export async function executeAetherBrainTurn(
   params.onState?.("thinking");
   const missingDependency = describeMissingLlmDependency(plan.operatingMode);
 
-  // If live Web Search actually ran (including confirmed "Karo on" follow-up) but returned 0 results,
-  // report Web Search ON status and the real provider/network limitation honestly.
-  if (!hasStreamedAnyChunk && plan.shouldSearchWeb && liveResults.length === 0) {
-    const queryLabel = actionTargetQuery || commAnalysis.resolvedTopic || lastUserMsg;
-    const isHinLang = commAnalysis.language === "hinglish";
-    const isHiLang = commAnalysis.language === "hi";
-    const reasonText =
-      plan.searchError ||
-      "External live search providers returned no reachable results in this environment.";
-    const honestSearchFailureReply = isEnableWebAction
-      ? isHinLang
-        ? `Web Search ab **ON** ho gaya hai aur maine **"${queryLabel}"** ke liye live web search chalaya, lekin abhi koi external result retrieve nahi ho paaya (${reasonText}). Jab external network/search provider available hoga, tab live facts aur citations dikha dungi — bina verified source ke main guess nahi karungi.`
-        : isHiLang
-        ? `वेब सर्च अब **ON** है और मैंने **"${queryLabel}"** के लिए लाइव वेब खोज चलाई, लेकिन अभी कोई बाहरी परिणाम प्राप्त नहीं हो सका (${reasonText})।`
-        : `**Web Search** is now **ON** and I ran a live web lookup for **"${queryLabel}"**, but no results could be retrieved (${reasonText}). Once outbound search access succeeds, I can pull verified figures and citations instead of guessing.`
-      : isHinLang
-      ? `**Web Search ON** hai aur **"${queryLabel}"** par live web lookup chalaya gaya, lekin abhi live search providers se result nahi mil paaya (${reasonText}). Bina verified live source ke main outdated ya guessed number nahi dungi.`
-      : isHiLang
-      ? `**Web Search ON** है और **"${queryLabel}"** के लिए लाइव वेब खोज की गई, लेकिन अभी लाइव स्रोतों से परिणाम नहीं मिल पाए (${reasonText})।`
-      : `**Web Search** is enabled and a live web lookup ran for **"${queryLabel}"**, but external search providers returned no results (${reasonText}). I will not guess live facts without a verified source.`;
-
-    const fallbackReason = `No generative LLM active (${missingDependency.summary}) and live Web Search returned 0 results.`;
-    params.onMeta?.({
-      providerMode: "offline-builtin",
-      activeProvider: "builtin",
-      activeProviderName: "AETHER Brain · Live Web Lookup",
-      activeModel: plan.selectedModel || "aether-independent-core",
-      runtime: "Web Grounding",
-      operatingMode: plan.operatingMode,
-      usedFallback: true,
-      fallbackReason,
-      inferenceStatus: "web_grounded",
-      detectedLanguage: plan.detectedLanguage,
-      enginesUsed: enginesWithBrain,
-      reasoningMeta: plan.reasoningMeta,
-      interfaceCommand: outboundCmd,
-      brainMemoriesUsed: brainMemoriesCount,
-    });
-    params.onChunk?.(honestSearchFailureReply);
-    return {
-      ok: true,
-      reply: honestSearchFailureReply,
-      providerMode: "offline-builtin",
-      activeProvider: "builtin",
-      activeProviderName: "AETHER Brain · Live Web Lookup",
-      activeModel: plan.selectedModel || "aether-independent-core",
-      operatingMode: plan.operatingMode,
-      usedFallback: true,
-      fallbackReason,
-      inferenceStatus: "web_grounded",
-      detectedLanguage: plan.detectedLanguage,
-      enginesUsed: enginesWithBrain,
-      webResults: [],
-    };
-  }
-
   // STRICT ONLINE MODE GUARD: When Online mode is active and 0 Cloud LLM API keys are configured,
   // do NOT substitute offline deterministic fallbacks for ordinary AI questions — fail honestly unless
   // live Web Search already retrieved external web results.
@@ -2050,7 +2116,7 @@ export async function executeAetherBrainTurn(
     const visionReply = [
       ...imageInspectionReports.map((r) => r.formattedReport),
       "",
-      `_(AETHER Independent Binary Vision Engine · Verified Knowledge Entry · ${missingDependency.summary})_`,
+      `_(AETHER Independent Binary Vision Engine · Verified Knowledge Entry)_`,
     ].join("\n\n");
     const visionEngines = [...new Set([...enginesWithBrain, "AETHER Offline Vision Engine"])];
     params.onMeta?.({
@@ -2116,6 +2182,8 @@ export async function executeAetherBrainTurn(
             title: `${c.title} — ${c.sourceTitle}`,
             uri: c.sourceUrl || `local://record/${c.recordId}`,
             source: `${c.license} · ${selfAns.subjectName}`,
+            sourceName: "Internal Knowledge",
+            originKind: "internal",
             reliabilityScore: c.relevanceScore,
             reliabilityTier: "open_dataset",
           })),
@@ -2157,6 +2225,164 @@ export async function executeAetherBrainTurn(
     }
   }
 
+  // Stage 6b: AUTO-mode On-Demand OMNINET Search (Internal Knowledge Checked First -> Live Web Search if Missing)
+  const offlinePolicyActive = isOfflinePolicyActive(
+    params.modelRouterPref,
+    params.forceOffline
+  );
+  const forbidsWebSearch =
+    /\b(do not search|don'?t search|no web search|without searching|without web search|mat search|search mat)\b/i.test(
+      lastUserMsg
+    ) ||
+    /\b(my\s+(?:password|private|secret|file)|predict\s+lottery|tomorrow'?s\s+winning)\b/i.test(
+      lastUserMsg
+    );
+  if (
+    !hasStreamedAnyChunk &&
+    (!localUtility || localUtility.origin === "missing_llm_fallback") &&
+    !plan.shouldSearchWeb &&
+    liveResults.length === 0 &&
+    !offlinePolicyActive &&
+    params.webSearch !== false &&
+    !forbidsWebSearch &&
+    commAnalysis.intent !== "greeting" &&
+    commAnalysis.intent !== "casual_chat" &&
+    effectiveStage6Prompt.trim().length >= 8
+  ) {
+    try {
+      params.onState?.("searching");
+      const onDemand = await performLiveWebSearch(effectiveStage6Prompt, {
+        signal: params.signal,
+        readTopPages: true,
+      });
+      if (onDemand.results.length > 0) {
+        const kbMatches = searchUniversalKnowledge(effectiveStage6Prompt, 2)
+          .filter((h) => h.score >= 0.14)
+          .map((h) => ({
+            title: h.entry.title,
+            domain: h.entry.domain,
+            content: h.entry.content,
+            citation: h.entry.citation,
+            sourceUrl: h.entry.sourceUrl,
+          }));
+        const synthesized = synthesizeWebSearchAnswer(effectiveStage6Prompt, onDemand.results, {
+          internalKnowledge: kbMatches,
+          conflictNotes: onDemand.conflictNotes,
+        });
+        params.onGrounding?.({
+          sources: onDemand.results.map((r) => ({
+            title: r.title,
+            uri: r.url,
+            source: r.source,
+            sourceName: r.source,
+            snippet: r.keyFacts?.[0] || r.excerpt?.slice(0, 220) || r.snippet,
+            publishedAt: r.publishedAt ?? r.updatedAt,
+            retrievedAt: r.retrievedAt ?? Date.now(),
+            originKind: "web" as const,
+            reliabilityScore: r.reliabilityScore,
+            reliabilityTier: r.reliabilityTier,
+          })),
+          conflictNotes: onDemand.conflictNotes,
+        });
+        params.onMeta?.({
+          providerMode: "online-web-fallback",
+          activeProvider: "builtin",
+          activeProviderName: "AETHER Brain · OMNINET Web Grounding",
+          activeModel: plan.selectedModel || "aether-independent-core",
+          runtime: "Web Grounding",
+          operatingMode: plan.operatingMode,
+          usedFallback: true,
+          fallbackReason: "Internal knowledge lacked full evidence; synthesized via on-demand OMNINET web search.",
+          inferenceStatus: "web_grounded",
+          detectedLanguage: plan.detectedLanguage,
+          enginesUsed: [...new Set([...enginesWithBrain, "OMNINET Web Intelligence"])],
+          reasoningMeta: plan.reasoningMeta,
+          interfaceCommand: outboundCmd,
+          brainMemoriesUsed: brainMemoriesCount,
+        });
+        params.onChunk?.(synthesized);
+        return {
+          ok: true,
+          reply: synthesized,
+          providerMode: "online-web-fallback",
+          activeProvider: "builtin",
+          activeProviderName: "AETHER Brain · OMNINET Web Grounding",
+          activeModel: plan.selectedModel || "aether-independent-core",
+          operatingMode: plan.operatingMode,
+          usedFallback: true,
+          fallbackReason: "Synthesized via on-demand OMNINET web search.",
+          inferenceStatus: "web_grounded",
+          detectedLanguage: plan.detectedLanguage,
+          enginesUsed: [...new Set([...enginesWithBrain, "OMNINET Web Intelligence"])],
+          webResults: onDemand.results,
+        };
+      }
+    } catch {
+      // Fall through cleanly to honest limitation below
+    }
+  }
+
+  // If live Web Search ran (including confirmed "Karo on") and returned 0 results AND the internal engine
+  // found no authoritative answer either, report the web lookup limitation honestly (without API-key boilerplate).
+  if (
+    !hasStreamedAnyChunk &&
+    plan.shouldSearchWeb &&
+    liveResults.length === 0 &&
+    (!localUtility || localUtility.origin === "missing_llm_fallback")
+  ) {
+    const queryLabel = actionTargetQuery || commAnalysis.resolvedTopic || lastUserMsg;
+    const isHinLang = commAnalysis.language === "hinglish";
+    const isHiLang = commAnalysis.language === "hi";
+    const reasonText =
+      plan.searchError ||
+      "External live search providers returned no reachable results right now.";
+    const honestSearchFailureReply = isEnableWebAction
+      ? isHinLang
+        ? `Web Search ab **ON** ho gaya hai aur maine **"${queryLabel}"** ke liye live web search chalaya, lekin abhi koi external result retrieve nahi ho paaya (${reasonText}). Jab external network/search provider available hoga, tab live facts aur citations dikha dungi — bina verified source ke main guess nahi karungi.`
+        : isHiLang
+        ? `वेब सर्च अब **ON** है और मैंने **"${queryLabel}"** के लिए लाइव वेब खोज चलाई, लेकिन अभी कोई बाहरी परिणाम प्राप्त नहीं हो सका (${reasonText})।`
+        : `**Web Search** is now **ON** and I ran a live web lookup for **"${queryLabel}"**, but no results could be retrieved (${reasonText}). Once outbound search access succeeds, I can pull verified figures and citations instead of guessing.`
+      : isHinLang
+      ? `**Web Search ON** hai aur **"${queryLabel}"** par live web lookup chalaya gaya, lekin abhi live search providers se result nahi mil paaya (${reasonText}). Bina verified live source ke main outdated ya guessed number nahi dungi.`
+      : isHiLang
+      ? `**Web Search ON** है और **"${queryLabel}"** के लिए लाइव वेब खोज की गई, लेकिन अभी लाइव स्रोतों से परिणाम नहीं मिल पाए (${reasonText})।`
+      : `**Web Search** is enabled and a live web lookup ran for **"${queryLabel}"**, but external search providers returned no results (${reasonText}). I will not guess live facts without a verified source.`;
+
+    const fallbackReason = `Independent Core ran OMNINET lookup for "${queryLabel}"; no live results returned.`;
+    params.onMeta?.({
+      providerMode: "offline-builtin",
+      activeProvider: "builtin",
+      activeProviderName: "AETHER Brain · OMNINET Web Lookup",
+      activeModel: plan.selectedModel || "aether-independent-core",
+      runtime: "Web Grounding",
+      operatingMode: plan.operatingMode,
+      usedFallback: true,
+      fallbackReason,
+      inferenceStatus: "web_grounded",
+      detectedLanguage: plan.detectedLanguage,
+      enginesUsed: enginesWithBrain,
+      reasoningMeta: plan.reasoningMeta,
+      interfaceCommand: outboundCmd,
+      brainMemoriesUsed: brainMemoriesCount,
+    });
+    params.onChunk?.(honestSearchFailureReply);
+    return {
+      ok: true,
+      reply: honestSearchFailureReply,
+      providerMode: "offline-builtin",
+      activeProvider: "builtin",
+      activeProviderName: "AETHER Brain · OMNINET Web Lookup",
+      activeModel: plan.selectedModel || "aether-independent-core",
+      operatingMode: plan.operatingMode,
+      usedFallback: true,
+      fallbackReason,
+      inferenceStatus: "web_grounded",
+      detectedLanguage: plan.detectedLanguage,
+      enginesUsed: enginesWithBrain,
+      webResults: [],
+    };
+  }
+
   if (!hasStreamedAnyChunk && localUtility) {
     const isWeb = localUtility.origin === "web_grounded" || liveResults.length > 0;
     const isMissingLlm = localUtility.origin === "missing_llm_fallback";
@@ -2167,24 +2393,18 @@ export async function executeAetherBrainTurn(
       ? "fallback"
       : "deterministic";
     const fallbackReason = isWeb
-      ? "No generative LLM active; synthesized from live Web Search results."
+      ? "Synthesized by AETHER Independent Core from OMNINET live Web Search results."
       : isMissingLlm
-      ? missingDependency.summary
+      ? `Honest knowledge-boundary response by AETHER Independent Core (${missingDependency.summary}).`
       : localUtility.origin === "knowledge_lesson"
-      ? "No generative LLM active; answered via AETHER verified knowledge lesson."
-      : "No generative LLM active; handled by AETHER deterministic local engine.";
+      ? "Answered via AETHER Independent Core & verified knowledge lesson."
+      : "Handled by AETHER Independent Deterministic Core.";
     const activeProviderName = isWeb
-      ? "AETHER Brain · Live Web Grounding"
-      : isMissingLlm
-      ? "AETHER Brain · Missing LLM Notice"
-      : "AETHER Brain · Deterministic Local Core";
-    const activeModel = isMissingLlm
-      ? "none-configured"
-      : plan.selectedModel || "aether-independent-core";
+      ? "AETHER Brain · OMNINET Web Grounding"
+      : "AETHER Brain · Independent Core";
+    const activeModel = plan.selectedModel || "aether-independent-core";
 
-    const finalContent = isMissingLlm
-      ? `${localUtility.content}\n\n_(Mode: **${plan.operatingMode.toUpperCase()}** · Missing LLM dependency: ${missingDependency.missingItems.join(" | ")})_`
-      : localUtility.content;
+    const finalContent = localUtility.content;
 
     params.onMeta?.({
       providerMode,

@@ -29,6 +29,7 @@ import {
   ChatProject,
   ChatbotWorkspaceTab,
   CoreVisualMode,
+  DeviceAutomationActionMeta,
   GeneratedImageArtifact,
   GroundingSource,
   InteractionSettingsState,
@@ -40,6 +41,7 @@ import {
   UserProfileState,
   VoiceSettingsState,
 } from "./types/aether";
+import { executeDeviceAutomation } from "./utils/mobileAutomation";
 import {
   DEFAULT_ANIMATION_SETTINGS,
   DEFAULT_INTERACTION_SETTINGS,
@@ -538,6 +540,18 @@ export default function App() {
   const handleBackToMain = useCallback(() => {
     navigateTo("dashboard");
   }, [navigateTo]);
+
+  useEffect(() => {
+    const onOpenIde = () => {
+      if (activePageRef.current === "chatbot") {
+        handleWorkspaceTabChange("ide");
+      } else {
+        navigateTo("chatbot", "ide");
+      }
+    };
+    window.addEventListener("aether:open-ide", onOpenIde);
+    return () => window.removeEventListener("aether:open-ide", onOpenIde);
+  }, [handleWorkspaceTabChange, navigateTo]);
 
   useEffect(() => {
     const onPopState = (ev: PopStateEvent) => {
@@ -1639,6 +1653,9 @@ export default function App() {
           dataBase64: a.dataBase64,
           textContent: a.textContent,
         })),
+        deviceAutomation: m.deviceAutomation
+          ? (m.deviceAutomation as unknown as Record<string, unknown>)
+          : undefined,
       }));
 
       const lastPrompt = historyMessages[historyMessages.length - 1]?.content ?? "";
@@ -1912,8 +1929,28 @@ export default function App() {
             if (payload.interfaceCommand && typeof payload.interfaceCommand === "object") {
               applyBackendInterfaceCommand(payload.interfaceCommand as BackendInterfaceCommand);
             }
+            let executedAutomationMeta: DeviceAutomationActionMeta | undefined;
+            if (payload.deviceAutomation && typeof payload.deviceAutomation === "object") {
+              const autoCmd = payload.deviceAutomation as DeviceAutomationActionMeta;
+              if (autoCmd.isCommand) {
+                const outcome = executeDeviceAutomation(autoCmd, {
+                  userInitiated: false,
+                  executionKey: assistantId,
+                });
+                executedAutomationMeta = {
+                  ...autoCmd,
+                  executionStatus: outcome.status,
+                  executionNote: outcome.note,
+                  steps: outcome.steps ?? autoCmd.steps,
+                };
+                if (outcome.status === "executed") {
+                  pushNotification("Device Automation", outcome.note, "system");
+                }
+              }
+            }
             patchAssistant((m) => ({
               ...m,
+              deviceAutomation: executedAutomationMeta ?? m.deviceAutomation,
               activeProvider:
                 typeof payload.activeProvider === "string"
                   ? payload.activeProvider
@@ -3172,6 +3209,14 @@ export default function App() {
         onQuickAsk={handleUnifiedStageAsk}
         onAmplitudeChange={setSpeechAmplitude}
         onActivityChange={setActivity}
+        latestAutomation={(() => {
+          const lastAssistant = [...activeConversation.messages]
+            .reverse()
+            .find((m) => m.role === "assistant");
+          return lastAssistant?.deviceAutomation?.isCommand
+            ? { id: lastAssistant.id, automation: lastAssistant.deviceAutomation }
+            : undefined;
+        })()}
       />
     </div>
   );

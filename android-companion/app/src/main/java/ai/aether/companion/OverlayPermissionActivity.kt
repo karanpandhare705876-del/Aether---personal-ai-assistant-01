@@ -85,6 +85,13 @@ class OverlayPermissionActivity : AppCompatActivity() {
             }
         }
 
+        val accessibilityBtn = Button(this).apply {
+            text = "3. Enable Mobile Accessibility Control"
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        }
+
         val stopOverlayBtn = Button(this).apply {
             text = "Stop Floating Overlay"
             setOnClickListener {
@@ -97,9 +104,15 @@ class OverlayPermissionActivity : AppCompatActivity() {
         layout.addView(statusView)
         layout.addView(grantOverlayBtn)
         layout.addView(grantMicBtn)
+        layout.addView(accessibilityBtn)
         layout.addView(startOverlayBtn)
         layout.addView(stopOverlayBtn)
         setContentView(layout)
+        refreshStatus()
+    }
+
+    override fun onResume() {
+        super.onResume()
         refreshStatus()
     }
 
@@ -119,7 +132,8 @@ class OverlayPermissionActivity : AppCompatActivity() {
             this,
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
+        val hasAcc = AetherAccessibilityService.isEnabled()
         statusView.text =
-            "Overlay Permission: ${if (canOverlay) "Granted" else "Required"} · Mic: ${if (hasMic) "Granted" else "Optional"}"
+            "Overlay: ${if (canOverlay) "Granted" else "Required"} · Mic: ${if (hasMic) "Granted" else "Optional"} · Accessibility: ${if (hasAcc) "Active" else "Optional"}"
     }
 }

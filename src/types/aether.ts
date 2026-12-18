@@ -534,7 +534,11 @@ export interface GroundingSource {
   title: string;
   uri: string;
   source?: string;
+  sourceName?: string;
+  snippet?: string;
   publishedAt?: string;
+  retrievedAt?: number;
+  originKind?: "internal" | "web";
   reliabilityScore?: number;
   reliabilityTier?: string;
 }
@@ -563,6 +567,116 @@ export interface AgentPerspective {
   providerUsed: string;
 }
 
+export type AutomationStepStatus =
+  | "pending"
+  | "running"
+  | "awaiting_confirmation"
+  | "completed"
+  | "failed"
+  | "requires_user_action"
+  | "cancelled";
+
+export type AutomationStepKind =
+  | "open_app"
+  | "open_messages"
+  | "find_recipient"
+  | "prepare_message"
+  | "confirm"
+  | "send_message"
+  | "search_content"
+  | "build_project"
+  | "preview"
+  | "native_hardware";
+
+export interface AutomationStepItem {
+  id: string;
+  code: string;
+  title: string;
+  actionKind: AutomationStepKind;
+  targetUrl?: string;
+  deepLinkUrl?: string;
+  packageName?: string;
+  accessibilityAction?: string;
+  accessibilityTargetText?: string;
+  requiresConfirmation?: boolean;
+  status: AutomationStepStatus;
+  detail?: string;
+}
+
+export interface AutomationRecipientCandidate {
+  id: string;
+  label: string;
+  handle: string;
+  subtitle?: string;
+}
+
+export interface DeviceAutomationActionMeta {
+  isCommand: boolean;
+  workflowId?: string;
+  appId?: string;
+  actionType:
+    | "open_app"
+    | "open_messages"
+    | "open_chat"
+    | "prepare_message"
+    | "search_in_app"
+    | "open_maps"
+    | "send_whatsapp_message"
+    | "dial_call"
+    | "send_sms"
+    | "send_email"
+    | "device_setting"
+    | "flashlight"
+    | "volume"
+    | "media"
+    | "set_alarm"
+    | "set_timer"
+    | "accessibility"
+    | "workspace_build"
+    | "cancel_workflow";
+  targetName: string;
+  label: string;
+  packageName?: string;
+  webUrl?: string;
+  deepLinkUrl?: string;
+  query?: string;
+  recipientName?: string;
+  recipientHandle?: string;
+  subjectText?: string;
+  phoneNumber?: string;
+  messageText?: string;
+  settingTarget?: string;
+  flashlightOn?: boolean;
+  volumeDirection?: "up" | "down" | "mute" | "unmute";
+  mediaCommand?: "play_pause" | "next" | "previous";
+  alarmHour?: number;
+  alarmMinute?: number;
+  timerSeconds?: number;
+  accessibilityAction?: string;
+  accessibilityTargetText?: string;
+  requiresConfirmation: boolean;
+  requiresDisambiguation?: boolean;
+  ambiguousCandidates?: AutomationRecipientCandidate[];
+  userAssistedFallback?: string;
+  steps?: AutomationStepItem[];
+  projectId?: string;
+  previewUrl?: string;
+  ideTabTarget?: string;
+  vscodeUri?: string;
+  supportsWeb: boolean;
+  supportsAndroidNative: boolean;
+  requiresAccessibility?: boolean;
+  executionStatus?:
+    | "executed"
+    | "awaiting_confirmation"
+    | "popup_blocked"
+    | "android_required"
+    | "requires_user_action"
+    | "failed"
+    | "cancelled";
+  executionNote?: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
@@ -572,6 +686,7 @@ export interface ChatMessage {
   generatedImages?: GeneratedImageArtifact[];
   sources?: GroundingSource[];
   conflictNotes?: string[];
+  deviceAutomation?: DeviceAutomationActionMeta;
   deepThinking?: boolean;
   webSearch?: boolean;
   searchError?: string;
@@ -669,6 +784,7 @@ export type IntegrationProviderId =
   | "replit"
   | "tavily_search"
   | "brave_search"
+  | "google_search"
   | "google_calendar"
   | "gmail_api"
   | "todoist_tasks"
@@ -704,6 +820,13 @@ export interface IntegrationItem {
   lastTestMessage?: string;
   lastLatencyMs?: number;
   usageCount?: number;
+  connectionStatus?:
+    | "connected"
+    | "missing_credentials"
+    | "invalid_credentials"
+    | "connection_failed"
+    | "disabled";
+  statusDetail?: string;
 }
 
 export interface PluginLogEntry {
@@ -720,6 +843,10 @@ export interface WebSearchResultItem {
   title: string;
   url: string;
   snippet: string;
+  publishedAt?: string;
+  retrievedAt?: number;
+  reliabilityScore?: number;
+  reliabilityTier?: string;
   source:
     | "Wikipedia"
     | "Hacker News"
@@ -727,6 +854,7 @@ export interface WebSearchResultItem {
     | "GitHub"
     | "Tavily"
     | "Brave"
+    | "Google Search"
     | "Web";
 }
 

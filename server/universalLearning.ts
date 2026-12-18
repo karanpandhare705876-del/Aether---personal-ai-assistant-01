@@ -1617,6 +1617,10 @@ export async function ingestWebUrl(params: {
     const domain =
       params.domain?.trim() || classifyDomainFromText(`${title} ${fullText}`, "Web Knowledge");
 
+    const retrievedIso = new Date(page.retrievedAt ?? Date.now())
+      .toISOString()
+      .slice(0, 19)
+      .replace("T", " ");
     const res = ingestKnowledgeEntry({
       title,
       domain,
@@ -1624,7 +1628,7 @@ export async function ingestWebUrl(params: {
       contentType: "webpage",
       level: "intermediate",
       content: fullText.slice(0, 48000),
-      citation: `Web URL: ${page.finalUrl || cleanUrl}${page.publishedAt ? ` (${page.publishedAt})` : ""}`,
+      citation: `Web URL: ${page.finalUrl || cleanUrl}${page.publishedAt ? ` · Published: ${page.publishedAt}` : ""} · Retrieved: ${retrievedIso} UTC`,
       sourceUrl: page.finalUrl || cleanUrl,
       tags: params.tags,
       verified: true,

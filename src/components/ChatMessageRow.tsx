@@ -5,9 +5,12 @@ import rehypeHighlight from "rehype-highlight";
 import {
   AlertTriangle,
   AudioLines,
+  BookmarkPlus,
   Check,
   Copy,
+  Database,
   ExternalLink,
+  Eye,
   FileText,
   Globe,
   Loader2,
@@ -25,7 +28,14 @@ import {
   Type as TypeIcon,
 } from "lucide-react";
 import { AssistantCompanionId, ChatMessage } from "../types/aether";
+import { authFetch } from "../utils/apiClient";
 import { VoicePlaybackStatus, voiceAudioController } from "../utils/voicePlayer";
+import { DeviceAutomationCard } from "./DeviceAutomationCard";
+
+function formatSourceRetrievedAt(ts?: number): string | null {
+  if (!ts || !Number.isFinite(ts)) return null;
+  return new Date(ts).toISOString().replace("T", " ").slice(0, 16) + " UTC";
+}
 
 const DISLIKE_REASONS = ["Too long", "Inaccurate", "Code error", "Off-topic"];
 
@@ -121,6 +131,11 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
   const [dislikeReason, setDislikeReason] = useState("Inaccurate");
   const [dislikeDetails, setDislikeDetails] = useState("");
   const [moreOpen, setMoreOpen] = useState(false);
+  const [inspectedSourceKey, setInspectedSourceKey] = useState<string | null>(null);
+  const [savedSourceState, setSavedSourceState] = useState<
+    Record<string, "saving" | "saved" | "exists" | "error">
+  >({});
+  const [savedSourceNote, setSavedSourceNote] = useState<Record<string, string>>({});
 
   const moreMenuRef = useRef<HTMLDivElement>(null);
   const holdTimerRef = useRef<number | null>(null);
@@ -527,36 +542,192 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
           </div>
         )}
 
-        {/* Verified Web Sources */}
+        {/* Mobile & Web Automation Action Card */}
+        {msg.deviceAutomation?.isCommand && !msg.isStreaming && (
+          <DeviceAutomationCard automation={msg.deviceAutomation} executionKey={msg.id} />
+        )}
+
+        {/* Verified Internal & Web Sources */}
         {msg.sources && msg.sources.length > 0 && (
-          <div className="mt-3 border-t border-neutral-800 pt-2.5 flex flex-wrap gap-2">
-            {msg.sources.map((src, idx) => {
-              const meta = [src.source, src.publishedAt]
-                .filter(Boolean)
-                .join(" · ");
-              return (
-                <a
-                  key={`${src.uri}-${idx}`}
-                  href={src.uri}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  title={
-                    src.reliabilityScore
-                      ? `${src.title} (${src.reliabilityTier ?? "Web"} · ${src.reliabilityScore}/100)`
-                      : src.title
+          <div className="mt-3 border-t border-neutral-800 pt-2.5 space-y-2">
+            <div className="text-[10px] font-mono uppercase tracking-wider text-neutral-400">
+              Evidence &amp; Grounding Sources ({msg.sources.length})
+            </div>
+            <div className="space-y-1.5">
+              {msg.sources.map((src, idx) => {
+                const sourceKey = `${src.uri}-${idx}`;
+                const isInternal =
+                  src.originKind === "internal" || src.uri.startsWith("local://");
+                const isPublicWeb = /^https?:\/\//i.test(src.uri) && !isInternal;
+                const isInspected = inspectedSourceKey === sourceKey;
+                const saveState = savedSourceState[sourceKey];
+                const retrievedLabel = formatSourceRetrievedAt(src.retrievedAt);
+                const meta = [
+                  src.sourceName || src.source,
+                  src.publishedAt ? `Published: ${src.publishedAt}` : null,
+                  retrievedLabel ? `Retrieved: ${retrievedLabel}` : null,
+                  src.reliabilityScore
+                    ? `${src.reliabilityTier ?? "Source"} · ${src.reliabilityScore}/100`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
+
+                const handleSaveSourceToKnowledge = async () => {
+                  if (!isPublicWeb || saveState === "saving") return;
+                  setSavedSourceState((prev) => ({ ...prev, [sourceKey]: "saving" }));
+                  try {
+                    const resp = await authFetch("/api/learning/universal/ingest-url", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        url: src.uri,
+                        title: src.title,
+                      }),
+                    });
+                    const data = (await resp.json()) as {
+                      ok?: boolean;
+                      action?: "created" | "updated" | "duplicate_skipped";
+                      error?: string;
+                    };
+                    if (!resp.ok || !data.ok) {
+                      throw new Error(data.error || "Could not save source.");
+                    }
+                    const nextState =
+                      data.action === "duplicate_skipped" ? "exists" : "saved";
+                    setSavedSourceState((prev) => ({ ...prev, [sourceKey]: nextState }));
+                    setSavedSourceNote((prev) => ({
+                      ...prev,
+                      [sourceKey]:
+                        nextState === "exists"
+                          ? "Already indexed in Knowledge Center."
+                          : "Saved to permanent Knowledge Center.",
+                    }));
+                  } catch (err) {
+                    setSavedSourceState((prev) => ({ ...prev, [sourceKey]: "error" }));
+                    setSavedSourceNote((prev) => ({
+                      ...prev,
+                      [sourceKey]:
+                        err instanceof Error ? err.message : "Failed to save source.",
+                    }));
                   }
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-800 bg-black px-2.5 py-1 text-xs text-neutral-300 hover:border-neutral-600 hover:text-white max-w-[300px]"
-                >
-                  <span className="truncate">{src.title}</span>
-                  {meta && (
-                    <span className="shrink-0 font-mono text-[10px] text-neutral-500">
-                      {meta}
-                    </span>
-                  )}
-                  <ExternalLink className="h-3 w-3 shrink-0" />
-                </a>
-              );
-            })}
+                };
+
+                return (
+                  <div
+                    key={sourceKey}
+                    className="rounded-xl border border-neutral-800 bg-black p-2.5 space-y-1.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <span
+                          className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-mono ${
+                            isInternal
+                              ? "border-amber-500/35 bg-amber-950/20 text-amber-300"
+                              : "border-sky-500/35 bg-sky-950/20 text-sky-300"
+                          }`}
+                        >
+                          {isInternal ? (
+                            <Database className="h-2.5 w-2.5" />
+                          ) : (
+                            <Globe className="h-2.5 w-2.5" />
+                          )}
+                          <span>{isInternal ? "Internal KB" : "Live Web"}</span>
+                        </span>
+
+                        {isPublicWeb ? (
+                          <a
+                            href={src.uri}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-neutral-200 hover:text-white truncate"
+                          >
+                            <span className="truncate">{src.title}</span>
+                            <ExternalLink className="h-3 w-3 shrink-0 text-neutral-400" />
+                          </a>
+                        ) : (
+                          <span className="text-xs font-medium text-neutral-200 truncate">
+                            {src.title}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setInspectedSourceKey(isInspected ? null : sourceKey)
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg border border-neutral-800 bg-[#0d0d0f] px-2 py-1 text-[10px] text-neutral-300 hover:border-neutral-600 hover:text-white cursor-pointer"
+                        >
+                          <Eye className="h-3 w-3" />
+                          <span>{isInspected ? "Hide" : "Inspect"}</span>
+                        </button>
+
+                        {isPublicWeb && (
+                          <button
+                            type="button"
+                            disabled={saveState === "saving" || saveState === "saved" || saveState === "exists"}
+                            onClick={() => void handleSaveSourceToKnowledge()}
+                            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] cursor-pointer disabled:opacity-70 ${
+                              saveState === "saved" || saveState === "exists"
+                                ? "border-emerald-500/40 bg-emerald-950/20 text-emerald-300"
+                                : saveState === "error"
+                                ? "border-rose-500/40 bg-rose-950/20 text-rose-300"
+                                : "border-neutral-800 bg-[#0d0d0f] text-neutral-300 hover:border-neutral-600 hover:text-white"
+                            }`}
+                          >
+                            {saveState === "saving" ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : saveState === "saved" || saveState === "exists" ? (
+                              <Check className="h-3 w-3" />
+                            ) : (
+                              <BookmarkPlus className="h-3 w-3" />
+                            )}
+                            <span>
+                              {saveState === "saving"
+                                ? "Saving..."
+                                : saveState === "saved"
+                                ? "Saved"
+                                : saveState === "exists"
+                                ? "In KB"
+                                : saveState === "error"
+                                ? "Retry Save"
+                                : "Save to KB"}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {meta && (
+                      <div className="text-[10px] font-mono text-neutral-400 tabular-nums">
+                        {meta}
+                      </div>
+                    )}
+
+                    {savedSourceNote[sourceKey] && (
+                      <div
+                        className={`text-[10px] ${
+                          saveState === "error" ? "text-rose-300" : "text-emerald-300"
+                        }`}
+                      >
+                        {savedSourceNote[sourceKey]}
+                      </div>
+                    )}
+
+                    {isInspected && (
+                      <div className="rounded-lg border border-neutral-800 bg-[#0d0d0f] p-2 text-[11px] text-neutral-300 space-y-1">
+                        {src.snippet && <p className="leading-relaxed">{src.snippet}</p>}
+                        <div className="font-mono text-[10px] text-neutral-500 break-all">
+                          {src.uri}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
       </div>

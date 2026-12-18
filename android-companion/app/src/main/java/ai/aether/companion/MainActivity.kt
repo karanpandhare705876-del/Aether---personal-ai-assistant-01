@@ -72,7 +72,26 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 override fun onPermissionRequest(request: PermissionRequest?) {
                     request ?: return
                     runOnUiThread {
-                        request.grant(request.resources)
+                        val allowed = request.resources.filter { res ->
+                            when (res) {
+                                PermissionRequest.RESOURCE_AUDIO_CAPTURE ->
+                                    ContextCompat.checkSelfPermission(
+                                        this@MainActivity,
+                                        Manifest.permission.RECORD_AUDIO
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                PermissionRequest.RESOURCE_VIDEO_CAPTURE ->
+                                    ContextCompat.checkSelfPermission(
+                                        this@MainActivity,
+                                        Manifest.permission.CAMERA
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                else -> true
+                            }
+                        }.toTypedArray()
+                        if (allowed.isNotEmpty()) {
+                            request.grant(allowed)
+                        } else {
+                            request.deny()
+                        }
                     }
                 }
             }
@@ -214,6 +233,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         super.onDestroy()
     }
 
+    private val deviceControl by lazy { AetherDeviceControlHelper(this) }
+
     inner class AetherAndroidBridge {
         @JavascriptInterface
         fun speak(text: String) {
@@ -245,6 +266,62 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 startActivity(Intent(this@MainActivity, OverlayPermissionActivity::class.java))
             }
         }
+
+        @JavascriptInterface
+        fun openAccessibilitySettings() {
+            deviceControl.openDeviceSetting("accessibility")
+        }
+
+        @JavascriptInterface
+        fun isAccessibilityEnabled(): Boolean = AetherAccessibilityService.isEnabled()
+
+        @JavascriptInterface
+        fun launchApp(packageName: String, fallbackUrl: String): Boolean =
+            deviceControl.launchApp(packageName, fallbackUrl)
+
+        @JavascriptInterface
+        fun launchAppByLabel(appName: String): Boolean =
+            deviceControl.launchAppByLabel(appName)
+
+        @JavascriptInterface
+        fun openUrl(url: String): Boolean =
+            deviceControl.openUrl(url)
+
+        @JavascriptInterface
+        fun toggleFlashlight(enable: Boolean): Boolean =
+            deviceControl.toggleFlashlight(enable)
+
+        @JavascriptInterface
+        fun adjustVolume(direction: String): Boolean =
+            deviceControl.adjustVolume(direction)
+
+        @JavascriptInterface
+        fun mediaControl(action: String): Boolean =
+            deviceControl.mediaControl(action)
+
+        @JavascriptInterface
+        fun openDeviceSetting(setting: String): Boolean =
+            deviceControl.openDeviceSetting(setting)
+
+        @JavascriptInterface
+        fun setAlarm(hour: Int, minute: Int, label: String): Boolean =
+            deviceControl.setAlarm(hour, minute, label)
+
+        @JavascriptInterface
+        fun setTimer(seconds: Int, label: String): Boolean =
+            deviceControl.setTimer(seconds, label)
+
+        @JavascriptInterface
+        fun performAccessibilityAction(action: String, targetText: String): Boolean =
+            deviceControl.performAccessibilityAction(action, targetText)
+
+        @JavascriptInterface
+        fun listInstalledApps(): String =
+            deviceControl.listInstalledAppsJson()
+
+        @JavascriptInterface
+        fun getCapabilities(): String =
+            deviceControl.getCapabilitiesJson()
 
         @JavascriptInterface
         fun setServerUrl(url: String): Boolean {

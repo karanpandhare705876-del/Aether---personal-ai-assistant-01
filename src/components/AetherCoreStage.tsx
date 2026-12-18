@@ -60,6 +60,7 @@ import { voiceAudioController } from "../utils/voicePlayer";
 import { getActiveVoiceProfile } from "../utils/voiceProfiles";
 import { AetherCoreOrb3D } from "./AetherCoreOrb3D";
 import { AerisHologram3D } from "./AerisHologram3D";
+import { DeviceAutomationCard } from "./DeviceAutomationCard";
 
 interface AetherCoreStageProps {
   mode?: CoreVisualMode;
@@ -234,13 +235,39 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
   const effectiveActivity: AetherActivityState =
     micActive && activity === "idle" ? "listening" : activity;
 
-  const latestSyncedReply = useMemo(() => {
+  const latestAssistantMsg = useMemo(() => {
     const rev = [...activeMessages].reverse();
-    const lastAssistant = rev.find(
-      (m) => m.role === "assistant" && (m.content.trim().length > 0 || m.error)
+    return rev.find(
+      (m) =>
+        m.role === "assistant" &&
+        (m.content.trim().length > 0 || m.error || m.deviceAutomation?.isCommand)
     );
-    return lastAssistant?.content.trim() || lastAssistant?.error || "";
   }, [activeMessages]);
+
+  const latestSyncedReply = (
+    latestAssistantMsg?.content.trim() ||
+    latestAssistantMsg?.error ||
+    ""
+  )
+    .replace(/\*\*([^*\n]+)\*\*/g, "$1")
+    .replace(/(^|\s)_([^_\n]+)_(?=\s|[.,!?]|$)/g, "$1$2");
+
+  const latestAutomation = useMemo(() => {
+    const rev = [...activeMessages].reverse();
+    const lastAssistant = rev.find((m) => m.role === "assistant");
+    return lastAssistant?.deviceAutomation?.isCommand && !lastAssistant.isStreaming
+      ? { id: lastAssistant.id, automation: lastAssistant.deviceAutomation }
+      : null;
+  }, [activeMessages]);
+
+  const lastAutoOpenedIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!latestAssistantMsg?.id) return;
+    if (lastAutoOpenedIdRef.current !== latestAssistantMsg.id) {
+      lastAutoOpenedIdRef.current = latestAssistantMsg.id;
+      setReplyCaptionOpen(true);
+    }
+  }, [latestAssistantMsg?.id]);
 
   const syncedTurnCount = activeMessages.length;
 
@@ -855,12 +882,12 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                   isCompactOverlay ? "px-2 py-1.5 space-y-1" : "px-2.5 py-2 space-y-1.5"
                 }`}
               >
-                {latestSyncedReply && replyCaptionOpen && (
+                {(latestSyncedReply || latestAutomation) && replyCaptionOpen && (
                   <div
                     data-testid="stage-latest-reply"
                     className={`${
                       isCompactOverlay ? "px-1 py-0.5 text-[11px]" : "px-1 py-1 text-xs"
-                    } text-neutral-100`}
+                    } max-h-[42vh] overflow-y-auto text-neutral-100`}
                   >
                     <div className="mb-0.5 flex items-center justify-between gap-2 text-[10px] font-medium text-sky-300">
                       <span>
@@ -875,13 +902,22 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                         <ChevronDown className="h-3.5 w-3.5" />
                       </button>
                     </div>
-                    <p
-                      className={`${
-                        isCompactOverlay ? "line-clamp-1" : "line-clamp-3"
-                      } leading-relaxed text-neutral-100 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]`}
-                    >
-                      {latestSyncedReply}
-                    </p>
+                    {latestSyncedReply && (
+                      <p
+                        className={`${
+                          isCompactOverlay ? "line-clamp-1" : "line-clamp-3"
+                        } leading-relaxed text-neutral-100 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]`}
+                      >
+                        {latestSyncedReply}
+                      </p>
+                    )}
+                    {latestAutomation && (
+                      <DeviceAutomationCard
+                        automation={latestAutomation.automation}
+                        executionKey={latestAutomation.id}
+                        compact
+                      />
+                    )}
                   </div>
                 )}
 

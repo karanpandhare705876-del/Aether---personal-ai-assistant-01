@@ -62,6 +62,7 @@ function evaluateMathExpression(expr: string): number | null {
     .replace(/\be\b/g, String(Math.E))
     .replace(/×/g, "*")
     .replace(/÷/g, "/")
+    .replace(/[−–—]/g, "-")
     .replace(/\s+/g, "");
 
   if (!/^[0-9+\-*/().^%,a-z]+$/.test(cleaned)) return null;
@@ -299,18 +300,22 @@ export function tryDeterministicLocalUtility(
   const advTool = tryAdvancedDeterministicTools(prompt);
   if (advTool) return { kind: "utility", origin: "deterministic_tool", content: advTool };
 
-  // 2. Mathematical calculation
-  const mathCandidate = prompt
+  // 2. Mathematical calculation (normalize Unicode ×, ÷, − before operator detection)
+  const rawMathCandidate = prompt
     .replace(/^(?:what is|calculate|compute|solve|eval)\s+/i, "")
     .replace(/\?+$/, "")
     .trim();
+  const mathCandidate = rawMathCandidate
+    .replace(/×/g, "*")
+    .replace(/÷/g, "/")
+    .replace(/[−–—]/g, "-");
   if (/[0-9]/.test(mathCandidate) && /[+\-*/^%()]/.test(mathCandidate)) {
     const result = evaluateMathExpression(mathCandidate);
     if (result !== null) {
       return {
         kind: "utility",
         origin: "deterministic_tool",
-        content: `\`${mathCandidate}\` = **${result}**`,
+        content: `\`${rawMathCandidate}\` = **${result}**`,
       };
     }
   }

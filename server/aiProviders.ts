@@ -14,6 +14,7 @@ import {
   type WebSearchResult,
 } from "./webSearch.ts";
 import { getManagedLocalLlmEndpoint } from "./localLlmManager.ts";
+import { synthesizeWebSearchAnswer } from "./extractiveNlgEngine.ts";
 
 export type ProviderMode =
   | "online-gemini"
@@ -177,7 +178,7 @@ export function formatFriendlyAiError(err: unknown): {
 
 export async function runLiveSearchWithSynthesis(
   query: string,
-  options?: { fresh?: boolean }
+  options?: { fresh?: boolean; page?: number; dateRestrict?: string }
 ): Promise<{
   query: string;
   subQueries: string[];
@@ -196,6 +197,8 @@ export async function runLiveSearchWithSynthesis(
   const live = await performLiveWebSearch(query, {
     bypassCache,
     readTopPages: true,
+    page: options?.page,
+    dateRestrict: options?.dateRestrict,
   });
 
   if (live.results.length === 0) {
@@ -362,20 +365,10 @@ export async function runLiveSearchWithSynthesis(
     fallbackLines.push("");
   }
 
-  fallbackLines.push(
-    ...live.results.slice(0, 6).map((r) => {
-      const meta = [
-        r.source,
-        r.publishedAt ? `Updated ${r.publishedAt}` : null,
-        `Reliability ${r.reliabilityScore ?? 65}/100`,
-      ]
-        .filter(Boolean)
-        .join(" · ");
-      const fact =
-        r.keyFacts && r.keyFacts.length > 0 ? r.keyFacts[0] : r.snippet;
-      return `- **[${r.title}](${r.url})** (${meta}): ${fact}`;
-    })
-  );
+  const synthesized = synthesizeWebSearchAnswer(live.query, live.results, {
+    conflictNotes: live.conflictNotes,
+  });
+  fallbackLines.push(synthesized);
 
   return {
     query: live.query,

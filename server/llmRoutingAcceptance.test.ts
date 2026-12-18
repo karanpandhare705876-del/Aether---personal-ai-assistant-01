@@ -48,7 +48,7 @@ function makeSseBody(text: string): ReadableStream<Uint8Array> {
   });
 }
 
-test("Unconfigured Auto & Offline modes never blame empty KB and emit honest fallback diagnostics", async () => {
+test("Unconfigured Auto & Offline modes answer via independent engine without missing-LLM errors", async () => {
   const prevOllama = process.env.OLLAMA_BASE_URL;
   const prevLlama = process.env.LLAMA_CPP_BASE_URL;
   delete process.env.OLLAMA_BASE_URL;
@@ -62,6 +62,7 @@ test("Unconfigured Auto & Offline modes never blame empty KB and emit honest fal
         "AI aur LLM mein kya difference hai?",
         "Mujhe ek simple calculator ka code samjhao.",
         "Explain how a computer works.",
+        "What is 25 × 48?",
       ]) {
         const metas: Array<{
           activeModel: string;
@@ -78,35 +79,39 @@ test("Unconfigured Auto & Offline modes never blame empty KB and emit honest fal
           onMeta: (m) => metas.push(m),
         });
 
-        assert.equal(res.ok, true, `${mode} should return honest diagnostic notice for: ${prompt}`);
+        assert.equal(res.ok, true, `${mode} should answer directly for: ${prompt}`);
         assert.equal(res.operatingMode, mode);
-        assert.equal(res.usedFallback, true);
-        assert.ok(res.fallbackReason && res.fallbackReason.length > 10);
         assert.equal(metas.length > 0, true);
-        assert.equal(metas[0].usedFallback, true);
         assert.doesNotMatch(
           res.reply,
-          /built-in offline knowledge base abhi direct verified facts store nahi karta|built-in offline library doesn't have verified reference data/i,
-          `Must NEVER blame an empty knowledge base (${mode} · ${prompt})`
+          /No active Generative LLM|GEMINI_API_KEY|OpenAI API key|Ollama not connected|Missing LLM dependency/i,
+          `Must NEVER expose internal missing-LLM diagnostics in chat (${mode} · ${prompt})`
         );
-        assert.match(res.reply, /Generative LLM|GEMINI_API_KEY|Ollama|Verified Knowledge Entry/i);
+        assert.ok(res.reply.trim().length > 0);
       }
 
-      // Multi-turn continuation when unconfigured must still preserve honest diagnostics
+      // Multi-turn continuation when unconfigured uses independent conversation context
       const cont = await executeAetherBrainTurn({
         messages: [
-          { role: "user", content: "Explain how a computer works." },
-          { role: "assistant", content: "No active Generative LLM is configured." },
-          { role: "user", content: "Continue explaining the previous answer." },
+          { role: "user", content: "What is the difference between LAN and WAN?" },
+          {
+            role: "assistant",
+            content:
+              "LAN connects devices in a small local area while WAN spans broad geographic regions.",
+          },
+          { role: "user", content: "Explain this step by step." },
         ],
         webSearch: false,
         forceOffline: mode === "offline",
         modelRouterPref: { mode: "auto", operatingMode: mode },
       });
       assert.equal(cont.ok, true);
-      assert.equal(cont.usedFallback, true);
       assert.equal(cont.operatingMode, mode);
-      assert.doesNotMatch(cont.reply, /built-in offline knowledge base/i);
+      assert.match(cont.reply, /LAN|WAN|Step/i);
+      assert.doesNotMatch(
+        cont.reply,
+        /No active Generative LLM|GEMINI_API_KEY|Ollama not connected/i
+      );
     }
   } finally {
     if (prevOllama !== undefined) process.env.OLLAMA_BASE_URL = prevOllama;

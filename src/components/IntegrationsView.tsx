@@ -509,20 +509,37 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
 
                       <span
                         className={`rounded-md px-2 py-0.5 text-[11px] font-medium whitespace-nowrap border ${
-                          item.connected
-                            ? item.enabled
-                              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                              : "border-amber-500/30 bg-amber-500/10 text-amber-300"
-                            : "border-neutral-800 bg-black text-neutral-500"
+                          item.connectionStatus === "invalid_credentials" ||
+                          item.connectionStatus === "connection_failed"
+                            ? "border-rose-500/35 bg-rose-500/10 text-rose-300"
+                            : item.connectionStatus === "disabled" ||
+                              (item.connected && !item.enabled)
+                            ? "border-amber-500/30 bg-amber-500/10 text-amber-300"
+                            : item.connectionStatus === "connected" || item.connected
+                            ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                            : "border-neutral-800 bg-black text-neutral-400"
                         }`}
                       >
-                        {item.connected
-                          ? item.enabled
-                            ? "Connected"
-                            : "Disabled"
-                          : "Available"}
+                        {item.connectionStatus === "invalid_credentials"
+                          ? "Invalid Credentials"
+                          : item.connectionStatus === "connection_failed"
+                          ? "Connection Failed"
+                          : item.connectionStatus === "disabled" ||
+                            (item.connected && !item.enabled)
+                          ? "Disabled"
+                          : item.connectionStatus === "connected" || item.connected
+                          ? "Connected"
+                          : "Missing Credentials"}
                       </span>
                     </div>
+
+                    {item.statusDetail &&
+                      item.connectionStatus !== "connected" &&
+                      item.statusDetail !== item.lastTestMessage && (
+                        <div className="text-[11px] text-neutral-400">
+                          {item.statusDetail}
+                        </div>
+                      )}
 
                     {item.maskedKey && (
                       <div className="rounded-xl border border-neutral-800 bg-black px-3 py-2 text-xs font-mono text-neutral-300">
@@ -561,7 +578,9 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                             value={apiKey}
                             onChange={(e) => setApiKey(e.target.value)}
                             placeholder={
-                              item.id === "github" || item.id === "gitlab"
+                              item.id === "google_search"
+                                ? "Google Custom Search API Key"
+                                : item.id === "github" || item.id === "gitlab"
                                 ? "Personal Access Token"
                                 : item.id === "ollama" ||
                                   item.id === "llama_cpp" ||
@@ -573,14 +592,27 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                             className="w-full min-h-[40px] rounded-xl border border-neutral-800 bg-black px-3 py-2 text-xs text-white focus:border-neutral-500 focus:outline-none"
                           />
 
-                          {(item.id === "binance" || item.id === "coinex") && (
+                          {(item.id === "binance" ||
+                            item.id === "coinex" ||
+                            item.id === "google_search") && (
                             <input
-                              type="password"
+                              type={item.id === "google_search" ? "text" : "password"}
+                              required={item.id === "google_search" && !item.connected}
                               value={apiSecret}
                               onChange={(e) => setApiSecret(e.target.value)}
-                              placeholder="API Secret (Read-Only Recommended)"
+                              placeholder={
+                                item.id === "google_search"
+                                  ? "Search Engine ID (CX) — Programmable Search Engine"
+                                  : "API Secret (Read-Only Recommended)"
+                              }
                               className="w-full min-h-[40px] rounded-xl border border-neutral-800 bg-black px-3 py-2 text-xs text-white focus:border-neutral-500 focus:outline-none"
                             />
+                          )}
+
+                          {item.id === "google_search" && (
+                            <p className="text-[11px] text-neutral-400">
+                              Uses official Google Custom Search JSON API (requires Google Cloud API Key + CX, or server GOOGLE_SEARCH_API_KEY / GOOGLE_SEARCH_CX).
+                            </p>
                           )}
 
                           {(item.id === "openai" ||

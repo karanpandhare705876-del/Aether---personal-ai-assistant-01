@@ -387,6 +387,7 @@ import {
   listIdeProjects,
   listIdeSnapshots,
   readIdeFile,
+  resolveProjectFilePath,
   rollbackIdeSnapshot,
   runIdeCodingAgentTask,
   runIdeCommand,
@@ -743,23 +744,28 @@ async function createApp(): Promise<express.Express> {
   // Live Web Search, Safe Webpage Reader, Option Comparison & Toggleable History Endpoints
   app.post("/api/search", async (req, res) => {
     try {
-      if (isOfflinePolicyActive()) {
+      const { query, fresh = false, page, dateRestrict, forceOffline = false } = req.body as {
+        query?: string;
+        fresh?: boolean;
+        page?: number;
+        dateRestrict?: string;
+        forceOffline?: boolean;
+      };
+      if (isOfflinePolicyActive() || forceOffline) {
         res.status(403).json({
           error: "Strict Offline Mode is active: external web search requests are blocked.",
           offlineBlocked: true,
         });
         return;
       }
-      const { query, fresh = false } = req.body as {
-        query?: string;
-        fresh?: boolean;
-      };
       if (!query || !query.trim()) {
         res.status(400).json({ error: "Search query is required." });
         return;
       }
       const data = await runLiveSearchWithSynthesis(query.trim(), {
         fresh: Boolean(fresh),
+        page: typeof page === "number" && Number.isFinite(page) ? Math.max(1, Math.floor(page)) : undefined,
+        dateRestrict: typeof dateRestrict === "string" && dateRestrict.trim() ? dateRestrict.trim() : undefined,
       });
       res.json(data);
     } catch (err) {
@@ -2762,6 +2768,41 @@ async function createApp(): Promise<express.Express> {
       res.json({ ok: true, analysis });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "Workspace analysis failed." });
+    }
+  });
+
+  app.get("/api/ide/projects/:id/preview", (req, res) => {
+    const safeId = encodeURIComponent(String(req.params.id || ""));
+    res.redirect(`/api/ide/projects/${safeId}/preview/index.html`);
+  });
+
+  app.get("/api/ide/projects/:id/preview/*", (req, res) => {
+    try {
+      const wild = (req.params as Record<string, string>)[0] || "index.html";
+      const rel = wild.trim() || "index.html";
+      const { targetPath } = resolveProjectFilePath(req.params.id, rel);
+      if (!fs.existsSync(targetPath) || fs.statSync(targetPath).isDirectory()) {
+        res.status(404).send("Preview file not found.");
+        return;
+      }
+      const ext = path.extname(targetPath).toLowerCase();
+      const mimeMap: Record<string, string> = {
+        ".html": "text/html; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".js": "application/javascript; charset=utf-8",
+        ".mjs": "application/javascript; charset=utf-8",
+        ".json": "application/json; charset=utf-8",
+        ".svg": "image/svg+xml; charset=utf-8",
+        ".md": "text/markdown; charset=utf-8",
+        ".txt": "text/plain; charset=utf-8",
+        ".png": "image/png",
+      };
+      res.setHeader("Content-Type", mimeMap[ext] || "application/octet-stream");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.send(fs.readFileSync(targetPath));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Preview access denied.";
+      res.status(msg.includes("not found") ? 404 : 400).json({ error: msg });
     }
   });
 

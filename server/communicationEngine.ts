@@ -25,10 +25,15 @@ import {
   parseContextBlocksForExtraction,
   trySynthesizeCodeAndArchitectureReply,
 } from "./extractiveNlgEngine.ts";
+import {
+  parseDeviceAutomationCommand,
+  type DeviceAutomationCommand,
+} from "./deviceAutomation.ts";
 
 export interface ConversationTurnInput {
   role: "user" | "assistant";
   content: string;
+  deviceAutomation?: Record<string, unknown>;
 }
 
 export type ExplanationDepthLevel = "beginner" | "intermediate" | "advanced";
@@ -100,6 +105,7 @@ export interface HumanCommunicationAnalysis {
   correctedToTopic?: string;
   clarifyingQuestionNeeded: boolean;
   interfaceCommand?: InterfaceSwitchCommand;
+  deviceAutomation?: DeviceAutomationCommand;
   actionFollowUp?: ActionFollowUpResolution;
   activeCompanion?: "aether" | "aeris";
   systemCommunicationDirective: string;
@@ -210,7 +216,7 @@ function extractTopicPhrase(text: string): string {
   const cleaned = base
     .replace(/\blanguage\s+(?:likho|likh\s+do|sikhao|seekho)\b/gi, " ")
     .replace(
-      /\b(arey|bhai|yaar|dost|bro|hey|hi|hello|namaste|please|can you|could you|let'?s|tell me|explain|teach me|how to|what is|what are|kaise|kya hai|kya hoti hai|kya hota hai|kya|kay|he|hai|samjhao|samjhaiye|batao|bataiye|sikhao|sikhaiye|sikhado|sikha do|likho|likh do|likh|seekh jao|seekho|seekh lo|ab mujhe|mujhe|ab|bana ke do|bna ke do|bana do|kar sakte hain|kar sakte ho|kar sakti ho|kaam karta hai|kam karta hai|kaam karti hai|kitna hai|kaise kare|kaise karein|kaise karen|in simple words|simple language mein|easy words mein|step by step|beginner|intermediate|advanced|detail mein|aur|karo|karogi|karoge|rahi ho|raha ho|raha hoon|rahi hoon|is topic ko|ko|isko|iske|ise|isme|usme|ispe|uspe|mere|mera|meri|mein|me|ke liye|baare mein|roman hinglish mein|hinglish mein|in english|in hindi|this|that)\b/gi,
+      /\b(arey|bhai|yaar|dost|bro|hey|hi|hello|namaste|please|can you|could you|let'?s|tell me|explain|teach me|how to|what is|what are|kaise|kya hai|kya hoti hai|kya hota hai|kya|kay|he|hai|samjhao|samjhaiye|batao|bataiye|sikhao|sikhaiye|sikhado|sikha do|likho|likh do|likh|seekh jao|seekho|seekh lo|ab mujhe|mujhe|ab|bana ke do|bna ke do|bana do|kar sakte hain|kar sakte ho|kar sakti ho|kaam karta hai|kam karta hai|kaam karti hai|kitna hai|kaise kare|kaise karein|kaise karen|in simple words|in simple language|simple language mein|simple language|easy language|easy words mein|step by step|beginner|intermediate|advanced|detail mein|aur|karo|karogi|karoge|rahi ho|raha ho|raha hoon|rahi hoon|is topic ko|ko|isko|iske|ise|isme|usme|ispe|uspe|mere|mera|meri|mein|me|ke liye|baare mein|answer in|hindi and hinglish|hinglish and hindi|roman hinglish mein|hinglish mein|in english|in hindi|this|that)\b/gi,
       " "
     )
     .replace(/\b(?:se|ka|ki|ke)\s+(?:kya\s+)?(?:matlab|mtlb)\b/gi, " ")
@@ -234,7 +240,7 @@ function isMetaConversationTurn(text: string): boolean {
     /^(bhai\s+|mujhe\s+)?(samjha nahi|samajh nahi aaya|didn't get|confused|aur example|next step|more detail|why\??|explain again|continue|go on)(?:[,\s]+(?:simple language|easy language|simple words|aasan bhasha).*?)?[!.\s]*$/i.test(
       norm
     ) ||
-    /^(is\s+topic\s+ko\s+aur\s+explain\s+karo|explain\s+this\s+in\s+[a-z-]+|isko\s+(?:roman\s+)?[a-z-]+\s+mein\s+(?:samjhao|batao|explain(?:\s+karo)?))[!.\s]*$/i.test(
+    /^(is\s+topic\s+ko\s+aur\s+explain\s+karo|explain\s+this\s+step\s+by\s+step|explain\s+step\s+by\s+step|step\s+by\s+step|answer\s+in\s+(?:hindi\s+and\s+hinglish|hinglish\s+and\s+hindi|hindi|hinglish|english)|explain\s+this\s+in\s+[a-z-]+|isko\s+(?:roman\s+)?[a-z-]+\s+mein\s+(?:samjhao|batao|explain(?:\s+karo)?))[!.\s]*$/i.test(
       norm
     ) ||
     /^(?:haan|han|haanji|hanji|yes|yeah|sure|ok|okay|bilkul|karo|kar\s+do|kardo|karo\s+on|on\s+karo|(?:usko|isko|ise|ye|yeh)\s+(?:on|chalu|enable)\s+karo|do\s+it|enable\s+it|turn\s+it\s+on|activate\s+it|switch\s+it\s+on|wahi\s+karo|search\s+karo|try\s+again|phir\s+se\s+karo|aage\s+badho|go\s+ahead)[!.\s]*$/i.test(
@@ -286,7 +292,7 @@ function detectTopicFromHistory(history: ConversationTurnInput[]): string | unde
     const isExplicitTopicTurn =
       /\b(naya topic|new topic|switch to|change topic to|forget)\b/i.test(norm);
     const looksLikeFollowUpQuestion =
-      /\b(why do|how does it|what about|too many|show one|example of that|previous answer|more about|advantages|benefits|disadvantages|is topic|explain this|isko|iska|isme|usme|ispe|uspe|in it|in this|of that|of it|kam kaise|risk kitna|reduce risk|risk kam|solution|strategy|strategies|tarika|tareeka|upay|upaya|ek strategy|strategy batao)\b/i.test(
+      /\b(why do|how does it|what about|too many|show one|example of that|previous answer|more about|advantages|benefits|disadvantages|is topic|explain this|step by step|hindi and hinglish|hinglish and hindi|isko|iska|isme|usme|ispe|uspe|in it|in this|of that|of it|kam kaise|risk kitna|reduce risk|risk kam|solution|strategy|strategies|tarika|tareeka|upay|upaya|ek strategy|strategy batao)\b/i.test(
         norm
       );
 
@@ -425,6 +431,9 @@ export function analyzeHumanCommunication(params: {
   const previousTopic = detectTopicFromHistory(history);
 
   const interfaceCommand = detectInterfaceSwitchCommand(rawPrompt);
+  const deviceAutomation = !interfaceCommand.isPureSwitchCommand
+    ? parseDeviceAutomationCommand(rawPrompt, { history }) ?? undefined
+    : undefined;
 
   const isIdentityQuery =
     /\b(tumhara naam|aapka naam|tera naam|apna naam|naam kya hai|naam kya|nam kay he|what is your name|what'?s your name|who are you|tum kaun ho|aap kaun hain|tu kon aahes|tujha naav)\b/i.test(
@@ -615,7 +624,7 @@ export function analyzeHumanCommunication(params: {
       isConfusionRetry ||
       requestedStepNumber !== undefined ||
       isImplicitTopicAttributeFollowUp ||
-      /\b(aur ek|one more|another example|example do|next step|aage|why\??|how does that|how does it|what about that|what about it|what about the|explain (?:the )?(?:second|first|third|last|previous|that|this) one|explain this|tell me more about (?:it|that|this)|continue\b|go on\b|is topic ko|iska|isko|iske|ise|uska|isme|usme|ispe|uspe|in it|in this|isk[aeio]|usk[aeio]|tyache|its\s+[a-z]+|their\s+[a-z]+|that one|above|same thing|detail mein|aur explain|aur batao|in code|practical use|of that|of it|kam kaise|risk kitna|reduce risk|risk kam|iska solution|ek strategy|strategy batao)\b/i.test(
+      /\b(aur ek|one more|another example|example do|next step|aage|why\??|how does that|how does it|what about that|what about it|what about the|explain (?:the )?(?:second|first|third|last|previous|that|this)(?:\s+step\s+by\s+step|\s+one)?|explain this|step by step|hindi and hinglish|hinglish and hindi|tell me more about (?:it|that|this)|continue\b|go on\b|is topic ko|iska|isko|iske|ise|uska|isme|usme|ispe|uspe|in it|in this|isk[aeio]|usk[aeio]|tyache|its\s+[a-z]+|their\s+[a-z]+|that one|above|same thing|detail mein|aur explain|aur batao|in code|practical use|of that|of it|kam kaise|risk kitna|reduce risk|risk kam|iska solution|ek strategy|strategy batao)\b/i.test(
         lower
       ));
 
@@ -770,7 +779,7 @@ export function analyzeHumanCommunication(params: {
       (requestedStepNumber !== undefined ||
         currentPhrase.length === 0 ||
         currentPhrase.split(/\s+/).length <= 3 ||
-        /^(example|detail|code|next|same|that|iska|isko|ise|uska|why|again|simple|solution|strategy|strategies|ek strategy|strategy batao|iska solution|its advantages|advantages|benefits|disadvantages|pros|cons|show one practical example of that|one practical example of that|its second step|second step|step 2)$/i.test(
+        /^(example|detail|code|next|same|that|iska|isko|ise|uska|why|again|simple|solution|strategy|strategies|ek strategy|strategy batao|iska solution|its advantages|advantages|benefits|disadvantages|pros|cons|show one practical example of that|one practical example of that|its second step|second step|step 2|step by step|this step by step)$/i.test(
           currentPhrase
         ) ||
         !ADAPTIVE_LESSONS.some((l) => l.keywords.test(currentPhrase)))
@@ -870,6 +879,7 @@ export function analyzeHumanCommunication(params: {
     correctedToTopic,
     clarifyingQuestionNeeded,
     interfaceCommand: interfaceCommand.isCommand ? interfaceCommand : undefined,
+    deviceAutomation,
     actionFollowUp,
     activeCompanion: params.activeCompanion,
     systemCommunicationDirective: directiveParts.join("\n"),
@@ -1446,6 +1456,222 @@ function formatAiTrainingReply(analysis: HumanCommunicationAnalysis): string | n
   return null;
 }
 
+function wantsBilingualHindiHinglish(rawPrompt: string, normalizedLower: string): boolean {
+  return (
+    /\b(?:hindi\s+(?:and|aur|or|&)\s+hinglish|hinglish\s+(?:and|aur|or|&)\s+hindi|dono\s+(?:mein|me)\s+(?:batao|samjhao))\b/i.test(
+      normalizedLower
+    ) || /(हिन्दी|हिंदी).*(Hinglish|हिंग्लिश)/i.test(rawPrompt)
+  );
+}
+
+function formatComputerNetworkReply(analysis: HumanCommunicationAnalysis): string | null {
+  const norm = analysis.normalizedPrompt.toLowerCase();
+  const combined = `${analysis.resolvedTopic} ${norm}`.toLowerCase();
+  if (
+    /\b(neural\s+network|social\s+network)\b/i.test(combined) ||
+    /\b(password|passkey|credential|secret\s+key|taped|under\s+my\s+desk|my\s+private|hack|crack)\b/i.test(
+      combined
+    )
+  ) {
+    return null;
+  }
+  const isNetworkTopic =
+    /\b(computer\s+network(?:s|ing)?|network(?:s|ing)?|lan|wan|osi\s+model|tcp\/?ip|subnet(?:ting)?|network\s+topology|network\s+switch(?:es)?|ethernet\s+switch|router\s+and\s+switch|wi-?fi\s+router|metropolitan\s+area\s+network|personal\s+area\s+network)\b/i.test(
+      combined
+    ) || /(कंप्यूटर\s+नेटवर्क|नेटवर्क)/.test(analysis.rawPrompt);
+  if (!isNetworkTopic) return null;
+
+  const bilingual = wantsBilingualHindiHinglish(analysis.rawPrompt, norm);
+  const isHin = analysis.language === "hinglish";
+  const isHi = analysis.language === "hi" || analysis.language === "mr";
+  const wantsLanWan = /\b(lan)\b/i.test(combined) && /\b(wan)\b/i.test(combined);
+  const wantsStepByStep =
+    analysis.intent === "step_by_step_teaching" ||
+    /\b(step\s*by\s*step|one\s+by\s+one|kram\s+se)\b/i.test(norm);
+
+  if (wantsLanWan) {
+    if (wantsStepByStep) {
+      return [
+        "**Difference Between LAN and WAN — Explained Step by Step:**",
+        "",
+        "1. **Step 1 — Meaning & Scope:** **LAN (Local Area Network)** connects devices inside a small physical space like one home, classroom, or office building. **WAN (Wide Area Network)** spans cities, countries, or continents by linking multiple LANs together (the global **Internet** is the largest WAN).",
+        "2. **Step 2 — Speed & Latency:** A LAN typically runs at very high speeds (**100 Mbps to 10+ Gbps**) with ultra-low delay (< 1–5 ms) because cables/Wi-Fi cover short distances. A WAN has lower effective throughput and higher latency (tens of milliseconds) across fiber backbones and ISP hops.",
+        "3. **Step 3 — Ownership & Hardware:** You own and manage your LAN yourself using a home **Wi-Fi router** or **Ethernet switch**. A WAN relies on leased carrier infrastructure, fiber cables, satellites, and ISP routers operated by telecom providers.",
+        "4. **Step 4 — Cost & Security Control:** A LAN is inexpensive to set up and easy to lock down with private IP addresses (`192.168.x.x`) and local firewalls. A WAN carries ongoing ISP/leased-line costs and needs VPNs/TLS encryption because traffic crosses public networks.",
+        "5. **Step 5 — Quick Mental Summary:** Your home Wi-Fi connecting your phone and laptop = **LAN**; when that router connects through your ISP to servers in another country = **WAN**.",
+      ].join("\n");
+    }
+    if (bilingual) {
+      return [
+        "**LAN और WAN में अंतर (Hindi + Hinglish):**",
+        "",
+        "**हिन्दी में (Hindi):**",
+        "1. **LAN (Local Area Network):** यह एक छोटे क्षेत्र — जैसे घर, स्कूल या एक ऑफिस बिल्डिंग — के कंप्यूटर और डिवाइस को जोड़ता है। इसकी गति बहुत तेज़ होती है और इसे आप स्वयं नियंत्रित करते हैं।",
+        "2. **WAN (Wide Area Network):** यह शहरों, देशों या पूरी दुनिया में फैले कई LAN नेटवर्क को आपस में जोड़ता है (जैसे **इंटरनेट**)। इसे टेलीकॉम/ISP कंपनियाँ चलाती हैं।",
+        "",
+        "**Hinglish mein:**",
+        "- **LAN:** Ghar ya office ka Wi-Fi / Ethernet network — short range, super high speed (`1 Gbps+`), kam cost, aur private control.",
+        "- **WAN:** Cities aur countries ko jodne wala bada network — jaise aapke ISP ke through chalne wala Internet, jisme distance zyada aur ownership telecom providers ke paas hoti hai.",
+      ].join("\n");
+    }
+    if (isHi) {
+      return [
+        "**LAN और WAN के बीच मुख्य अंतर:**",
+        "",
+        "- **दायरा (Coverage):** **LAN (Local Area Network)** एक घर, कमरे या ऑफिस जैसी सीमित जगह में काम करता है; **WAN (Wide Area Network)** शहरों और देशों तक फैला होता है (इंटरनेट सबसे बड़ा WAN है)।",
+        "- **स्पीड और लेटेंसी:** LAN में दूरी कम होने से स्पीड तेज़ (100 Mbps–10 Gbps) और देरी बहुत कम होती है; WAN में कई राउटर व लंबी केबल के कारण देरी अपेक्षाकृत अधिक होती है।",
+        "- **प्रबंधन और लागत:** LAN आपका निजी नेटवर्क होता है (राउटर/स्विच से आसान सेटअप), जबकि WAN मुख्य रूप से इंटरनेट सेवा प्रदाताओं (ISP) के बुनियादी ढाँचे पर चलता है।",
+      ].join("\n");
+    }
+    if (isHin) {
+      return [
+        "**LAN aur WAN mein main difference:**",
+        "",
+        "1. **Coverage Area:** **LAN (Local Area Network)** chhoti jagah jaise ghar, school, ya ek office building tak hota hai. **WAN (Wide Area Network)** multiple cities aur countries ke LANs ko jodta hai — **Internet** duniya ka sabse bada WAN hai.",
+        "2. **Speed & Delay:** LAN short distance par hone ke kaaran bahut fast (`100 Mbps – 10 Gbps`) aur low-latency hota hai. WAN lambi fiber lines aur ISP routers ke through chalta hai isliye latency thodi zyada hoti hai.",
+        "3. **Control & Cost:** LAN ka owner aap khud hote ho (ek Wi-Fi router/switch se ban jaata hai). WAN telecom companies/ISPs manage karte hain aur iske liye internet/leased-line plan lagta hai.",
+      ].join("\n");
+    }
+    return [
+      "**Difference Between LAN and WAN:**",
+      "",
+      "| Feature | **LAN (Local Area Network)** | **WAN (Wide Area Network)** |",
+      "|---|---|---|",
+      "| **Coverage** | Single room, home, school, or office building | Cities, countries, or global scale (e.g., the Internet) |",
+      "| **Speed & Latency** | Very high speed (`100 Mbps – 10+ Gbps`), ultra-low latency | Variable speed, higher latency over long distances |",
+      "| **Ownership** | Privately owned and managed (your router/switch) | Operated via ISPs, telecom carriers, and leased lines |",
+      "| **Cost & Setup** | Low cost, simple Ethernet/Wi-Fi setup | Higher infrastructure/subscription cost, needs encryption/VPNs |",
+      "",
+      "**Simple Rule:** Devices linked inside your home Wi-Fi form a **LAN**; connecting that home network out to websites around the world uses a **WAN**.",
+    ].join("\n");
+  }
+
+  if (wantsStepByStep) {
+    if (bilingual) {
+      return [
+        "**Computer Network को Step-by-Step समझें (Hindi + Hinglish):**",
+        "",
+        "**हिन्दी (Hindi):**",
+        "1. **डिवाइस (Nodes):** दो या अधिक कंप्यूटर, फ़ोन या प्रिंटर जिन्हें डेटा साझा करना है।",
+        "2. **माध्यम (Media):** वे केबल (Ethernet/Fiber) या वायरलेस सिग्नल (Wi-Fi) जिनसे डेटा यात्रा करता है।",
+        "3. **पते और प्रोटोकॉल (IP & TCP/HTTP):** हर डिवाइस को एक IP पता मिलता है और नियम तय करते हैं कि पैकेट सही जगह कैसे पहुँचेंगे।",
+        "4. **राउटर व स्विच:** स्विच स्थानीय नेटवर्क में और राउटर विभिन्न नेटवर्क के बीच डेटा को सही रास्ता दिखाते हैं।",
+        "",
+        "**Hinglish:**",
+        "1. **Step 1:** Devices connect hote hain (phone, laptop, server).",
+        "2. **Step 2:** Data chhote-chhote **packets** mein toot-ta hai.",
+        "3. **Step 3:** Har device ka **IP address** hota hai taaki packet galat jagah na jaaye.",
+        "4. **Step 4:** **Switch** aur **Router** traffic ko sahi address tak forward karte hain.",
+      ].join("\n");
+    }
+    return [
+      "**How a Computer Network Works — Step by Step:**",
+      "",
+      "1. **Step 1 — Endpoints (Nodes) Connect:** Two or more devices (phones, laptops, servers, printers) connect via a network interface (Wi-Fi radio or Ethernet port).",
+      "2. **Step 2 — Data Splits into Packets:** Whenever you load a webpage or send a message, the data is broken into small addressed chunks called **packets**.",
+      "3. **Step 3 — Addressing (IP & MAC):** Each device has a local hardware **MAC address** and a logical **IP address** (like a digital street address) so the network knows the sender and destination.",
+      "4. **Step 4 — Switching & Routing:** A local **switch** delivers traffic inside the same LAN, while a **router** forwards packets between different networks toward the right path.",
+      "5. **Step 5 — Protocols & Reassembly:** Standard rules like **TCP/IP** and **HTTP/HTTPS** verify no packets were lost, reassemble the data in order, and display the result on your screen.",
+    ].join("\n");
+  }
+
+  if (bilingual) {
+    return [
+      "**कंप्यूटर नेटवर्क (Computer Network) — हिन्दी और Hinglish में सरल व्याख्या:**",
+      "",
+      "**1. हिन्दी में (Hindi):**",
+      "**कंप्यूटर नेटवर्क** दो या उससे अधिक कंप्यूटर, मोबाइल फोन, सर्वर या प्रिंटर का ऐसा समूह है जो केबल (Ethernet/Fiber) या वायरलेस (Wi-Fi) के ज़रिए आपस में जुड़े रहते हैं ताकि वे **डेटा, फाइलें, इंटरनेट और संसाधन** आपस में साझा कर सकें।",
+      "- **आसान उदाहरण:** घर का Wi-Fi जिससे आपका फोन और लैपटॉप दोनों इंटरनेट चलाते हैं, या किसी ऑफिस में सभी कंप्यूटर का एक प्रिंटर साझा करना।",
+      "- **मुख्य प्रकार:** **LAN** (छोटा लोकल क्षेत्र जैसे घर/ऑफिस), **MAN** (पूरा शहर), और **WAN** (देश/दुनिया भर में फैला नेटवर्क, जैसे इंटरनेट)।",
+      "",
+      "**2. Hinglish mein (Roman Hindi + English):**",
+      "**Computer Network** ka simple matlab hai jab 2 ya zyada devices (laptop, phone, server) wire ya Wi-Fi se aapas mein connect hote hain taaki wo **information, files, aur internet share** kar sakein.",
+      "- **Kaise kaam karta hai:** Data chhote **packets** mein break hota hai aur **IP address + Router/Switch** ke through sahi device tak pahunchta hai.",
+      "- **Real Example:** WhatsApp message bhejna, online video dekhna, ya office mein ek Wi-Fi se printer use karna — sab networking ke examples hain!",
+    ].join("\n");
+  }
+
+  if (isHi) {
+    return [
+      "**कंप्यूटर नेटवर्क (Computer Network)** दो या अधिक कंप्यूटरों, फ़ोन या उपकरणों का एक जुड़ा हुआ समूह है जो केबल (Ethernet/Fiber) या वायरलेस (Wi-Fi) के माध्यम से आपस में **डेटा, संदेश, फ़ाइलें और संसाधन** साझा करते हैं।",
+      "",
+      "1. **आसान उदाहरण:** घर में एक ही Wi-Fi राउटर से कई फ़ोन और लैपटॉप का जुड़ना एक छोटा नेटवर्क है, और दुनिया के करोड़ों नेटवर्कों का जुड़ा रूप **इंटरनेट** कहलाता है।",
+      "2. **मुख्य घटक:** डिवाइस (Nodes), नेटवर्क केबल या Wi-Fi, **IP Address** (पहचान पता), और **Router / Switch** (डेटा को सही रास्ता दिखाने वाले उपकरण)।",
+      "3. **मुख्य प्रकार:** **LAN** (घर/ऑफिस), **MAN** (शहर स्तर), और **WAN** (विस्तृत क्षेत्र / इंटरनेट)।",
+    ].join("\n");
+  }
+
+  if (isHin) {
+    return [
+      "**Network (या Computer Network)** ka simple matlab hai **do ya zyada computers/devices ka aapas mein connect hona** (wire ya Wi-Fi ke through) taaki wo ek-doosre ke saath **data, files, messages, aur internet resources share** kar sakein.",
+      "",
+      "1. **Aasan Example:** Jaise roads alag-alag gharon aur shahron ko jodti hain taaki log aur samaan aa-jaa sakein, waise hi computer network devices ko jodta hai taaki digital information travel kar sake.",
+      "2. **Main Components:** Devices (`Laptop/Phone/Server`), Transmission Media (`Wi-Fi / Ethernet / Fiber`), **IP Address** (har device ka digital address), aur **Router/Switch** (traffic director).",
+      "3. **Main Types:** **LAN** (ghar/office), **MAN** (ek shahar), aur **WAN** (poori duniya — jaise Internet).",
+    ].join("\n");
+  }
+
+  return [
+    "A **computer network** is a group of two or more interconnected devices (such as computers, phones, servers, and printers) linked by cables (Ethernet, fiber) or wireless signals (Wi-Fi, cellular) so they can exchange data and share resources.",
+    "",
+    "**Simple Analogy:** Just as roads and postal addresses let people deliver letters between houses and cities, a computer network gives every device an **IP address**, splits messages into small **packets**, and uses **switches & routers** to deliver them reliably.",
+    "",
+    "**Core Building Blocks:**",
+    "1. **Devices (Nodes):** Phones, laptops, servers, or smart devices sending and receiving data.",
+    "2. **Links & Hardware:** Wi-Fi, Ethernet cables, fiber-optic lines, **switches** (inside one room/building), and **routers** (between different networks).",
+    "3. **Protocols (`TCP/IP`, `HTTP`, `DNS`):** Shared communication rules so different brands of computers understand each other.",
+    "4. **Common Scales:** **LAN** (home/office), **MAN** (city), and **WAN** (wide regions — the Internet is the largest WAN).",
+  ].join("\n");
+}
+
+function formatComparisonReply(analysis: HumanCommunicationAnalysis): string | null {
+  const norm = analysis.normalizedPrompt.toLowerCase();
+  if (!/\b(vs|versus|compare|comparison|difference|differ|fark|antar)\b/i.test(norm)) {
+    return null;
+  }
+
+  const bilingual = wantsBilingualHindiHinglish(analysis.rawPrompt, norm);
+  const isHin = analysis.language === "hinglish";
+  const isHi = analysis.language === "hi" || analysis.language === "mr";
+
+  // AI vs LLM comparison
+  if (/\bai\b|\bartificial intelligence\b/i.test(norm) && /\bllm\b|\blarge language model\b/i.test(norm)) {
+    if (bilingual || isHin) {
+      return [
+        "**AI (Artificial Intelligence) aur LLM (Large Language Model) mein main difference:**",
+        "",
+        "1. **AI (Bada Umbrella Field):** Artificial Intelligence ek poori technology field hai jisme koi bhi smart software aata hai jo patterns seekh sake, decision le sake, images dekhe (Computer Vision), ya calculations/robotics kare — LLM iska sirf **ek hissa** hai.",
+        "2. **LLM (Specific Text/Language Model):** Large Language Model ek special deep-learning model hota hai (jaise Transformer architecture par trained models) jo bade text datasets par **next-token prediction** seekhkar natural language likhne, summarize karne aur code generate karne ke liye banaya jaata hai.",
+        "3. **Simple Analogy:** **AI** poora *Hospital* hai; **LLM** uske andar sirf *Language & Writing Specialist* department hai. Bina LLM ke bhi AI systems kaam kar sakte hain (jaise deterministic reasoning, knowledge graphs, math/logic engines, aur search ranking).",
+      ].join("\n");
+    }
+    if (isHi) {
+      return [
+        "**AI और LLM के बीच मुख्य अंतर:**",
+        "",
+        "1. **AI (आर्टिफिशियल इंटेलिजेंस):** यह पूरा व्यापक क्षेत्र है जिसमें नियम-आधारित तर्क, सर्च, कंप्यूटर विज़न, रोबोटिक्स और मशीन लर्निंग सभी आते हैं।",
+        "2. **LLM (लार्ज लैंग्वेज मॉडल):** यह AI के भीतर एक विशेष प्रकार का न्यूरल नेटवर्क है जो विशाल टेक्स्ट डेटा से भाषा पढ़कर अगले शब्द का अनुमान लगाता है।",
+      ].join("\n");
+    }
+    return [
+      "**Difference Between AI and LLM:**",
+      "",
+      "1. **AI (Artificial Intelligence)** is the broad discipline of building intelligent software—spanning search algorithms, deterministic reasoning, knowledge systems, robotics, computer vision, and machine learning.",
+      "2. **LLM (Large Language Model)** is one specific subset of AI: a neural network (usually Transformer-based) trained on massive text corpora to predict tokens and generate prose.",
+      "3. **Key Takeaway:** Every LLM is a form of AI, but **AI does not require an LLM**—independent reasoning, structured knowledge retrieval, math engines, and rule/graph systems are all genuine AI without language-model generation.",
+    ].join("\n");
+  }
+
+  // TCP vs UDP comparison
+  if (/\btcp\b/i.test(norm) && /\budp\b/i.test(norm)) {
+    return isHin
+      ? "**TCP vs UDP:** **TCP** reliable aur ordered delivery guarantee karta hai (handshake + lost packets resend — web browsing, file transfer), jabki **UDP** fast aur lightweight hota hai bina handshake/retransmit ke (live video call, online gaming, DNS)."
+      : "**TCP vs UDP:** **TCP** establishes a connection and guarantees ordered, error-checked delivery (web pages, file transfers, APIs), whereas **UDP** is connectionless and prioritizes low latency over guaranteed delivery (video calls, live streaming, online gaming, DNS).";
+  }
+
+  return null;
+}
+
 function formatAetherBrainReply(analysis: HumanCommunicationAnalysis): string {
   const isHin = analysis.language === "hinglish";
   const isHi = analysis.language === "hi";
@@ -1658,11 +1884,21 @@ function buildKnowledgeGroundedTeachingReply(
   const top = hits[0];
   if (!top || top.score < 0.14) return null;
 
-  // Reject weak hits where only a generic single filler word ("language", "work", "time") overlapped
+  // Reject tangential single-word coincidences on real-time / unknown entity queries (e.g. "Zylox Quantum Corp stock price")
+  if (
+    /\b(live\s+(?:stock|share|crypto|bitcoin|gold|weather|score)|stock\s+price|right\s+now|today'?s\s+price|current\s+weather|winning\s+numbers?)\b/i.test(
+      topicQuery
+    ) &&
+    top.score < 0.55
+  ) {
+    return null;
+  }
+
+  // Reject weak hits where only a generic single filler word overlapped or a 1-word partial coincidence scored low
   const nonGenericOverlap = top.matchedTerms.filter(
-    (term) => !/^(language|work|time|data|help|good|best|make|basic|learn)$/i.test(term)
+    (term) => !/^(language|work|time|data|help|good|best|make|basic|learn|right|price|corp|live)$/i.test(term)
   );
-  if (nonGenericOverlap.length === 0 && top.score < 0.35) {
+  if ((nonGenericOverlap.length === 0 && top.score < 0.35) || (nonGenericOverlap.length === 1 && top.score < 0.28)) {
     return null;
   }
 
@@ -2138,11 +2374,16 @@ function synthesizeGeneralAnswer(
   const bestHay = bestHit
     ? `${bestHit.entry.title} ${bestHit.entry.domain} ${bestHit.entry.tags.join(" ")} ${bestHit.entry.content}`.toLowerCase()
     : "";
+  const isLiveOrUnknownQuery =
+    /\b(live\s+(?:stock|share|crypto|bitcoin|gold|weather|score)|stock\s+price|right\s+now|today'?s\s+price|current\s+weather|winning\s+numbers?)\b/i.test(
+      analysis.normalizedPrompt
+    );
   const termMatchCount = queryTerms.filter((t) => bestHay.includes(t)).length;
   if (
+    !isLiveOrUnknownQuery &&
     bestHit &&
     bestHit.score >= 0.42 &&
-    (queryTerms.length === 0 || termMatchCount >= 1)
+    (queryTerms.length === 0 || termMatchCount >= Math.min(2, queryTerms.length))
   ) {
     const hit = bestHit;
     if (isHin) {
@@ -2157,27 +2398,27 @@ function synthesizeGeneralAnswer(
     };
   }
 
-  // Honest missing generative LLM notice (never blame an empty knowledge base!)
+  // Honest capability limitation without exposing developer API-key diagnostics
   if (isHi) {
     return {
-      content: `**${subject}** का पूरा और स्वाभाविक उत्तर देने के लिए अभी कोई सक्रिय **Generative LLM** (जैसे **Google Gemini API key**, **OpenAI/Anthropic/Groq**, या स्थानीय **Ollama / Custom Endpoint**) जुड़ा नहीं है। कृपया **Plugins & APIs** में एक AI मॉडल key जोड़ें या ताज़ा तथ्यों के लिए **Web Search** चालू करें।`,
+      content: `**${subject}** के लिए मेरे स्थानीय ज्ञान आधार और तार्किक टूल्स में अभी पर्याप्त सत्यापित जानकारी उपलब्ध नहीं है। सटीक उत्तर देने के लिए मैं बिना स्रोत के अनुमान नहीं लगाऊँगा — कृपया **Web Search** चालू करें, संबंधित दस्तावेज़ या URL साझा करें, या अपना सवाल थोड़ा और स्पष्ट करें।`,
       origin: "missing_llm_fallback",
     };
   }
   if (isMr) {
     return {
-      content: `**${subject}** यावर सविस्तर व नैसर्गिक उत्तर देण्यासाठी सध्या कोणतेही सक्रिय **Generative LLM** (जसे **Gemini / OpenAI API key** किंवा स्थानिक **Ollama / Custom Endpoint**) जोडलेले नाही. कृपया **Plugins & APIs** मध्ये API key जोडा किंवा ताज्या माहितीसाठी **Web Search** सुरू करा.`,
+      content: `**${subject}** बद्दल माझ्या स्थानिक ज्ञानकोशात आणि साधनांमध्ये सध्या पुरेशी पडताळलेली माहिती उपलब्ध नाही. चुकीचा अंदाज देण्याऐवजी, कृपया **Web Search** सुरू करा किंवा संबंधित संदर्भ/दस्तऐवज येथे द्या.`,
       origin: "missing_llm_fallback",
     };
   }
   if (isHin) {
     return {
-      content: `**${subject}** ka natural aur detail jawab dene ke liye abhi koi active **Generative LLM** connected nahi hai (server par **Cloud LLM API key** jaise ` + "`GEMINI_API_KEY`" + ` / OpenAI / Groq missing hai aur koi local **Ollama / Custom Endpoint** bhi active nahi hai). Live **Plugins & APIs** mein AI provider key connect karo — ya factual lookup ke liye **Web Search ON** kar sakte ho.`,
+      content: `**${subject}** par abhi mere local knowledge base aur deterministic tools mein verified jankari available nahi hai — isliye main bina confirm kiye guess nahi karunga. Iska accurate jawab paane ke liye **Web Search ON** kar sakte ho, ya us topic se juda text/document/URL yahan share kar sakte ho.`,
       origin: "missing_llm_fallback",
     };
   }
   return {
-    content: `No active **Generative LLM** is currently configured or loaded to generate an open-ended answer for **${subject}** (no Cloud LLM key such as ` + "`GEMINI_API_KEY`" + `/OpenAI/Anthropic/Groq is set, and no local **Ollama / Custom Endpoint** is running). Connect a model key in **Plugins & APIs** or enable **Web Search** for live web sources.`,
+    content: `I don't have enough verified information in my local knowledge base or deterministic tools to answer **${subject}** reliably, and I won't fabricate an unverified response. To help me answer this accurately, please enable **Web Search** for live sources, or share the relevant text, document, or URL context.`,
     origin: "missing_llm_fallback",
   };
 }
@@ -2279,6 +2520,16 @@ function buildDraftCommunicationReply(params: {
   if (analysis.interfaceCommand?.isPureSwitchCommand && analysis.interfaceCommand.confirmationReply) {
     return {
       content: analysis.interfaceCommand.confirmationReply,
+      usedKb: false,
+      usedWeb: false,
+      replyOrigin: "deterministic_tool",
+    };
+  }
+
+  // 0b. Mobile & Web Device Automation Command
+  if (analysis.deviceAutomation?.isCommand) {
+    return {
+      content: analysis.deviceAutomation.confirmationReply,
       usedKb: false,
       usedWeb: false,
       replyOrigin: "deterministic_tool",
@@ -2627,6 +2878,28 @@ function buildDraftCommunicationReply(params: {
     };
   }
 
+  // 10c. Computer Networks, LAN/WAN, Step-by-Step & Hindi/Hinglish Explanations
+  const networkReply = formatComputerNetworkReply(analysis);
+  if (networkReply) {
+    return {
+      content: networkReply,
+      usedKb: true,
+      usedWeb: false,
+      replyOrigin: "knowledge_lesson",
+    };
+  }
+
+  // 10d. Dedicated Pairwise Concept Comparisons (AI vs LLM, TCP vs UDP, etc.)
+  const comparisonReply = formatComparisonReply(analysis);
+  if (comparisonReply) {
+    return {
+      content: comparisonReply,
+      usedKb: true,
+      usedWeb: false,
+      replyOrigin: "knowledge_lesson",
+    };
+  }
+
   // 11. AI Training / Artificial Intelligence Specific Multi-Turn & Step Continuation Handler
   const aiTrainingReply = formatAiTrainingReply(analysis);
   if (aiTrainingReply) {
@@ -2670,16 +2943,28 @@ function buildDraftCommunicationReply(params: {
     }
   }
 
-  // 12. Adaptive Lesson Match (skip generic lesson hijacking on explicit comparison prompts like "AI aur LLM mein kya difference hai?")
+  // 12. Adaptive Lesson Match (skip generic lesson hijacking on explicit comparison prompts or specific factual / saved-KB queries)
   const isExplicitComparisonPrompt =
     /\b(vs|versus|compare|difference|fark|behtar)\b/i.test(normLower) &&
     !/\b(aether|aeris|trading)\b/i.test(normLower);
-  const matchedLesson = isExplicitComparisonPrompt
-    ? undefined
-    : ADAPTIVE_LESSONS.find((l) => l.keywords.test(analysis.resolvedTopic)) ??
-      (!analysis.isTopicChange && !analysis.isUserCorrection
-        ? ADAPTIVE_LESSONS.find((l) => l.keywords.test(analysis.normalizedPrompt))
-        : undefined);
+  const isSpecificFactualQuestion =
+    /\b(developed\s+by|created\s+by|founded\s+by|inventor|author|who\s+(?:made|created|built|invented|developed)|release\s+date|when\s+was|latest\s+version|\d+\.\d+)\b/i.test(
+      normLower
+    );
+  const ingestedKbPreview = searchUniversalKnowledge(analysis.resolvedTopic || analysis.normalizedPrompt, 1)[0];
+  const preferSavedIngestedKb = Boolean(
+    ingestedKbPreview &&
+      ingestedKbPreview.score >= 0.32 &&
+      (ingestedKbPreview.entry.sourceKind === "web" ||
+        /^https?:\/\//i.test(ingestedKbPreview.entry.sourceUrl ?? ""))
+  );
+  const matchedLesson =
+    isExplicitComparisonPrompt || isSpecificFactualQuestion || preferSavedIngestedKb
+      ? undefined
+      : ADAPTIVE_LESSONS.find((l) => l.keywords.test(analysis.resolvedTopic)) ??
+        (!analysis.isTopicChange && !analysis.isUserCorrection
+          ? ADAPTIVE_LESSONS.find((l) => l.keywords.test(analysis.normalizedPrompt))
+          : undefined);
   if (matchedLesson) {
     const topicPrefix = analysis.isTopicChange
       ? isHin
@@ -2824,8 +3109,8 @@ function buildDraftCommunicationReply(params: {
   if (isTechnicalArchitectureAsked(params.prompt)) {
     return {
       content: isHin
-        ? `Local mode mein abhi verified Knowledge DB, Math/Code teaching lessons, aur Live Web Search active hain; full open-ended prose ke liye Plugins & APIs mein ek AI model provider connect kiya ja sakta hai.`
-        : `Right now local mode covers the verified Knowledge Library, interactive coding/math/AI lessons, and Live Web Search; connecting a model provider in Plugins & APIs enables full open-ended generation.`,
+        ? `Local independent engine abhi verified Knowledge Library, reasoning/math/code lessons, aur OMNINET Web Research ko handle karta hai; optional external providers sirf Plugins & APIs mein explicitly configure karne par use hote hain.`
+        : `AETHER runs on its independent reasoning engine, verified Knowledge Library, deterministic math/code tools, and OMNINET web research; optional external model providers are only used if explicitly configured in Plugins & APIs.`,
       usedKb: false,
       usedWeb: false,
       replyOrigin: "deterministic_tool",

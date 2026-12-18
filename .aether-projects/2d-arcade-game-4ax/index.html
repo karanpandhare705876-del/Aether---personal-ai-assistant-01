@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1.0" />
+  <title>2D Arcade Game — 2D Arcade</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <main class="cabinet">
+    <header class="hud">
+      <div class="brand">
+        <span class="tag">AETHER 2D ENGINE</span>
+        <strong>2D Arcade Game</strong>
+      </div>
+      <div class="stats">
+        <span>Score: <strong id="score">0</strong></span>
+        <span>Best: <strong id="best">0</strong></span>
+        <span>Level: <strong id="level">1</strong></span>
+        <span>Shields: <strong id="lives">3</strong></span>
+      </div>
+      <div class="actions">
+        <button id="pauseBtn" type="button">Pause</button>
+        <button id="restartBtn" type="button">Restart</button>
+      </div>
+    </header>
+    <div class="stage-wrap">
+      <canvas id="stage" width="640" height="380"></canvas>
+      <div id="overlay" class="overlay">
+        <h2 id="overlayTitle">2D Arcade Game</h2>
+        <p id="overlayDesc">Collect glowing energy crystals, dodge red sentinel drones, and survive higher speeds.</p>
+        <button id="startBtn" type="button" class="primary">Start Game</button>
+      </div>
+    </div>
+    <p class="hint">Controls: Arrow keys / WASD or move pointer/touch inside the arena. Press P to pause.</p>
+  </main>
+  <script src="game.js"></script>
+</body>
+</html>

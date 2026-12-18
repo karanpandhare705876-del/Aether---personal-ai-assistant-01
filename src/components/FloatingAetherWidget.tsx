@@ -16,10 +16,10 @@ import {
 import {
   AetherActivityState,
   CoreVisualMode,
+  DeviceAutomationActionMeta,
   VoiceSettingsState,
 } from "../types/aether";
 import { voiceAudioController } from "../utils/voicePlayer";
-import { getActiveVoiceProfile } from "../utils/voiceProfiles";
 import {
   AerisSpatialState,
   AppVoiceCommandType,
@@ -27,6 +27,7 @@ import {
   classifyVoiceCommand,
 } from "../utils/aerisVoiceCommands";
 import { AetherLogo } from "./AetherLogo";
+import { DeviceAutomationCard } from "./DeviceAutomationCard";
 
 interface FloatingAetherWidgetProps {
   open: boolean;
@@ -35,6 +36,7 @@ interface FloatingAetherWidgetProps {
   activity: AetherActivityState;
   speechAmplitude: number;
   voiceSettings: VoiceSettingsState;
+  latestAutomation?: { id: string; automation: DeviceAutomationActionMeta };
   onModeChange: (mode: CoreVisualMode) => void;
   onUpdateAerisState?: React.Dispatch<React.SetStateAction<AerisSpatialState>>;
   onAppVoiceCommand?: (command: AppVoiceCommandType, rawText: string) => void;
@@ -51,6 +53,7 @@ export const FloatingAetherWidget: React.FC<FloatingAetherWidgetProps> = ({
   activity,
   speechAmplitude,
   voiceSettings,
+  latestAutomation,
   onUpdateAerisState,
   onAppVoiceCommand,
   onClose,
@@ -379,10 +382,21 @@ export const FloatingAetherWidget: React.FC<FloatingAetherWidgetProps> = ({
         )}
       </div>
 
-      {/* Latest Reply Snippet */}
-      {replyText && (
-        <div className="max-h-20 overflow-y-auto border-t border-neutral-800 bg-black/90 px-3 py-2 text-xs text-neutral-200">
-          {replyText}
+      {/* Latest Reply Snippet & Automation Card */}
+      {(replyText || latestAutomation) && (
+        <div
+          className={`${
+            latestAutomation ? "max-h-60" : "max-h-40"
+          } overflow-y-auto border-t border-neutral-800 bg-black/90 px-3 py-2 text-xs text-neutral-200`}
+        >
+          {replyText && <p className="leading-relaxed">{replyText}</p>}
+          {latestAutomation && (
+            <DeviceAutomationCard
+              automation={latestAutomation.automation}
+              executionKey={latestAutomation.id}
+              compact
+            />
+          )}
         </div>
       )}
 

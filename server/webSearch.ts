@@ -21,6 +21,7 @@ export type SearchSourceName =
   | "PyPI"
   | "Tavily"
   | "Brave"
+  | "Google Search"
   | "Web";
 
 export interface WebSearchResult {
@@ -30,6 +31,7 @@ export interface WebSearchResult {
   source: SearchSourceName;
   publishedAt?: string;
   updatedAt?: string;
+  retrievedAt?: number;
   excerpt?: string;
   keyFacts?: string[];
   headings?: string[];
@@ -160,6 +162,7 @@ export interface WebpageReadResult {
   headings?: string[];
   publishedAt?: string;
   updatedAt?: string;
+  retrievedAt?: number;
   wordCount?: number;
   reason?: string;
 }
@@ -176,9 +179,11 @@ interface PageCacheEntry {
 
 const SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
 const PAGE_CACHE_TTL_MS = 10 * 60 * 1000;
+const ROBOTS_CACHE_TTL_MS = 15 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 100;
 const searchCache = new Map<string, CacheEntry>();
 const pageReadCache = new Map<string, PageCacheEntry>();
+const robotsTxtCache = new Map<string, { expiresAt: number; rawText: string | null }>();
 const providerCooldownUntil = new Map<string, number>();
 
 const DATA_DIR = path.resolve(process.cwd(), ".aether-data");
@@ -489,18 +494,77 @@ function decodeHtmlEntities(raw: string): string {
     });
 }
 
-function stripHtmlTags(raw: string): string {
-  return decodeHtmlEntities(
-    raw
-      .replace(/<script[\s\S]*?<\/script>/gi, " ")
-      .replace(/<style[\s\S]*?<\/style>/gi, " ")
-      .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
-      .replace(/<svg[\s\S]*?<\/svg>/gi, " ")
-      .replace(/<!--[\s\S]*?-->/g, " ")
-      .replace(/<[^>]+>/g, " ")
-  )
+function removeHtmlTagsRespectingQuotes(html: string): string {
+  let out = "";
+  let i = 0;
+  const maxTagScan = 16384;
+  while (i < html.length) {
+    if (html[i] === "<" && /[a-zA-Z/!?]/.test(html[i + 1] ?? "")) {
+      let j = i + 1;
+      let quote: string | null = null;
+      let matchedClose = false;
+      while (j < html.length && j - i < maxTagScan) {
+        const ch = html[j];
+        if (quote) {
+          if (ch === "\\" && j + 1 < html.length) {
+            j += 2;
+            continue;
+          }
+          if (ch === quote) quote = null;
+        } else {
+          if (ch === '"' || ch === "'") quote = ch;
+          else if (ch === ">") {
+            j++;
+            matchedClose = true;
+            break;
+          }
+        }
+        j++;
+      }
+      if (!matchedClose) {
+        const fallbackClose = html.indexOf(">", i + 1);
+        j = fallbackClose !== -1 && fallbackClose - i < 4096 ? fallbackClose + 1 : i + 1;
+      }
+      out += " ";
+      i = j;
+      continue;
+    }
+    out += html[i];
+    i++;
+  }
+  return out;
+}
+
+function cleanResidualMarkupNoise(text: string): string {
+  return text
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/\[\[(?:[^|\]]+\|)?([^\]]+)\]\]/g, "$1")
+    .replace(/\{\{[^{}]{0,200}\}\}/g, " ")
+    .replace(/\[\s*\d+\s*\]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function isMarkupOrJsonNoise(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+  if (/"(?:wt|parts|template|target)"\s*:/i.test(trimmed)) return true;
+  if (/[{}[\]]{2,}/.test(trimmed) && /":|"[:,]/.test(trimmed)) return true;
+  if (/^\s*["}\]]+[,}]/.test(trimmed)) return true;
+  return false;
+}
+
+function stripHtmlTags(raw: string): string {
+  const strippedScriptsAndComments = raw
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
+    .replace(/<template[\s\S]*?<\/template>/gi, " ")
+    .replace(/<svg[\s\S]*?<\/svg>/gi, " ")
+    .replace(/<!--[\s\S]*?-->/g, " ");
+
+  const tagRemoved = removeHtmlTagsRespectingQuotes(strippedScriptsAndComments);
+  return cleanResidualMarkupNoise(decodeHtmlEntities(tagRemoved));
 }
 
 export function sanitizeUntrustedWebText(raw: string): string {
@@ -693,7 +757,8 @@ function extractStructuredWebContent(html: string): {
     html.match(/<main[^>]*>([\s\S]*?)<\/main>/i) ??
     html.match(/<article[^>]*>([\s\S]*?)<\/article>/i);
   const bodySlice = (mainMatch?.[1] ?? html)
-    .replace(/<(nav|footer|aside|header)[^>]*>[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<(nav|footer|aside|header|script|style|noscript|template|svg)[^>]*>[\s\S]*?<\/\1>/gi, " ")
+    .replace(/\sdata-(?:mw|ve-[a-z0-9-]+|parsoid)\s*=\s*(?:'[^']*'|"[^"]*")/gi, "")
     .slice(0, 150000);
 
   const headings: string[] = [];
@@ -701,18 +766,18 @@ function extractStructuredWebContent(html: string): {
   let hm: RegExpExecArray | null;
   while ((hm = headingRe.exec(bodySlice)) !== null && headings.length < 8) {
     const cleanH = sanitizeUntrustedWebText(stripHtmlTags(hm[1]));
-    if (cleanH.length >= 4 && cleanH.length <= 120) {
+    if (cleanH.length >= 4 && cleanH.length <= 120 && !isMarkupOrJsonNoise(cleanH)) {
       headings.push(cleanH);
     }
   }
 
   // Extract paragraph & list blocks cleanly
   const blocks: string[] = [];
-  const blockRe = /<(p|li|td|blockquote)[^>]*>([\s\S]*?)<\/\1>/gi;
+  const blockRe = /<(p|li|td|blockquote)(?:\s+(?:"[^"]*"|'[^']*'|[^>"'])*)?>([\s\S]*?)<\/\1>/gi;
   let bm: RegExpExecArray | null;
   while ((bm = blockRe.exec(bodySlice)) !== null && blocks.length < 50) {
     const cleanB = sanitizeUntrustedWebText(stripHtmlTags(bm[2]));
-    if (cleanB.length >= 35) {
+    if (cleanB.length >= 35 && !isMarkupOrJsonNoise(cleanB)) {
       blocks.push(cleanB);
     }
   }
@@ -725,7 +790,7 @@ function extractStructuredWebContent(html: string): {
   const sentences = combinedText
     .split(/(?<=[.!?।])\s+/)
     .map((s) => s.trim())
-    .filter((s) => s.length >= 30 && s.length <= 280);
+    .filter((s) => s.length >= 30 && s.length <= 280 && !isMarkupOrJsonNoise(s));
 
   // Pick high-signal sentences mentioning numbers, specs, prices, licenses, versions, or limitations
   const keyFacts = sentences
@@ -749,6 +814,123 @@ function extractStructuredWebContent(html: string): {
   };
 }
 
+export function parseRobotsTxtPolicy(robotsText: string, pathname: string): {
+  allowed: boolean;
+  matchedRule?: string;
+} {
+  const lines = robotsText.split(/\r?\n/);
+  const targetPath = pathname || "/";
+  const relevantStanzas: Array<{ agent: string; rules: Array<{ type: "allow" | "disallow"; path: string }> }> = [];
+  let currentAgents: string[] = [];
+  let currentRules: Array<{ type: "allow" | "disallow"; path: string }> = [];
+
+  const flushStanza = () => {
+    if (currentAgents.length > 0 && currentRules.length > 0) {
+      for (const agent of currentAgents) {
+        relevantStanzas.push({ agent, rules: currentRules });
+      }
+    }
+    currentAgents = [];
+    currentRules = [];
+  };
+
+  for (const rawLine of lines) {
+    const clean = rawLine.replace(/#.*$/, "").trim();
+    if (!clean) {
+      if (currentRules.length > 0) flushStanza();
+      continue;
+    }
+    const colon = clean.indexOf(":");
+    if (colon <= 0) continue;
+    const directive = clean.slice(0, colon).trim().toLowerCase();
+    const val = clean.slice(colon + 1).trim();
+    if (directive === "user-agent") {
+      if (currentRules.length > 0) flushStanza();
+      currentAgents.push(val.toLowerCase());
+    } else if (directive === "allow" && val) {
+      currentRules.push({ type: "allow", path: val });
+    } else if (directive === "disallow") {
+      if (val) currentRules.push({ type: "disallow", path: val });
+    }
+  }
+  flushStanza();
+
+  const matchingStanzas = relevantStanzas.filter(
+    (s) => s.agent === "aether" || s.agent === "aether-research-assistant" || s.agent === "*"
+  );
+  if (matchingStanzas.length === 0) return { allowed: true };
+
+  const specific = matchingStanzas.filter((s) => s.agent !== "*");
+  const activeRules = (specific.length > 0 ? specific : matchingStanzas).flatMap((s) => s.rules);
+
+  let bestRule: { type: "allow" | "disallow"; path: string } | null = null;
+  for (const rule of activeRules) {
+    const prefix = rule.path.split("*")[0];
+    if (!prefix) continue;
+    if (targetPath.startsWith(prefix)) {
+      if (
+        !bestRule ||
+        prefix.length > bestRule.path.split("*")[0].length ||
+        (prefix.length === bestRule.path.split("*")[0].length && rule.type === "allow")
+      ) {
+        bestRule = rule;
+      }
+    }
+  }
+
+  if (bestRule && bestRule.type === "disallow") {
+    return { allowed: false, matchedRule: `Disallow: ${bestRule.path}` };
+  }
+  return { allowed: true };
+}
+
+export async function checkRobotsTxtPermission(
+  rawUrl: string,
+  signal?: AbortSignal
+): Promise<{ allowed: boolean; reason?: string }> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return { allowed: false, reason: "Invalid URL for robots.txt check." };
+  }
+  const origin = parsed.origin;
+  const cached = robotsTxtCache.get(origin);
+  if (cached && cached.expiresAt > Date.now()) {
+    if (!cached.rawText) return { allowed: true };
+    const verdict = parseRobotsTxtPolicy(cached.rawText, parsed.pathname);
+    return verdict.allowed
+      ? { allowed: true }
+      : { allowed: false, reason: `Blocked by robots.txt (${verdict.matchedRule}).` };
+  }
+
+  const robotsUrl = `${origin}/robots.txt`;
+  const check = await validatePublicHttpUrl(robotsUrl);
+  if (!check.allowed || !check.normalizedUrl) {
+    return { allowed: true };
+  }
+
+  try {
+    const resp = await fetchWithTimeout(check.normalizedUrl, { redirect: "follow" }, 2200, signal);
+    const rawText = resp.ok ? (await resp.text()).slice(0, 48000) : null;
+    if (robotsTxtCache.size >= 200) {
+      const oldest = robotsTxtCache.keys().next().value;
+      if (oldest) robotsTxtCache.delete(oldest);
+    }
+    robotsTxtCache.set(origin, {
+      expiresAt: Date.now() + ROBOTS_CACHE_TTL_MS,
+      rawText,
+    });
+    if (!rawText) return { allowed: true };
+    const verdict = parseRobotsTxtPolicy(rawText, parsed.pathname);
+    return verdict.allowed
+      ? { allowed: true }
+      : { allowed: false, reason: `Blocked by robots.txt (${verdict.matchedRule}).` };
+  } catch {
+    return { allowed: true };
+  }
+}
+
 export async function readPublicWebpage(
   rawUrl: string,
   signal?: AbortSignal
@@ -758,6 +940,7 @@ export async function readPublicWebpage(
       ok: false,
       url: rawUrl,
       reason: "Offline mode is active: external webpage requests are blocked.",
+      retrievedAt: Date.now(),
     };
   }
 
@@ -776,9 +959,20 @@ export async function readPublicWebpage(
         ok: false,
         url: rawUrl,
         reason: check.reason || "Blocked URL.",
+        retrievedAt: Date.now(),
       };
     }
     currentUrl = check.normalizedUrl;
+
+    const robots = await checkRobotsTxtPermission(currentUrl, signal);
+    if (!robots.allowed) {
+      return {
+        ok: false,
+        url: rawUrl,
+        reason: robots.reason || "Blocked by robots.txt policy on this host.",
+        retrievedAt: Date.now(),
+      };
+    }
 
     try {
       const resp = await fetchWithTimeout(
@@ -844,6 +1038,7 @@ export async function readPublicWebpage(
       headings: extracted.headings,
       publishedAt: dates.publishedAt,
       updatedAt: dates.updatedAt,
+      retrievedAt: Date.now(),
       wordCount: extracted.wordCount,
     };
 
@@ -1586,6 +1781,89 @@ async function searchConnectedBrave(
     }));
 }
 
+export async function searchGoogleCustomSearch(
+  query: string,
+  options?: {
+    signal?: AbortSignal;
+    start?: number;
+    num?: number;
+    dateRestrict?: string;
+    maxPages?: number;
+  }
+): Promise<WebSearchResult[]> {
+  if (isProviderInCooldown("google-search")) return [];
+  const rec = getIntegrationRecord("google_search");
+  if (rec && (!rec.enabled || !rec.permissions.readData)) return [];
+
+  const secret = getDecryptedSecret("google_search");
+  const apiKey = secret?.apiKey?.trim() || process.env.GOOGLE_SEARCH_API_KEY?.trim();
+  const cx = secret?.apiSecret?.trim() || process.env.GOOGLE_SEARCH_CX?.trim();
+  // Never assume Google Search API is free or usable without official API key + CX
+  if (!apiKey || !cx) return [];
+
+  const perPage = Math.max(1, Math.min(10, options?.num ?? 8));
+  const initialStart = Math.max(1, options?.start ?? 1);
+  const pagesToFetch = Math.max(1, Math.min(2, options?.maxPages ?? 1));
+  const retrievedAt = Date.now();
+  const results: WebSearchResult[] = [];
+
+  for (let p = 0; p < pagesToFetch; p++) {
+    const startIndex = initialStart + p * perPage;
+    if (startIndex > 91) break;
+    const url = new URL("https://www.googleapis.com/customsearch/v1");
+    url.searchParams.set("key", apiKey);
+    url.searchParams.set("cx", cx);
+    url.searchParams.set("q", query);
+    url.searchParams.set("num", String(perPage));
+    if (startIndex > 1) url.searchParams.set("start", String(startIndex));
+    if (options?.dateRestrict?.trim()) {
+      url.searchParams.set("dateRestrict", options.dateRestrict.trim());
+    }
+
+    const resp = await fetchWithTimeout(url.toString(), {}, 5000, options?.signal);
+    if (!resp.ok) {
+      markProviderRateLimited("google-search", resp.status);
+      if (results.length > 0) break;
+      throw new Error(`Google Search API HTTP ${resp.status}`);
+    }
+
+    const data = (await resp.json()) as {
+      items?: Array<{
+        title?: string;
+        link?: string;
+        snippet?: string;
+        pagemap?: {
+          metatags?: Array<Record<string, string | undefined>>;
+        };
+      }>;
+    };
+
+    const pageItems = (data.items ?? []).filter((r) => r.title && r.link);
+    for (const r of pageItems) {
+      const meta = r.pagemap?.metatags?.[0] ?? {};
+      const rawDate =
+        meta["article:published_time"] ||
+        meta["og:updated_time"] ||
+        meta.date ||
+        meta.pubdate ||
+        meta.publishdate;
+      const publishedAt = rawDate && /^\d{4}-\d{2}-\d{2}/.test(rawDate) ? rawDate.slice(0, 10) : undefined;
+      results.push({
+        title: sanitizeUntrustedWebText(r.title!),
+        url: r.link!,
+        snippet: sanitizeUntrustedWebText(r.snippet ?? "").slice(0, 280),
+        source: "Google Search",
+        publishedAt,
+        retrievedAt,
+      });
+    }
+
+    if (pageItems.length < perPage) break;
+  }
+
+  return results;
+}
+
 export function scoreSourceReliability(
   url: string,
   source: SearchSourceName
@@ -1642,6 +1920,13 @@ export function scoreSourceReliability(
       score: 82,
       tier: "Technical / Verified",
       reason: "Engineering repository, package registry, or technical Q&A source",
+    };
+  }
+  if (source === "Google Search") {
+    return {
+      score: 80,
+      tier: "Technical / Verified",
+      reason: "Official Google Custom Search API indexed web result",
     };
   }
   if (source === "Tavily" || source === "Brave" || source === "News") {
@@ -2405,6 +2690,10 @@ export interface PerformLiveSearchOptions {
   bypassCache?: boolean;
   readTopPages?: boolean;
   maxSubQueries?: number;
+  page?: number;
+  dateRestrict?: string;
+  maxGooglePages?: number;
+  forceOffline?: boolean;
 }
 
 export async function performLiveWebSearch(
@@ -2421,7 +2710,7 @@ export async function performLiveWebSearch(
   const language = detectQueryLanguage(query);
   const freshRequested = opts.bypassCache || isFreshSearchRequested(query);
 
-  if (getServerOperatingMode() === "offline") {
+  if (opts.forceOffline || getServerOperatingMode() === "offline") {
     return {
       query,
       intent,
@@ -2453,7 +2742,8 @@ export async function performLiveWebSearch(
     };
   }
 
-  const cacheKey = `${query.toLowerCase()}::${opts.readTopPages ? "deep" : "std"}`;
+  const pageNum = Math.max(1, opts.page ?? 1);
+  const cacheKey = `${query.toLowerCase()}::p${pageNum}::${opts.dateRestrict ?? ""}::${opts.readTopPages ? "deep" : "std"}`;
   if (!freshRequested) {
     const cached = searchCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
@@ -2486,7 +2776,18 @@ export async function performLiveWebSearch(
     tasks.push({ provider, subQuery, promise });
   };
 
-  // Run primary query across broad independent engines simultaneously
+  // Run primary query across official Google Custom Search + broad independent engines simultaneously
+  const googleStart = (pageNum - 1) * 8 + 1;
+  addTask(
+    "Google Search",
+    primaryQuery,
+    searchGoogleCustomSearch(primaryQuery, {
+      signal: opts.signal,
+      start: googleStart,
+      dateRestrict: opts.dateRestrict,
+      maxPages: opts.maxGooglePages ?? (opts.readTopPages ? 2 : 1),
+    })
+  );
   addTask(
     "Tavily",
     primaryQuery,
@@ -2668,6 +2969,7 @@ export async function performLiveWebSearch(
           );
           combined.push({
             ...item,
+            retrievedAt: item.retrievedAt ?? Date.now(),
             subQuery: meta.subQuery,
             reliabilityScore: rel.score,
             reliabilityTier: rel.tier,

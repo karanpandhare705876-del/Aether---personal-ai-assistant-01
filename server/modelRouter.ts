@@ -46,6 +46,7 @@ export interface ChatMessageInput {
   role: "user" | "assistant";
   content: string;
   attachments?: ChatAttachmentInput[];
+  deviceAutomation?: Record<string, unknown>;
 }
 
 export type RouterOperatingMode = "auto" | "online" | "offline";
