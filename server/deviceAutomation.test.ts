@@ -637,3 +637,170 @@ test("analyzeScreenContext extracts UI targets on normal screens and halts stric
   assert.match(blockedResult.securityGateReason || "", /OTP|CAPTCHA|security/i);
 });
 
+test("parseDeviceAutomationCommand and executeAetherBrainTurn handle 'Open ingarram and massage sagar jagat' and voice-typo messaging", async () => {
+  const cmd = parseDeviceAutomationCommand("Open ingarram and massage sagar jagat");
+  assert.ok(cmd);
+  assert.equal(cmd.isCommand, true);
+  assert.equal(cmd.appId, "instagram");
+  assert.equal(cmd.actionType, "prepare_message");
+  assert.equal(cmd.targetName, "Instagram");
+  assert.equal(cmd.recipientName, "sagar jagat");
+  assert.equal(cmd.messageText, undefined);
+  assert.equal(cmd.requiresConfirmation, true);
+  assert.equal(cmd.requiresDisambiguation, true);
+  assert.equal(cmd.executionStatus, "requires_user_action");
+  assert.equal(cmd.webUrl, "https://www.instagram.com/direct/inbox/");
+
+  const follow = parseDeviceAutomationCommand("say Hello bhai", {
+    history: [
+      { role: "user", content: "Open ingarram and massage sagar jagat" },
+      { role: "assistant", content: cmd.confirmationReply, deviceAutomation: cmd },
+    ],
+  });
+  assert.ok(follow);
+  assert.equal(follow.appId, "instagram");
+  assert.equal(follow.recipientName, "sagar jagat");
+  assert.equal(follow.messageText, "Hello bhai");
+  assert.equal(follow.executionStatus, "awaiting_confirmation");
+
+  const withBody = parseDeviceAutomationCommand(
+    "Open instagram and message Sagar Jagat saying Hello bro"
+  );
+  assert.ok(withBody);
+  assert.equal(withBody.appId, "instagram");
+  assert.equal(withBody.recipientName, "Sagar Jagat");
+  assert.equal(withBody.messageText, "Hello bro");
+
+  const dmHandle = parseDeviceAutomationCommand("Open Instagram and dm @sagar_jagat: Hey");
+  assert.ok(dmHandle);
+  assert.equal(dmHandle.actionType, "prepare_message");
+  assert.equal(dmHandle.recipientHandle, "sagar_jagat");
+  assert.equal(dmHandle.messageText, "Hey");
+
+  const directMsg = parseDeviceAutomationCommand("massage sagar jagat on ingarram");
+  assert.ok(directMsg);
+  assert.equal(directMsg.appId, "instagram");
+  assert.equal(directMsg.recipientName, "sagar jagat");
+
+  const hiMsg = parseDeviceAutomationCommand(
+    "ingarram open karo or Sagar jagtap ko masage Karo hi"
+  );
+  assert.ok(hiMsg);
+  assert.equal(hiMsg.appId, "instagram");
+  assert.equal(hiMsg.actionType, "prepare_message");
+  assert.equal(hiMsg.recipientName, "Sagar jagtap");
+  assert.equal(hiMsg.messageText, "hi");
+
+  const turn = await executeAetherBrainTurn({
+    messages: [{ role: "user", content: "Open ingarram and massage sagar jagat" }],
+    modelRouterPref: { mode: "auto", operatingMode: "offline" },
+    webSearch: false,
+  });
+  assert.equal(turn.ok, true);
+  assert.equal(turn.inferenceStatus, "deterministic");
+  assert.equal(turn.deviceAutomation?.appId, "instagram");
+  assert.equal(turn.deviceAutomation?.recipientName, "sagar jagat");
+  assert.equal(/I don't have enough verified information/i.test(turn.reply), false);
+  assert.match(turn.reply, /Instagram/i);
+  assert.match(turn.reply, /sagar jagat/i);
+});
+
+test("Jarvis routines and trusted contacts auto-resolve saved handles without disambiguation", async () => {
+  const { upsertTrustedContact, deleteTrustedContact } = await import("./trustedContacts.ts");
+  const saved = upsertTrustedContact({
+    name: "Sagar Jagtap",
+    appId: "instagram",
+    handle: "@sagar_jagtap_real",
+    autoTrust: true,
+  });
+  assert.equal(saved.ok, true);
+  if (!saved.ok) return;
+
+  try {
+    const resolved = parseDeviceAutomationCommand(
+      "ingarram open karo or Sagar jagtap ko masage Karo hi"
+    );
+    assert.ok(resolved);
+    assert.equal(resolved.appId, "instagram");
+    assert.equal(resolved.recipientHandle, "sagar_jagtap_real");
+    assert.equal(resolved.requiresDisambiguation, false);
+    assert.equal(resolved.messageText, "hi");
+  } finally {
+    deleteTrustedContact(saved.contact.id);
+  }
+
+  const morning = parseDeviceAutomationCommand("Good morning");
+  assert.ok(morning);
+  assert.equal(morning.targetName, "Good Morning Routine");
+  assert.equal(morning.steps?.length, 3);
+
+  const focus = parseDeviceAutomationCommand("Focus mode on karo");
+  assert.ok(focus);
+  assert.equal(focus.targetName, "Focus / Work Mode");
+  assert.equal(focus.steps?.length, 3);
+
+  const chill = parseDeviceAutomationCommand("chill mode");
+  assert.ok(chill);
+  assert.equal(chill.targetName, "Chill / Music Mode");
+  assert.equal(chill.steps?.length, 2);
+
+  const night = parseDeviceAutomationCommand("Good night jarvis");
+  assert.ok(night);
+  assert.equal(night.targetName, "Night Mode");
+  assert.equal(night.volumeDirection, "mute");
+  assert.equal(night.flashlightOn, false);
+});
+
+test("splitRecipientAndTrailingMessage splits trailing greetings and saved trusted-contact prefixes cleanly", async () => {
+  const noContact = parseDeviceAutomationCommand("Open ingarram and massage sagar jagat hi");
+  assert.ok(noContact);
+  assert.equal(noContact.appId, "instagram");
+  assert.equal(noContact.recipientName, "sagar jagat");
+  assert.equal(noContact.messageText, "hi");
+
+  const multiGreeting = parseDeviceAutomationCommand("Open instagram and message Sagar Jagat hello bro");
+  assert.ok(multiGreeting);
+  assert.equal(multiGreeting.recipientName, "Sagar Jagat");
+  assert.equal(multiGreeting.messageText, "hello bro");
+
+  const { upsertTrustedContact, deleteTrustedContact } = await import("./trustedContacts.ts");
+  const saved = upsertTrustedContact({
+    name: "Sagar Jagtap",
+    appId: "instagram",
+    handle: "@sagar_jagtap_official",
+    autoTrust: true,
+  });
+  assert.equal(saved.ok, true);
+  if (!saved.ok) return;
+  try {
+    const withPrefix = parseDeviceAutomationCommand(
+      "Open ingarram and massage sagar jagtap how are you doing"
+    );
+    assert.ok(withPrefix);
+    assert.equal(withPrefix.appId, "instagram");
+    assert.equal(withPrefix.recipientName, "Sagar Jagtap");
+    assert.equal(withPrefix.recipientHandle, "sagar_jagtap_official");
+    assert.equal(withPrefix.requiresDisambiguation, false);
+    assert.equal(withPrefix.messageText, "how are you doing");
+
+    const followSend = parseDeviceAutomationCommand("Sent massage", {
+      history: [
+        { role: "user", content: "Open ingarram and massage sagar jagtap how are you doing" },
+        {
+          role: "assistant",
+          content: withPrefix.confirmationReply,
+          deviceAutomation: withPrefix as unknown as Record<string, unknown>,
+        },
+      ],
+    });
+    assert.ok(followSend);
+    assert.equal(followSend.appId, "instagram");
+    assert.equal(followSend.recipientHandle, "sagar_jagtap_official");
+    assert.equal(followSend.messageText, "how are you doing");
+  } finally {
+    deleteTrustedContact(saved.contact.id);
+  }
+});
+
+
+

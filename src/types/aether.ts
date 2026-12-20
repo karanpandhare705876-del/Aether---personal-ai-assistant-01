@@ -887,6 +887,52 @@ export interface PluginLogEntry {
   timestamp: number;
 }
 
+export type CustomPluginMethod = "GET" | "POST" | "PUT";
+export type CustomPluginAuthType = "none" | "bearer" | "header";
+
+export interface CustomPluginTemplate {
+  id: string;
+  name: string;
+  category: "automation" | "messaging" | "api";
+  description: string;
+  method: CustomPluginMethod;
+  endpointPlaceholder: string;
+  authType: CustomPluginAuthType;
+  headerName?: string;
+  defaultPayload: string;
+}
+
+export interface CustomPluginItem {
+  id: string;
+  name: string;
+  description: string;
+  method: CustomPluginMethod;
+  endpointUrl: string;
+  authType: CustomPluginAuthType;
+  headerName?: string;
+  hasToken: boolean;
+  maskedToken?: string;
+  defaultPayload: string;
+  enabled: boolean;
+  runCount: number;
+  lastRunAt?: number;
+  lastStatus?: "ok" | "error" | "blocked";
+  lastStatusCode?: number;
+  lastLatencyMs?: number;
+  lastMessage?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CustomPluginRunResult {
+  ok: boolean;
+  statusCode?: number;
+  latencyMs: number;
+  preview: string;
+  error?: string;
+  plugin: CustomPluginItem;
+}
+
 export interface WebSearchResultItem {
   title: string;
   url: string;

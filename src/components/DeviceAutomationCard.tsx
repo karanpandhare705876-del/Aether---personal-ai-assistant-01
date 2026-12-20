@@ -10,12 +10,16 @@ import {
   FolderPlus,
   Gamepad2,
   Image as ImageIcon,
+  Laptop,
   Loader2,
   RotateCcw,
+  Send,
   ShieldAlert,
   Smartphone,
+  UserCheck,
   Wrench,
   XCircle,
+  Zap,
 } from "lucide-react";
 import type {
   AutomationStepStatus,
@@ -23,12 +27,20 @@ import type {
 } from "../types/aether";
 import {
   copyDraftToClipboard,
+  DIRECT_ACTION_CHANGED_EVENT,
   executeDeviceAutomation,
   executeDeviceAutomationAsync,
   getAndroidBridge,
   isAllowedSafeLaunchUrl,
+  loadDirectActionMode,
+  saveDirectActionMode,
   type MobileAutomationExecutionResult,
 } from "../utils/mobileAutomation";
+import { authFetch } from "../utils/apiClient";
+import {
+  DeviceBridgePanel,
+  type PairedDeviceItem,
+} from "./DeviceBridgePanel";
 
 interface DeviceAutomationCardProps {
   automation: DeviceAutomationActionMeta;
@@ -95,6 +107,152 @@ export const DeviceAutomationCard: React.FC<DeviceAutomationCardProps> = ({
   const [draftMessage, setDraftMessage] = useState(automation.messageText || "");
   const [copiedJustNow, setCopiedJustNow] = useState(false);
   const [asyncBusy, setAsyncBusy] = useState(false);
+  const [directMode, setDirectMode] = useState<boolean>(() => loadDirectActionMode());
+  const [trustSaveState, setTrustSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [trustSaveError, setTrustSaveError] = useState("");
+  const [bridgeOpen, setBridgeOpen] = useState(false);
+  const [pairedDevices, setPairedDevices] = useState<PairedDeviceItem[]>([]);
+  const [bridgeSendState, setBridgeSendState] = useState<string>("");
+
+  useEffect(() => {
+    const syncDirectMode = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ enabled?: boolean }>).detail;
+      if (typeof detail?.enabled === "boolean") {
+        setDirectMode(detail.enabled);
+      } else {
+        setDirectMode(loadDirectActionMode());
+      }
+    };
+    window.addEventListener(DIRECT_ACTION_CHANGED_EVENT, syncDirectMode);
+    return () => window.removeEventListener(DIRECT_ACTION_CHANGED_EVENT, syncDirectMode);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    authFetch("/api/bridge/devices")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { devices?: PairedDeviceItem[] } | null) => {
+        if (active && Array.isArray(data?.devices)) {
+          setPairedDevices(data.devices);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleToggleDirectMode = () => {
+    const next = !directMode;
+    setDirectMode(next);
+    saveDirectActionMode(next);
+  };
+
+  const handleSaveTrustedContact = async () => {
+    const name = automation.recipientName?.trim();
+    const handle = handleInput.trim();
+    const appId = automation.appId;
+    if (!name || !handle || !appId) return;
+    setTrustSaveState("saving");
+    setTrustSaveError("");
+    try {
+      const resp = await authFetch("/api/automation/contacts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, appId, handle, autoTrust: true }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; error?: string };
+      if (!resp.ok || !data.ok) {
+        setTrustSaveState("error");
+        setTrustSaveError(data.error || "Could not save contact.");
+        return;
+      }
+      setTrustSaveState("saved");
+      if (onUpdateAutomation) {
+        onUpdateAutomation({
+          ...automation,
+          recipientHandle: handle.replace(/^@/, ""),
+          requiresDisambiguation: false,
+          executionNote: `Saved! Future commands will auto-match @${handle.replace(/^@/, "")}.`,
+        });
+      }
+    } catch {
+      setTrustSaveState("error");
+      setTrustSaveError("Network error saving contact.");
+    }
+  };
+
+  const handleDispatchToDevice = async (device: PairedDeviceItem) => {
+    setBridgeSendState("Sending...");
+    try {
+      const targetUrl =
+        (automation.webUrl && /^https?:\/\//i.test(automation.webUrl)
+          ? automation.webUrl
+          : undefined) ||
+        (automation.deepLinkUrl && /^https?:\/\//i.test(automation.deepLinkUrl)
+          ? automation.deepLinkUrl
+          : undefined);
+      const isMsg =
+        automation.actionType === "prepare_message" ||
+        automation.actionType === "send_whatsapp_message" ||
+        automation.actionType === "send_sms" ||
+        automation.actionType === "send_email";
+      const actionType = isMsg
+        ? "prepare_message"
+        : targetUrl
+        ? "open_url"
+        : "open_app";
+      const payload = isMsg
+        ? {
+            appId: automation.appId || "instagram",
+            packageName: automation.packageName,
+            recipientName: automation.recipientName,
+            recipientHandle: handleInput.trim() || automation.recipientHandle,
+            messageText: draftMessage.trim() || automation.messageText,
+            targetUrl,
+          }
+        : targetUrl
+        ? { targetUrl, workflowLabel: automation.label }
+        : {
+            appId: automation.appId,
+            appName: automation.targetName,
+            packageName: automation.packageName,
+          };
+      const safetyRisk =
+        automation.safetyRisk === "confirm_delete" ||
+        automation.safetyRisk === "confirm_profile"
+          ? automation.safetyRisk
+          : "none";
+      const resp = await authFetch("/api/bridge/commands", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          deviceId: device.id,
+          actionType,
+          label: automation.label,
+          payload,
+          safetyRisk,
+        }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        error?: string;
+        command?: { status?: string };
+      };
+      if (!resp.ok || !data.ok) {
+        setBridgeSendState(data.error || "Failed to queue.");
+        return;
+      }
+      setBridgeSendState(
+        data.command?.status === "awaiting_approval"
+          ? `Paused for approval on ${device.name}`
+          : `Sent to ${device.name}!`
+      );
+      window.setTimeout(() => setBridgeSendState(""), 3500);
+    } catch {
+      setBridgeSendState("Network error.");
+    }
+  };
 
   useEffect(() => {
     setLocalState(null);
@@ -265,9 +423,16 @@ export const DeviceAutomationCard: React.FC<DeviceAutomationCardProps> = ({
         : "Android APK Action"
       : "Ready to Open";
 
+  const isMissingMessagePrompt =
+    automation.actionType === "prepare_message" &&
+    !automation.messageText &&
+    !draftMessage.trim() &&
+    (effectiveStatus === "requires_user_action" || effectiveStatus === "awaiting_confirmation");
+
   const isTerminal =
     effectiveStatus === "executed" ||
     (effectiveStatus === "requires_user_action" &&
+      !isMissingMessagePrompt &&
       automation.actionType !== "file_management") ||
     effectiveStatus === "cancelled";
 
@@ -302,12 +467,42 @@ export const DeviceAutomationCard: React.FC<DeviceAutomationCardProps> = ({
             {automation.label}
           </span>
         </div>
-        <span
-          data-testid="automation-status-badge"
-          className={`rounded-md px-2 py-0.5 text-[10px] font-mono border ${badgeClass}`}
-        >
-          {badgeLabel}
-        </span>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setBridgeOpen(true)}
+            title="Pair & send commands to your Android phone or Laptop agent"
+            className="inline-flex items-center gap-1 rounded-md border border-neutral-700 bg-black px-2 py-0.5 text-[10px] font-mono text-neutral-300 hover:border-sky-500/50 hover:text-sky-200 cursor-pointer"
+          >
+            <Laptop className="h-3 w-3" />
+            <span>
+              Devices{pairedDevices.length > 0 ? ` (${pairedDevices.length})` : ""}
+            </span>
+          </button>
+          {automation.safetyRisk !== "confirm_delete" &&
+            automation.safetyRisk !== "confirm_profile" && (
+              <button
+                type="button"
+                data-testid="direct-action-toggle"
+                onClick={handleToggleDirectMode}
+                title="Direct Mode skips repeated in-app confirmations and executes immediately. Deletions, profile changes, and login/OTP screens still pause for safety."
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-mono transition cursor-pointer ${
+                  directMode
+                    ? "border-emerald-500/50 bg-emerald-950/40 text-emerald-300 hover:bg-emerald-900/40"
+                    : "border-neutral-700 bg-black text-neutral-400 hover:border-sky-500/40 hover:text-neutral-200"
+                }`}
+              >
+                <Zap className="h-3 w-3" />
+                {directMode ? "Direct: ON" : "Direct: OFF"}
+              </button>
+            )}
+          <span
+            data-testid="automation-status-badge"
+            className={`rounded-md px-2 py-0.5 text-[10px] font-mono border ${badgeClass}`}
+          >
+            {badgeLabel}
+          </span>
+        </div>
       </div>
 
       {/* Selected Photo / Media Preview (Profile DP Update & Folder Organization) */}
@@ -378,17 +573,20 @@ export const DeviceAutomationCard: React.FC<DeviceAutomationCardProps> = ({
               )}
             </div>
           )}
-          {(automation.messageText || (automation.appId === "gmail" && effectiveStatus === "awaiting_confirmation")) && (
+          {(automation.messageText || isMissingMessagePrompt || (automation.appId === "gmail" && effectiveStatus === "awaiting_confirmation")) && (
             <div className="space-y-1">
-              <span className="text-neutral-400">Message Preview:</span>
+              <span className="text-neutral-400">
+                {isMissingMessagePrompt ? "Message to prepare:" : "Message Preview:"}
+              </span>
               {!compact &&
-              automation.requiresConfirmation &&
-              (effectiveStatus === "awaiting_confirmation" || effectiveStatus === "requires_user_action") ? (
+              (isMissingMessagePrompt ||
+                (automation.requiresConfirmation &&
+                  (effectiveStatus === "awaiting_confirmation" || effectiveStatus === "requires_user_action"))) ? (
                 <input
                   type="text"
                   value={draftMessage}
                   onChange={(e) => setDraftMessage(e.target.value)}
-                  placeholder="Enter message body..."
+                  placeholder="Type message text (e.g. hi)..."
                   aria-label="Edit automation message"
                   className="w-full rounded-md border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-white focus:border-sky-500 focus:outline-none"
                 />
@@ -397,6 +595,11 @@ export const DeviceAutomationCard: React.FC<DeviceAutomationCardProps> = ({
                   "{draftMessage || automation.messageText}"
                 </div>
               )}
+            </div>
+          )}
+          {trustSaveState === "saved" && !automation.requiresDisambiguation && (
+            <div className="text-[10px] text-emerald-300">
+              Saved! Future commands auto-match @{handleInput.trim().replace(/^@/, "") || automation.recipientHandle}.
             </div>
           )}
         </div>
@@ -442,22 +645,45 @@ export const DeviceAutomationCard: React.FC<DeviceAutomationCardProps> = ({
                   })}
                 </div>
               )}
-            <input
-              type="text"
-              value={handleInput}
-              onChange={(e) => {
-                setHandleInput(e.target.value);
-                setSelectedInboxAssist(false);
-              }}
-              placeholder={
-                automation.appId === "whatsapp"
-                  ? "Or enter exact phone number (+91...)"
-                  : automation.appId === "gmail"
-                  ? "Enter exact email address (e.g. rahul@gmail.com)"
-                  : "Or enter exact @username handle"
-              }
-              className="w-full rounded-md border border-neutral-700 bg-black px-2 py-1 text-[11px] text-white placeholder:text-neutral-500 focus:border-sky-500 focus:outline-none"
-            />
+            <div className="flex flex-col sm:flex-row gap-1.5">
+              <input
+                type="text"
+                value={handleInput}
+                onChange={(e) => {
+                  setHandleInput(e.target.value);
+                  setSelectedInboxAssist(false);
+                  if (trustSaveState !== "idle") setTrustSaveState("idle");
+                }}
+                placeholder={
+                  automation.appId === "whatsapp"
+                    ? "Or enter exact phone number (+91...)"
+                    : automation.appId === "gmail"
+                    ? "Enter exact email address (e.g. rahul@gmail.com)"
+                    : "Or enter exact @username handle"
+                }
+                className="flex-1 min-w-0 rounded-md border border-neutral-700 bg-black px-2 py-1 text-[11px] text-white placeholder:text-neutral-500 focus:border-sky-500 focus:outline-none"
+              />
+              {handleInput.trim() && automation.recipientName && (
+                <button
+                  type="button"
+                  disabled={trustSaveState === "saving"}
+                  onClick={handleSaveTrustedContact}
+                  className="inline-flex items-center justify-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-950/35 px-2.5 py-1 text-[11px] font-medium text-emerald-200 hover:bg-emerald-900/40 cursor-pointer shrink-0 disabled:opacity-60"
+                >
+                  <UserCheck className="h-3 w-3" />
+                  <span>
+                    {trustSaveState === "saving"
+                      ? "Saving..."
+                      : trustSaveState === "saved"
+                      ? "Saved & Trusted"
+                      : "Save & Trust"}
+                  </span>
+                </button>
+              )}
+            </div>
+            {trustSaveState === "error" && trustSaveError && (
+              <div className="text-[10px] text-rose-300">{trustSaveError}</div>
+            )}
           </div>
         )}
 
@@ -541,6 +767,11 @@ export const DeviceAutomationCard: React.FC<DeviceAutomationCardProps> = ({
         <div data-testid="automation-steps-list" className="space-y-1">
           {displaySteps.map((step, idx) => {
             const st = getStepBadgeMeta(step.status);
+            const safeStepUrl =
+              step.targetUrl && isAllowedSafeLaunchUrl(step.targetUrl)
+                ? step.targetUrl
+                : undefined;
+            const isInternalIdeRoute = Boolean(safeStepUrl?.startsWith("#chatbot"));
             return (
               <div
                 key={step.id}
@@ -562,9 +793,32 @@ export const DeviceAutomationCard: React.FC<DeviceAutomationCardProps> = ({
                   )}
                   <span className="text-neutral-200 truncate">{step.title}</span>
                 </div>
-                <span className={`rounded px-1.5 py-0.5 text-[9px] font-mono border shrink-0 ${st.cls}`}>
-                  {st.label}
-                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {safeStepUrl &&
+                    (isInternalIdeRoute ? (
+                      <button
+                        type="button"
+                        onClick={openIdeNow}
+                        className="inline-flex items-center gap-0.5 rounded border border-sky-500/40 bg-sky-950/35 px-1.5 py-0.5 text-[9px] font-mono text-sky-200 hover:bg-sky-900/40 cursor-pointer"
+                      >
+                        <Code2 className="h-2.5 w-2.5" />
+                        <span>Open</span>
+                      </button>
+                    ) : (
+                      <a
+                        href={safeStepUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-0.5 rounded border border-sky-500/40 bg-sky-950/35 px-1.5 py-0.5 text-[9px] font-mono text-sky-200 hover:bg-sky-900/40"
+                      >
+                        <ExternalLink className="h-2.5 w-2.5" />
+                        <span>Open</span>
+                      </a>
+                    ))}
+                  <span className={`rounded px-1.5 py-0.5 text-[9px] font-mono border shrink-0 ${st.cls}`}>
+                    {st.label}
+                  </span>
+                </div>
               </div>
             );
           })}
@@ -817,6 +1071,19 @@ export const DeviceAutomationCard: React.FC<DeviceAutomationCardProps> = ({
             </button>
           )}
 
+        {pairedDevices.length > 0 && effectiveStatus !== "cancelled" && (
+          <button
+            type="button"
+            onClick={() => void handleDispatchToDevice(pairedDevices[0])}
+            className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-950/30 px-2.5 py-1.5 text-[11px] text-sky-200 hover:bg-sky-900/40 cursor-pointer"
+          >
+            <Send className="h-3 w-3" />
+            <span>
+              {bridgeSendState || `Send to ${pairedDevices[0].name}`}
+            </span>
+          </button>
+        )}
+
         {androidBridge &&
           automation.requiresAccessibility &&
           !androidBridge.isAccessibilityEnabled?.() && (
@@ -829,6 +1096,11 @@ export const DeviceAutomationCard: React.FC<DeviceAutomationCardProps> = ({
             </button>
           )}
       </div>
+      <DeviceBridgePanel
+        open={bridgeOpen}
+        onClose={() => setBridgeOpen(false)}
+        onDevicesChanged={setPairedDevices}
+      />
     </div>
   );
 };

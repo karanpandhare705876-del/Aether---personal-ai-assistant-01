@@ -87,6 +87,33 @@ const RECENT_EXECUTION_TIMESTAMPS = new Map<string, number>();
 const EXECUTED_CONFIRMATION_KEYS = new Set<string>();
 const REPEAT_GUARD_MS = 2500;
 
+export const DIRECT_ACTION_STORAGE_KEY = "aether-direct-action-mode-v1";
+export const DIRECT_ACTION_CHANGED_EVENT = "aether-direct-action-changed";
+
+export function loadDirectActionMode(): boolean {
+  try {
+    if (typeof localStorage === "undefined") return false;
+    return localStorage.getItem(DIRECT_ACTION_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function saveDirectActionMode(enabled: boolean): void {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(DIRECT_ACTION_STORAGE_KEY, enabled ? "true" : "false");
+    }
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent(DIRECT_ACTION_CHANGED_EVENT, { detail: { enabled } })
+      );
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function clearAutomationExecutionHistory(): void {
   RECENT_EXECUTION_TIMESTAMPS.clear();
   EXECUTED_CONFIRMATION_KEYS.clear();
@@ -178,7 +205,11 @@ function buildEffectiveTargetUrl(
   const msg = resolvedMessage?.trim();
 
   if (cmd.appId === "instagram") {
-    if (handle && !handle.includes(" ") && cmd.actionType === "open_chat") {
+    if (
+      handle &&
+      !handle.includes(" ") &&
+      (cmd.actionType === "open_chat" || cmd.actionType === "prepare_message")
+    ) {
       return `https://www.instagram.com/${encodeURIComponent(handle.replace(/^@/, ""))}/`;
     }
     return cmd.webUrl || "https://www.instagram.com/direct/inbox/";
@@ -224,6 +255,7 @@ export function executeDeviceAutomation(
   cmd: DeviceAutomationActionMeta,
   options?: {
     userInitiated?: boolean;
+    directAction?: boolean;
     executionKey?: string;
     allowRepeat?: boolean;
     selectedHandle?: string;
@@ -232,7 +264,10 @@ export function executeDeviceAutomation(
     cancelled?: boolean;
   }
 ): MobileAutomationExecutionResult {
-  const userInitiated = Boolean(options?.userInitiated);
+  const isProtectedDestructive =
+    cmd.safetyRisk === "confirm_delete" || cmd.safetyRisk === "confirm_profile";
+  const allowDirect = Boolean(options?.directAction) && !isProtectedDestructive;
+  const userInitiated = Boolean(options?.userInitiated) || allowDirect;
   const bridge = getAndroidBridge();
   const runtimeUsed: "android_native" | "web_browser" = bridge
     ? "android_native"
@@ -355,6 +390,7 @@ export function executeDeviceAutomation(
   // Disambiguation check when user clicks Confirm without choosing handle OR inbox-search option
   if (
     userInitiated &&
+    !allowDirect &&
     cmd.requiresDisambiguation &&
     !effectiveHandle &&
     !options?.allowInboxFallback
@@ -511,13 +547,32 @@ export function executeDeviceAutomation(
       let launchedApp = false;
       for (let i = 0; i < clonedSteps.length; i += 1) {
         const step = clonedSteps[i];
-        if (step.actionKind === "open_app") {
-          const ok = cmd.packageName
-            ? Boolean(bridge.launchApp?.(cmd.packageName, cmd.webUrl ?? ""))
+        if (step.actionKind === "native_hardware" && step.accessibilityAction) {
+          let ok = false;
+          if (step.accessibilityAction === "volume:mute") {
+            ok = Boolean(bridge.adjustVolume?.("mute"));
+          } else if (step.accessibilityAction === "volume:unmute") {
+            ok = Boolean(bridge.adjustVolume?.("unmute"));
+          } else if (step.accessibilityAction === "flashlight:off") {
+            ok = Boolean(bridge.toggleFlashlight?.(false));
+          } else if (step.accessibilityAction === "flashlight:on") {
+            ok = Boolean(bridge.toggleFlashlight?.(true));
+          }
+          step.status = ok ? "completed" : "requires_user_action";
+          step.detail = ok
+            ? `Executed ${step.title} on Android.`
+            : "Hardware action unavailable on this device.";
+        } else if (step.actionKind === "open_app") {
+          const isInternalRoute = Boolean(step.targetUrl?.startsWith("#chatbot"));
+          const stepPkg = step.packageName || (isInternalRoute ? undefined : cmd.packageName);
+          const ok = stepPkg
+            ? Boolean(bridge.launchApp?.(stepPkg, step.targetUrl || cmd.webUrl || ""))
+            : step.targetUrl && isAllowedSafeLaunchUrl(step.targetUrl)
+            ? Boolean(bridge.openUrl?.(step.targetUrl))
             : Boolean(bridge.launchAppByLabel?.(cmd.targetName));
           if (!ok) {
             step.status = "failed";
-            step.detail = `${cmd.targetName} is not installed or could not be opened on this device.`;
+            step.detail = `${step.title} could not be opened on this device.`;
             return {
               status: "failed",
               note: `Step "${step.title}" failed — stopped remaining steps cleanly.`,
@@ -564,7 +619,62 @@ export function executeDeviceAutomation(
           step.status = "completed";
         } else if (step.actionKind === "send_message") {
           if (isMessagingSend) {
-            // Honest handoff: never fake autonomous delivery inside encrypted/third-party DMs
+            if (allowDirect && bridge.isAccessibilityEnabled?.()) {
+              let hasGate = false;
+              if (typeof bridge.dumpScreenHierarchy === "function") {
+                try {
+                  const parsed = JSON.parse(bridge.dumpScreenHierarchy()) as {
+                    hasPasswordField?: boolean;
+                    hasOtpOrCaptcha?: boolean;
+                    hasSensitiveGate?: boolean;
+                  };
+                  hasGate = Boolean(
+                    parsed.hasPasswordField || parsed.hasOtpOrCaptcha || parsed.hasSensitiveGate
+                  );
+                } catch {
+                  hasGate = false;
+                }
+              }
+              if (!hasGate) {
+                const typed = effectiveMessage
+                  ? Boolean(
+                      bridge.performAccessibilityAction?.(
+                        "type_into",
+                        `Message::${effectiveMessage}`
+                      )
+                    )
+                  : false;
+                const tappedSend = typed
+                  ? Boolean(bridge.performAccessibilityAction?.("click_text", "Send"))
+                  : false;
+                if (typed && tappedSend) {
+                  step.status = "completed";
+                  step.detail = `Direct Action typed "${effectiveMessage}" and tapped Send inside ${cmd.targetName}.`;
+                  return markConfirmedExecution({
+                    status: "executed",
+                    copiedDraft,
+                    resolvedHandle: effectiveHandle,
+                    resolvedMessage: effectiveMessage,
+                    note: `Direct Action executed: typed & sent message inside ${cmd.targetName}.`,
+                    runtimeUsed,
+                    steps: clonedSteps,
+                  });
+                }
+              } else {
+                step.status = "requires_user_action";
+                step.detail = "Paused at login, OTP, or security gate for safety.";
+                return markConfirmedExecution({
+                  status: "requires_user_action",
+                  copiedDraft,
+                  resolvedHandle: effectiveHandle,
+                  resolvedMessage: effectiveMessage,
+                  note: `Login/OTP/CAPTCHA detected in ${cmd.targetName} — complete it manually for safety.`,
+                  runtimeUsed,
+                  steps: clonedSteps,
+                });
+              }
+            }
+            // Honest handoff when Accessibility auto-send isn't available or layout didn't expose Send
             step.status = "requires_user_action";
             step.detail = copiedDraft
               ? "Draft copied to clipboard. Tap Send inside the opened app to deliver."

@@ -1095,7 +1095,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
 
   const openChatContextMenuAt = (convId: string, clientX: number, clientY: number) => {
     const menuWidth = 248;
-    const menuHeight = 328;
+    const menuHeight = 296;
     const vw = typeof window !== "undefined" ? window.innerWidth : 390;
     const vh = typeof window !== "undefined" ? window.innerHeight : 844;
     const x = Math.max(12, Math.min(vw - menuWidth - 12, clientX - 24));
@@ -2248,11 +2248,28 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
             <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
-                onClick={() => setSidebarOpen(true)}
-                aria-label="Open sidebar"
-                className="md:hidden shrink-0 min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-neutral-800 bg-black text-neutral-200 hover:text-white cursor-pointer"
+                onClick={() => setSidebarOpen((prev) => !prev)}
+                data-testid="module-sidebar-toggle-btn"
+                aria-label="Toggle workspace sidebar"
+                title={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
+                className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border transition-colors cursor-pointer ${
+                  sidebarOpen
+                    ? "border-sky-400/60 bg-sky-500/15 text-white"
+                    : "border-white/10 bg-[#1b1b1f] text-white hover:border-white/25 hover:bg-[#25252b]"
+                }`}
               >
-                <PanelLeft className="h-4 w-4" />
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.4"
+                  strokeLinecap="round"
+                  className="h-5 w-5"
+                  aria-hidden="true"
+                >
+                  <line x1="4" y1="9" x2="20" y2="9" />
+                  <line x1="4" y1="15" x2="14" y2="15" />
+                </svg>
               </button>
               <h1 className="font-display text-sm sm:text-base font-semibold text-white truncate">
                 {workspaceTab === "ide"
@@ -2509,18 +2526,6 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                 {(
                   [
                     {
-                      id: "acquisition" as const,
-                      label: "Knowledge & Datasets",
-                      desc: "Ingest user-owned datasets, build offline SQLite FTS5 + vector RAG indexes, and export SFT splits.",
-                      icon: Download,
-                    },
-                    {
-                      id: "cognitive" as const,
-                      label: "Cognitive OS & Agents",
-                      desc: "Capability registry, 12 specialist agents, goals, Knowledge Graph, Simulation Lab, & security.",
-                      icon: Brain,
-                    },
-                    {
                       id: "integrations" as const,
                       label: "Plugins & APIs",
                       desc: "Connect AI providers, developer tools, and read-only exchange APIs.",
@@ -2531,30 +2536,6 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                       label: "AI Models & Router",
                       desc: "Switch routed providers, speed bias, and active model locks.",
                       icon: Cpu,
-                    },
-                    {
-                      id: "ide" as const,
-                      label: "MASTER IDE",
-                      desc: "Open the integrated workspace editor and coding agent.",
-                      icon: Code2,
-                    },
-                    {
-                      id: "intelligence" as const,
-                      label: "Intelligence Lab",
-                      desc: "Configure reasoning pipelines, memory tests, and experiments.",
-                      icon: Sparkles,
-                    },
-                    {
-                      id: "datacenter" as const,
-                      label: "Data & Profile",
-                      desc: "Manage profile preferences, feedback logs, and backups.",
-                      icon: Database,
-                    },
-                    {
-                      id: "hub" as const,
-                      label: "Workspace Hub",
-                      desc: "Access workflows, tasks, notifications, and automations.",
-                      icon: Boxes,
                     },
                   ] as const
                 ).map((opt) => {
@@ -2595,24 +2576,6 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                     </div>
                     <p className="mt-1 text-xs text-neutral-400 leading-relaxed">
                       Tune AERIS, AETHER, Mikasa, Hinata, and Itachi voices, pitch, speed, and TTS provider.
-                    </p>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setMemoryOpen(true)}
-                  className="flex items-start gap-3 rounded-2xl border border-neutral-800 bg-[#09090b] p-4 text-left hover:border-emerald-500/50 hover:bg-[#081511] transition-colors cursor-pointer"
-                >
-                  <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 shrink-0">
-                    <ShieldCheck className="h-5 w-5" />
-                  </span>
-                  <div className="min-w-0">
-                    <div className="font-display text-sm font-semibold text-white">
-                      Memory Quick View ({memoryPrefs.notes.length})
-                    </div>
-                    <p className="mt-1 text-xs text-neutral-400 leading-relaxed">
-                      Inspect, edit, or prune shared 10-layer memories and custom instructions.
                     </p>
                   </div>
                 </button>
@@ -3398,28 +3361,6 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
             >
               {chatContextMenu.subview === "main" ? (
                 <div className="space-y-0.5 text-[14px]">
-                  <div className="truncate px-3.5 py-2 text-[13px] font-medium text-neutral-400 border-b border-white/10 mb-1">
-                    {targetConv.title}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const transcript = targetConv.messages
-                        .map((m) => `${m.role === "user" ? "User" : "AERIS"}: ${m.content}`)
-                        .join("\n\n");
-                      setChatContextMenu(null);
-                      setShareTarget({
-                        text: transcript || targetConv.title,
-                        roleLabel: targetConv.title,
-                      });
-                    }}
-                    className="flex w-full items-center gap-3.5 rounded-2xl px-3.5 py-2.5 text-left font-medium text-neutral-100 hover:bg-white/10 transition-colors cursor-pointer"
-                  >
-                    <Share2 className="h-4 w-4 text-neutral-200 shrink-0" />
-                    <span>Share</span>
-                  </button>
-
                   <button
                     type="button"
                     onClick={() => {
@@ -3430,66 +3371,6 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                   >
                     <Pin className="h-4 w-4 text-neutral-200 shrink-0" />
                     <span>{targetConv.pinned ? "Unpin" : "Pin"}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onToggleLockConversation(targetConv.id);
-                      setChatContextMenu(null);
-                    }}
-                    className="flex w-full items-center gap-3.5 rounded-2xl px-3.5 py-2.5 text-left font-medium text-neutral-100 hover:bg-white/10 transition-colors cursor-pointer"
-                  >
-                    <Lock className="h-4 w-4 text-neutral-200 shrink-0" />
-                    <span>{targetConv.locked ? "Unlock chat" : "Lock chat"}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setChatContextMenu((prev) =>
-                        prev ? { ...prev, subview: "projects", lockedNotice: false } : null
-                      )
-                    }
-                    className="flex w-full items-center justify-between rounded-2xl px-3.5 py-2.5 text-left font-medium text-neutral-100 hover:bg-white/10 transition-colors cursor-pointer"
-                  >
-                    <span className="flex items-center gap-3.5">
-                      <FolderPlus className="h-4 w-4 text-neutral-200 shrink-0" />
-                      <span>Add to project</span>
-                    </span>
-                    <ChevronRight className="h-4 w-4 text-neutral-400 shrink-0" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (targetConv.id !== activeConversation?.id) {
-                        onSelectConversation(targetConv.id);
-                      }
-                      setChatContextMenu(null);
-                      setUploadedFilesModalOpen(true);
-                    }}
-                    className="flex w-full items-center gap-3.5 rounded-2xl px-3.5 py-2.5 text-left font-medium text-neutral-100 hover:bg-white/10 transition-colors cursor-pointer"
-                  >
-                    <Paperclip className="h-4 w-4 text-neutral-200 shrink-0" />
-                    <span>Uploaded files</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (targetConv.id !== activeConversation?.id) {
-                        onSelectConversation(targetConv.id);
-                      }
-                      setWorkspaceTab("chat");
-                      setChatContextMenu(null);
-                      setFindInChatOpen(true);
-                      window.setTimeout(() => findInChatInputRef.current?.focus(), 60);
-                    }}
-                    className="flex w-full items-center gap-3.5 rounded-2xl px-3.5 py-2.5 text-left font-medium text-neutral-100 hover:bg-white/10 transition-colors cursor-pointer"
-                  >
-                    <Search className="h-4 w-4 text-neutral-200 shrink-0" />
-                    <span>Find in chat</span>
                   </button>
 
                   <button
@@ -3507,6 +3388,22 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
 
                   <button
                     type="button"
+                    onClick={() =>
+                      setChatContextMenu((prev) =>
+                        prev ? { ...prev, subview: "projects", lockedNotice: false } : null
+                      )
+                    }
+                    className="flex w-full items-center justify-between rounded-2xl px-3.5 py-2.5 text-left font-medium text-neutral-100 hover:bg-white/10 transition-colors cursor-pointer"
+                  >
+                    <span className="flex items-center gap-3.5">
+                      <FolderPlus className="h-4 w-4 text-neutral-200 shrink-0" />
+                      <span>Add to project</span>
+                    </span>
+                    <ChevronRight className="h-4 w-4 text-neutral-300 shrink-0" />
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => {
                       onToggleArchiveConversation(targetConv.id);
                       setChatContextMenu(null);
@@ -3515,6 +3412,18 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                   >
                     <Archive className="h-4 w-4 text-neutral-200 shrink-0" />
                     <span>{targetConv.archived ? "Unarchive" : "Archive"}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleLockConversation(targetConv.id);
+                      setChatContextMenu(null);
+                    }}
+                    className="flex w-full items-center gap-3.5 rounded-2xl px-3.5 py-2.5 text-left font-medium text-neutral-100 hover:bg-white/10 transition-colors cursor-pointer"
+                  >
+                    <Lock className="h-4 w-4 text-neutral-200 shrink-0" />
+                    <span>{targetConv.locked ? "Unlock chat" : "Lock chat"}</span>
                   </button>
 
                   <button

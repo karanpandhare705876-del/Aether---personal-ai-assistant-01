@@ -574,3 +574,167 @@ test("executeDeviceAutomationAsync handles screen analysis, IDE verify-fix, and 
   }
 });
 
+test("executeDeviceAutomation Direct Action Mode executes Android message send without repeated prompts while halting on delete and OTP gates", () => {
+  const calls: string[] = [];
+  let hasOtp = false;
+  installMockWindow({
+    androidBridge: {
+      launchApp: () => {
+        calls.push("launchApp");
+        return true;
+      },
+      openUrl: () => {
+        calls.push("openUrl");
+        return true;
+      },
+      isAccessibilityEnabled: () => true,
+      dumpScreenHierarchy: () => JSON.stringify({ hasOtpOrCaptcha: hasOtp }),
+      performAccessibilityAction: (action, target) => {
+        calls.push(`${action}:${target}`);
+        return true;
+      },
+    },
+  });
+
+  try {
+    const msgCmd: DeviceAutomationActionMeta = {
+      isCommand: true,
+      workflowId: "wf-direct-ig",
+      appId: "instagram",
+      actionType: "prepare_message",
+      targetName: "Instagram",
+      label: "Instagram -> Sagar jagtap",
+      packageName: "com.instagram.android",
+      webUrl: "https://www.instagram.com/direct/inbox/",
+      recipientName: "Sagar jagtap",
+      messageText: "hi",
+      requiresConfirmation: true,
+      requiresDisambiguation: true,
+      supportsWeb: true,
+      supportsAndroidNative: true,
+      steps: [
+        { id: "d1", code: "OPEN_APP", title: "Open Instagram", actionKind: "open_app", status: "pending" },
+        { id: "d2", code: "OPEN_MESSAGES", title: "Direct Messages", actionKind: "open_messages", status: "pending" },
+        { id: "d3", code: "SEND_MESSAGE", title: "Send DM", actionKind: "send_message", status: "pending" },
+      ],
+    };
+
+    // 1. Direct Action OFF still gates confirmation
+    const gated = executeDeviceAutomation(msgCmd, { executionKey: "direct-off" });
+    assert.equal(gated.status, "awaiting_confirmation");
+
+    // 2. Direct Action ON executes end-to-end on Android when no security gate is present
+    const sent = executeDeviceAutomation(msgCmd, {
+      directAction: true,
+      executionKey: "direct-on",
+    });
+    assert.equal(sent.status, "executed");
+    assert.ok(calls.includes("type_into:Message::hi"));
+    assert.ok(calls.includes("click_text:Send"));
+
+    // 3. Direct Action ON still pauses when OTP/login gate is detected
+    hasOtp = true;
+    const otpPaused = executeDeviceAutomation(
+      { ...msgCmd, workflowId: "wf-direct-otp" },
+      { directAction: true, executionKey: "direct-otp" }
+    );
+    assert.equal(otpPaused.status, "requires_user_action");
+
+    // 4. Direct Action ON NEVER bypasses confirm_delete
+    const delBlocked = executeDeviceAutomation(
+      {
+        isCommand: true,
+        workflowId: "wf-direct-del",
+        actionType: "file_management",
+        safetyRisk: "confirm_delete",
+        targetName: "Photos",
+        label: "Delete Photos",
+        requiresConfirmation: true,
+        supportsWeb: true,
+        supportsAndroidNative: false,
+      },
+      { directAction: true, executionKey: "direct-del" }
+    );
+    assert.equal(delBlocked.status, "awaiting_confirmation");
+  } finally {
+    clearAutomationExecutionHistory();
+    uninstallMockGlobals();
+  }
+});
+
+test("executeDeviceAutomation runs multi-step Jarvis routines (hardware volume/flashlight + app launches) on Android", () => {
+  const calls: string[] = [];
+  installMockWindow({
+    androidBridge: {
+      toggleFlashlight: (on) => {
+        calls.push(`flash:${on}`);
+        return true;
+      },
+      adjustVolume: (dir) => {
+        calls.push(`vol:${dir}`);
+        return true;
+      },
+      launchApp: (pkg) => {
+        calls.push(`launch:${pkg}`);
+        return true;
+      },
+      openUrl: (url) => {
+        calls.push(`url:${url}`);
+        return true;
+      },
+    },
+  });
+
+  try {
+    const focusRes = executeDeviceAutomation(
+      {
+        isCommand: true,
+        workflowId: "wf-jarvis-focus",
+        appId: "vscode",
+        actionType: "open_app",
+        targetName: "Focus / Work Mode",
+        label: "Jarvis Routine: Focus Mode",
+        webUrl: "https://github.com/",
+        requiresConfirmation: false,
+        supportsWeb: true,
+        supportsAndroidNative: true,
+        steps: [
+          {
+            id: "f1",
+            code: "MUTE_VOLUME",
+            title: "Mute volume",
+            actionKind: "native_hardware",
+            accessibilityAction: "volume:mute",
+            status: "pending",
+          },
+          {
+            id: "f2",
+            code: "OPEN_IDE",
+            title: "Open IDE",
+            actionKind: "open_app",
+            targetUrl: "#chatbot/ide",
+            status: "pending",
+          },
+          {
+            id: "f3",
+            code: "OPEN_GITHUB",
+            title: "Open GitHub",
+            actionKind: "open_app",
+            targetUrl: "https://github.com/",
+            packageName: "com.github.android",
+            status: "pending",
+          },
+        ],
+      },
+      { executionKey: "jarvis-focus-1" }
+    );
+    assert.equal(focusRes.status, "executed");
+    assert.deepEqual(calls, ["vol:mute", "url:#chatbot/ide", "launch:com.github.android"]);
+  } finally {
+    clearAutomationExecutionHistory();
+    uninstallMockGlobals();
+  }
+});
+
+
+

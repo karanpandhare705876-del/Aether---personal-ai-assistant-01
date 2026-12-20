@@ -214,13 +214,55 @@ function decryptBundle(enc: {
   }
 }
 
-function maskKey(key: string): string {
+export function encryptSecretText(plain: string): {
+  iv: string;
+  tag: string;
+  cipher: string;
+} {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", VAULT_KEY, iv);
+  const encrypted = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return {
+    iv: iv.toString("base64"),
+    tag: tag.toString("base64"),
+    cipher: encrypted.toString("base64"),
+  };
+}
+
+export function decryptSecretText(enc: {
+  iv: string;
+  tag: string;
+  cipher: string;
+}): string | null {
+  try {
+    const decipher = crypto.createDecipheriv(
+      "aes-256-gcm",
+      VAULT_KEY,
+      Buffer.from(enc.iv, "base64")
+    );
+    decipher.setAuthTag(Buffer.from(enc.tag, "base64"));
+    const decrypted = Buffer.concat([
+      decipher.update(Buffer.from(enc.cipher, "base64")),
+      decipher.final(),
+    ]);
+    return decrypted.toString("utf8");
+  } catch {
+    return null;
+  }
+}
+
+export function redactTextSecrets(text: string): string {
+  return redactSecrets(text);
+}
+
+export function maskKey(key: string): string {
   const t = key.trim();
   if (t.length <= 6) return "••••••";
   return `${t.slice(0, 3)}••••${t.slice(-4)}`;
 }
 
-function isPrivateOrLoopbackHost(hostname: string): boolean {
+export function isPrivateOrLoopbackHost(hostname: string): boolean {
   const lower = hostname.toLowerCase();
   if (
     lower === "localhost" ||
@@ -238,10 +280,14 @@ function isPrivateOrLoopbackHost(hostname: string): boolean {
     if (parts[0] === 169 && parts[1] === 254) return true;
     if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
     if (parts[0] === 192 && parts[1] === 168) return true;
+    if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true;
   }
   if (
     ipType === 6 &&
-    (lower.startsWith("fc") || lower.startsWith("fd") || lower.startsWith("fe80"))
+    (lower.startsWith("fc") ||
+      lower.startsWith("fd") ||
+      lower.startsWith("fe80") ||
+      lower.startsWith("::ffff:"))
   ) {
     return true;
   }
@@ -656,6 +702,13 @@ function saveVaultToDisk(): void {
   }
 }
 
+const OPTIONAL_KEY_PROVIDERS = new Set<IntegrationProviderId>([
+  "ollama",
+  "llama_cpp",
+  "opensource_llm",
+  "custom_api",
+]);
+
 (function loadVaultFromDisk(): void {
   try {
     if (!fs.existsSync(VAULT_STORE_FILE)) return;
@@ -675,12 +728,17 @@ function saveVaultToDisk(): void {
         });
         continue;
       }
-      const canDecrypt = saved.encryptedSecret
-        ? Boolean(decryptBundle(saved.encryptedSecret))
-        : true;
+      const hasSecretBlob = Boolean(saved.encryptedSecret);
+      const canDecrypt = hasSecretBlob
+        ? Boolean(decryptBundle(saved.encryptedSecret!))
+        : false;
+      const needsKey = !OPTIONAL_KEY_PROVIDERS.has(saved.id);
+      const hasValidConnection = needsKey
+        ? canDecrypt && Boolean(saved.connected)
+        : (!hasSecretBlob || canDecrypt) && Boolean(saved.connected);
       vaultMap.set(saved.id, {
         ...def,
-        connected: canDecrypt ? Boolean(saved.connected) : false,
+        connected: hasValidConnection,
         enabled: typeof saved.enabled === "boolean" ? saved.enabled : def.enabled,
         encryptedSecret: canDecrypt ? saved.encryptedSecret : undefined,
         maskedKey: canDecrypt ? saved.maskedKey : undefined,
@@ -691,10 +749,10 @@ function saveVaultToDisk(): void {
             ? saved.availableModels
             : def.availableModels,
         permissions: { ...def.permissions, ...(saved.permissions ?? {}) },
-        lastTestedAt: saved.lastTestedAt,
-        lastTestStatus: saved.lastTestStatus,
-        lastTestMessage: saved.lastTestMessage,
-        lastLatencyMs: saved.lastLatencyMs,
+        lastTestedAt: hasValidConnection ? saved.lastTestedAt : undefined,
+        lastTestStatus: hasValidConnection ? saved.lastTestStatus : "untested",
+        lastTestMessage: hasValidConnection ? saved.lastTestMessage : undefined,
+        lastLatencyMs: hasValidConnection ? saved.lastLatencyMs : undefined,
         usageCount: typeof saved.usageCount === "number" ? saved.usageCount : 0,
         updatedAt: saved.updatedAt || def.updatedAt,
       });
@@ -708,9 +766,15 @@ export function listIntegrations(): PublicIntegrationView[] {
   return [...vaultMap.values()].map((rec) => {
     const envVal = ENV_KEY_LOOKUP[rec.id]?.();
     const hasEnv = Boolean(envVal);
+    const hasStoredSecret = Boolean(rec.encryptedSecret && decryptBundle(rec.encryptedSecret));
     const managedByServer =
       rec.id === "gemini" || (hasEnv && !rec.encryptedSecret);
-    const isConnected = rec.id === "gemini" ? hasEnv : rec.connected || hasEnv;
+    const isConnected =
+      rec.id === "gemini"
+        ? hasEnv
+        : OPTIONAL_KEY_PROVIDERS.has(rec.id)
+        ? rec.connected || hasEnv
+        : hasEnv || (rec.connected && hasStoredSecret);
 
     let connectionStatus: IntegrationConnectionStatus = "connected";
     let statusDetail: string | undefined;

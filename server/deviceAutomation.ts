@@ -1,4 +1,5 @@
 import { detectTextLanguage, type SupportedLanguageCode } from "./languageEngine.ts";
+import { findTrustedContact } from "./trustedContacts.ts";
 
 export type DeviceAutomationActionType =
   | "open_app"
@@ -222,7 +223,7 @@ export const KNOWN_MOBILE_APPS: KnownAppEntry[] = [
   {
     id: "instagram",
     name: "Instagram",
-    aliases: ["instagram", "insta", "ig", "ingarram", "instgram", "instagrm"],
+    aliases: ["instagram", "insta", "ig", "ingarram", "engarram", "instgram", "instagrm", "instagarm", "intagram", "instragram"],
     packageName: "com.instagram.android",
     webUrl: "https://www.instagram.com/",
     messagesUrl: "https://www.instagram.com/direct/inbox/",
@@ -769,14 +770,24 @@ function buildMessagingWorkflow(params: {
   const rawMessage = params.messageText?.trim() || undefined;
   const cleanSubject = params.subjectText?.trim() || undefined;
 
+  const savedTrusted =
+    !params.recipientHandleOverride && recipientName
+      ? findTrustedContact(params.appId, recipientName)
+      : null;
+
   const explicitHandle =
     params.recipientHandleOverride?.trim() ||
+    savedTrusted?.handle ||
     (recipientName?.startsWith("@") ? recipientName : undefined);
 
   let phoneNumber: string | undefined;
   if (recipientName) {
     const validNum = normalizeValidPhoneNumber(recipientName);
     if (validNum) phoneNumber = validNum;
+  }
+  if (!phoneNumber && savedTrusted?.handle) {
+    const savedNum = normalizeValidPhoneNumber(savedTrusted.handle);
+    if (savedNum) phoneNumber = savedNum;
   }
 
   const disambiguation =
@@ -840,7 +851,12 @@ function buildMessagingWorkflow(params: {
         "Telegram opens the chat and copies your message draft to clipboard so you can verify & send inside Telegram.";
     }
   } else if (params.appId === "gmail") {
-    const toEmail = recipientName && isSafeEmailAddress(recipientName) ? recipientName : "";
+    const toEmail =
+      savedTrusted?.handle && isSafeEmailAddress(savedTrusted.handle)
+        ? savedTrusted.handle
+        : recipientName && isSafeEmailAddress(recipientName)
+        ? recipientName
+        : "";
     const mailParams: string[] = [];
     if (cleanSubject) mailParams.push(`subject=${encodeURIComponent(cleanSubject)}`);
     if (rawMessage) mailParams.push(`body=${encodeURIComponent(rawMessage)}`);
@@ -1609,6 +1625,31 @@ function tryParseFollowUpAutomation(
 
   if (!prev) return null;
 
+  // 1a. Voice/text send confirmation follow-up (e.g. "sent massage", "send message", "bhej do", "send it")
+  if (
+    (prev.actionType === "prepare_message" ||
+      prev.actionType === "send_whatsapp_message" ||
+      prev.actionType === "send_sms" ||
+      prev.actionType === "send_email") &&
+    /^(?:yes\s+|haan?\s+|ha\s+|ok\s+|okay\s+|please\s+)?(?:send|sent|bhej(?:o|do)?|kar\s*do)(?:\s+(?:the\s+)?(?:message|massage|masage|messege|mesage|msg|dm|it|now|karo|kar\s*do|bhej\s*do|plz))?[.!?]*$/i.test(
+      lower
+    )
+  ) {
+    const appId =
+      (prev.appId as "instagram" | "whatsapp" | "telegram" | "gmail" | "sms" | "phone") ||
+      "instagram";
+    return buildMessagingWorkflow({
+      workflowId: prev.workflowId,
+      appId,
+      lang,
+      intentMode: "prepare_message",
+      recipientRaw: prev.recipientName || prev.recipientHandle,
+      recipientHandleOverride: prev.recipientHandle,
+      subjectText: prev.subjectText,
+      messageText: prev.messageText,
+    });
+  }
+
   // 1b. Attachment continuation for waiting profile_update or file_management
   if (attachments && attachments.length > 0 && (prev.actionType === "profile_update" || prev.actionType === "file_management")) {
     if (prev.actionType === "profile_update") {
@@ -1723,14 +1764,19 @@ function tryParseFollowUpAutomation(
     });
   }
 
-  // Whole message override: "change message to Hi bro" / "message Hi bro kar do"
+  // Whole message override: "change message to Hi bro" / "message Hi bro kar do" / "say Hi bro"
   const setMsgMatch =
     trimmed.match(
-      /^(?:change|update|set|edit)\s+(?:the\s+)?(?:message|msg|text|draft)\s+(?:to|as)\s+["']?(.{1,180}?)["']?$/i
+      /^(?:change|update|set|edit)\s+(?:the\s+)?(?:message|massage|messege|mesage|msg|text|draft)\s+(?:to|as)\s+["']?(.{1,180}?)["']?$/i
     ) ??
     trimmed.match(
-      /^(?:message|msg)\s+["'](.{1,180})["']\s*(?:likh(?:o|do)|kar(?:o|do)|rakh(?:o|do))?$/i
-    );
+      /^(?:message|massage|messege|mesage|msg)\s+["'](.{1,180})["']\s*(?:likh(?:o|do)|kar(?:o|do)|rakh(?:o|do))?$/i
+    ) ??
+    (prev.actionType === "prepare_message" && !prev.messageText
+      ? trimmed.match(
+          /^(?:say|saying|send|write|text|message|massage|msg)\s+["']?(.{1,180}?)["']?[.!?]*$/i
+        )
+      : null);
   if (setMsgMatch?.[1]) {
     const prevAppId = (prev.appId as "instagram" | "whatsapp" | "telegram" | "gmail" | "sms") || "whatsapp";
     return buildMessagingWorkflow({
@@ -1854,6 +1900,209 @@ export function parseDeviceAutomationCommand(
   );
   if (followUp) return followUp;
 
+  // 0-jarvis. Built-in Jarvis Multi-Step Routines (English & Hinglish, zero LLM needed)
+  const cleanRoutineLower = lower.replace(/[.!?]+$/, "").trim();
+  const isMorningRoutine =
+    /^(?:good\s+morning(?:\s+jarvis|\s+aether|\s+aeris)?|morning\s+(?:mode|routine)|subah\s+ka\s+routine|start\s+my\s+day)$/i.test(
+      cleanRoutineLower
+    );
+  const isFocusRoutine =
+    /^(?:(?:start|activate|enable|on\s+karo)\s+)?(?:focus|study|work|coding|padhai|kaam)\s+(?:mode|routine)(?:\s+(?:on\s+karo|chalu\s+karo|start\s+karo))?$/i.test(
+      cleanRoutineLower
+    );
+  const isChillRoutine =
+    /^(?:(?:start|activate|enable)\s+)?(?:chill|entertainment|music|relax)\s+(?:mode|routine)(?:\s+(?:on\s+karo|chalu\s+karo|start\s+karo))?$/i.test(
+      cleanRoutineLower
+    );
+  const isNightRoutine =
+    /^(?:good\s+night(?:\s+jarvis|\s+aether|\s+aeris)?|night\s+(?:mode|routine)|sleep\s+(?:mode|routine)|sone\s+ka\s+time(?:\s+hai)?)$/i.test(
+      cleanRoutineLower
+    );
+
+  if (isMorningRoutine || isFocusRoutine || isChillRoutine || isNightRoutine) {
+    const wfId = createWorkflowId("jarvis");
+    if (isMorningRoutine) {
+      return {
+        isCommand: true,
+        workflowId: wfId,
+        appId: "youtube",
+        actionType: "open_app",
+        category: "app_navigation",
+        safetyRisk: "safe",
+        targetName: "Good Morning Routine",
+        label: "Jarvis Routine: Good Morning",
+        goalSummary: "Open Gmail Inbox + WhatsApp Web + YouTube News",
+        webUrl: "https://mail.google.com/mail/u/0/#inbox",
+        requiresConfirmation: false,
+        supportsWeb: true,
+        supportsAndroidNative: true,
+        steps: [
+          {
+            id: `${wfId}-1`,
+            code: "OPEN_GMAIL",
+            title: "Open Gmail Inbox",
+            actionKind: "open_app",
+            targetUrl: "https://mail.google.com/mail/u/0/#inbox",
+            packageName: "com.google.android.gm",
+            status: "pending",
+          },
+          {
+            id: `${wfId}-2`,
+            code: "OPEN_WHATSAPP",
+            title: "Open WhatsApp",
+            actionKind: "open_app",
+            targetUrl: "https://web.whatsapp.com/",
+            packageName: "com.whatsapp",
+            status: "pending",
+          },
+          {
+            id: `${wfId}-3`,
+            code: "OPEN_YOUTUBE",
+            title: "Open YouTube Morning Feed",
+            actionKind: "open_app",
+            targetUrl: "https://www.youtube.com/results?search_query=today+top+news",
+            packageName: "com.google.android.youtube",
+            status: "pending",
+          },
+        ],
+        confirmationReply: buildLangText(lang, {
+          en: "Good morning. Starting your **Morning Routine**: opening Gmail, WhatsApp, and YouTube News.",
+          hi: "सुप्रभात! आपकी **Morning Routine** शुरू कर रहा हूँ: Gmail, WhatsApp और YouTube न्यूज़ खोले जा रहे हैं।",
+          hin: "Good morning! **Morning Routine** start kar raha hoon — Gmail, WhatsApp aur YouTube News open kar raha hoon.",
+        }),
+      };
+    }
+    if (isFocusRoutine) {
+      return {
+        isCommand: true,
+        workflowId: wfId,
+        appId: "vscode",
+        actionType: "open_app",
+        category: "app_navigation",
+        safetyRisk: "safe",
+        targetName: "Focus / Work Mode",
+        label: "Jarvis Routine: Focus Mode",
+        goalSummary: "Mute media (Android) + Open AETHER IDE + Open GitHub",
+        webUrl: "https://github.com/",
+        requiresConfirmation: false,
+        supportsWeb: true,
+        supportsAndroidNative: true,
+        steps: [
+          {
+            id: `${wfId}-1`,
+            code: "MUTE_VOLUME",
+            title: "Mute device media volume (Android)",
+            actionKind: "native_hardware",
+            accessibilityAction: "volume:mute",
+            status: "pending",
+          },
+          {
+            id: `${wfId}-2`,
+            code: "OPEN_IDE",
+            title: "Open AETHER IDE Workspace",
+            actionKind: "open_app",
+            targetUrl: "#chatbot/ide",
+            status: "pending",
+          },
+          {
+            id: `${wfId}-3`,
+            code: "OPEN_GITHUB",
+            title: "Open GitHub",
+            actionKind: "open_app",
+            targetUrl: "https://github.com/",
+            packageName: "com.github.android",
+            status: "pending",
+          },
+        ],
+        confirmationReply: buildLangText(lang, {
+          en: "Activating **Focus Mode**: muting media (on Android), opening AETHER IDE, and launching GitHub.",
+          hi: "**Focus Mode** चालू किया जा रहा है: वॉल्यूम म्यूट (Android), AETHER IDE और GitHub।",
+          hin: "**Focus Mode** active kar raha hoon — volume mute (Android), AETHER IDE aur GitHub open kar raha hoon.",
+        }),
+      };
+    }
+    if (isChillRoutine) {
+      return {
+        isCommand: true,
+        workflowId: wfId,
+        appId: "spotify",
+        actionType: "open_app",
+        category: "app_navigation",
+        safetyRisk: "safe",
+        targetName: "Chill / Music Mode",
+        label: "Jarvis Routine: Chill Mode",
+        goalSummary: "Open Spotify + YouTube Lofi",
+        webUrl: "https://open.spotify.com/",
+        requiresConfirmation: false,
+        supportsWeb: true,
+        supportsAndroidNative: true,
+        steps: [
+          {
+            id: `${wfId}-1`,
+            code: "OPEN_SPOTIFY",
+            title: "Open Spotify",
+            actionKind: "open_app",
+            targetUrl: "https://open.spotify.com/",
+            packageName: "com.spotify.music",
+            status: "pending",
+          },
+          {
+            id: `${wfId}-2`,
+            code: "OPEN_YOUTUBE",
+            title: "Open YouTube Lofi Mix",
+            actionKind: "open_app",
+            targetUrl: "https://www.youtube.com/results?search_query=lofi+chill+music",
+            packageName: "com.google.android.youtube",
+            status: "pending",
+          },
+        ],
+        confirmationReply: buildLangText(lang, {
+          en: "Starting **Chill Mode**: opening Spotify and YouTube Lofi.",
+          hi: "**Chill Mode** शुरू किया जा रहा है: Spotify और YouTube Lofi।",
+          hin: "**Chill Mode** start kar raha hoon — Spotify aur YouTube Lofi open kar raha hoon.",
+        }),
+      };
+    }
+    return {
+      isCommand: true,
+      workflowId: wfId,
+      actionType: "volume",
+      category: "device_control",
+      safetyRisk: "safe",
+      targetName: "Night Mode",
+      label: "Jarvis Routine: Night Mode",
+      goalSummary: "Turn Flashlight OFF + Mute Media Volume (Android)",
+      volumeDirection: "mute",
+      flashlightOn: false,
+      requiresConfirmation: false,
+      supportsWeb: false,
+      supportsAndroidNative: true,
+      steps: [
+        {
+          id: `${wfId}-1`,
+          code: "FLASHLIGHT_OFF",
+          title: "Turn Flashlight OFF (Android)",
+          actionKind: "native_hardware",
+          accessibilityAction: "flashlight:off",
+          status: "pending",
+        },
+        {
+          id: `${wfId}-2`,
+          code: "MUTE_VOLUME",
+          title: "Mute device volume (Android)",
+          actionKind: "native_hardware",
+          accessibilityAction: "volume:mute",
+          status: "pending",
+        },
+      ],
+      confirmationReply: buildLangText(lang, {
+        en: "Good night. Activating **Night Mode**: turning Flashlight OFF and muting volume on Android.",
+        hi: "शुभ रात्रि! **Night Mode** चालू किया जा रहा है: फ़्लैशलाइट बंद और वॉल्यूम म्यूट।",
+        hin: "Good night! **Night Mode** ON kar raha hoon — flashlight OFF aur volume mute (Android).",
+      }),
+    };
+  }
+
   // 0a. Instagram / Social Profile Picture (DP) Update Workflow
   const dpUpdateMatch =
     /\b(instagram|insta|ig|whatsapp|telegram)\b/i.test(lower) &&
@@ -1942,11 +2191,179 @@ export function parseDeviceAutomationCommand(
 
   // 0c. Multi-Action App Workflows (Instagram / WhatsApp / Telegram / Gmail / YouTube / Maps / Phone / Messages)
 
+  // Helper: split trailing greeting or saved trusted-contact prefix when user omits ':' or 'saying'
+  // e.g. "Open ingarram and massage sagar jagat hi" -> recipient "sagar jagat", message "hi"
+  const splitRecipientAndTrailingMessage = (
+    appId: "instagram" | "whatsapp" | "telegram" | "gmail" | "sms" | "phone",
+    rawRecipient: string,
+    explicitMessage?: string
+  ): { recipientName: string; messageText?: string } => {
+    const cleanRaw = rawRecipient.trim().replace(/\s+/g, " ");
+    const cleanMsg = explicitMessage?.trim() || undefined;
+    if (cleanMsg) {
+      return { recipientName: cleanRaw, messageText: cleanMsg };
+    }
+
+    const words = cleanRaw.split(" ").filter(Boolean);
+    if (words.length < 2) {
+      return { recipientName: cleanRaw };
+    }
+
+    // 1. Longest saved trusted-contact prefix match
+    for (let len = words.length - 1; len >= 1; len--) {
+      const prefix = words.slice(0, len).join(" ");
+      const remainder = words.slice(len).join(" ").trim();
+      const matched = findTrustedContact(appId, prefix);
+      if (matched && remainder) {
+        return { recipientName: matched.name, messageText: remainder };
+      }
+    }
+
+    // 2. Trailing multi-word short message phrases (checked longest first)
+    const lowerRaw = cleanRaw.toLowerCase();
+    const multiWordTrailingPhrases = [
+      "kya chal raha hai",
+      "kya haal hai",
+      "happy birthday",
+      "good morning",
+      "good afternoon",
+      "good evening",
+      "good night",
+      "how are you",
+      "please reply",
+      "thank you",
+      "kaise ho",
+      "kahan ho",
+      "call me",
+      "miss you",
+      "what's up",
+      "whats up",
+      "see you",
+    ];
+    for (const phrase of multiWordTrailingPhrases) {
+      if (lowerRaw.endsWith(` ${phrase}`) && cleanRaw.length > phrase.length + 1) {
+        const namePart = cleanRaw.slice(0, cleanRaw.length - phrase.length).trim();
+        const msgPart = cleanRaw.slice(cleanRaw.length - phrase.length).trim();
+        if (namePart.length >= 2) {
+          return { recipientName: namePart, messageText: msgPart };
+        }
+      }
+    }
+
+    // 3. Greeting token followed by up to 5 trailing message words
+    // e.g. "sagar jagat hi" -> ("sagar jagat", "hi"), "sagar jagat hello bro" -> ("sagar jagat", "hello bro")
+    const greetingTokenRe =
+      /^(?:hi+|hey+|hello+|helo+|hlo|namaste|namaskar|yo|sup|gm|gn|bye+|ok+|okay|thanks|thx|sorry|bhai|bro)$/i;
+    for (let i = 1; i < words.length; i++) {
+      const tailLen = words.length - i;
+      if (greetingTokenRe.test(words[i]) && tailLen <= 6) {
+        const namePart = words.slice(0, i).join(" ").trim();
+        const msgPart = words.slice(i).join(" ").trim();
+        // Avoid splitting if the entire remainder is just "bro"/"bhai" AND it's the only word after a 1-word name with no greeting
+        if (
+          (words[i].toLowerCase() === "bro" || words[i].toLowerCase() === "bhai") &&
+          tailLen === 1
+        ) {
+          continue;
+        }
+        if (namePart.length >= 2 && msgPart.length >= 1) {
+          return { recipientName: namePart, messageText: msgPart };
+        }
+      }
+    }
+
+    return { recipientName: cleanRaw };
+  };
+
+  // English-order multi-step open + message/DM (handles voice typos like "Open ingarram and massage sagar jagat")
+  const msgVerbRe = "(?:send\\s+(?:a\\s+|an\\s+)?(?:message|massage|masage|messege|mesage|messge|msg|dm|text)\\s+to|message|massage|masage|messege|mesage|messge|msg|dm|text)";
+  const enOpenAndMsgMatch =
+    trimmed.match(
+      new RegExp(
+        `^(?:please\\s+|hey\\s+|bro\\s+|bhai\\s+)?(?:open|launch|start)\\s+(?:the\\s+|my\\s+)?([a-z0-9._+-]{2,24})\\s*(?:,|and|or|then|aur|fir|\\+)\\s*${msgVerbRe}\\s+(@?[a-z0-9_.+][a-z0-9_.+\\s-]{1,48}?)(?:\\s*(?::|;|,|\\s+saying\\s+|\\s+that\\s+|\\s+text\\s+|\\s+body\\s+|\\s+-\\s+)\\s*["']?(.{1,200}?)["']?)?[.!?]*$`,
+        "i"
+      )
+    );
+  if (enOpenAndMsgMatch?.[1] && enOpenAndMsgMatch?.[2]) {
+    const app = resolveKnownMobileApp(enOpenAndMsgMatch[1].trim());
+    const appMsgId = app ? inferMessagingAppId(app) : null;
+    if (appMsgId) {
+      const split = splitRecipientAndTrailingMessage(
+        appMsgId,
+        enOpenAndMsgMatch[2],
+        enOpenAndMsgMatch[3]
+      );
+      if (split.recipientName && !/^(?:inbox|messages?|dms?|chat\s+list|latest\s+messages?)$/i.test(split.recipientName)) {
+        return buildMessagingWorkflow({
+          appId: appMsgId,
+          lang,
+          intentMode: "prepare_message",
+          recipientRaw: split.recipientName,
+          messageText: split.messageText,
+        });
+      }
+    }
+  }
+
+  // Direct English "message/massage/dm Sagar Jagat on Instagram" (optional ": Hello" or "saying Hello")
+  const enMsgOnAppMatch = trimmed.match(
+    new RegExp(
+      `^(?:please\\s+)?${msgVerbRe}\\s+(@?[a-z0-9_.+][a-z0-9_.+\\s-]{1,48}?)\\s+(?:on|in|via)\\s+([a-z0-9._+-]{2,24})(?:\\s*(?::|;|,|\\s+saying\\s+|\\s+that\\s+|\\s+text\\s+|\\s+body\\s+|\\s+-\\s+)\\s*["']?(.{1,200}?)["']?)?[.!?]*$`,
+      "i"
+    )
+  );
+  if (enMsgOnAppMatch?.[1] && enMsgOnAppMatch?.[2]) {
+    const app = resolveKnownMobileApp(enMsgOnAppMatch[2].trim());
+    const appMsgId = app ? inferMessagingAppId(app) : null;
+    if (appMsgId) {
+      const split = splitRecipientAndTrailingMessage(
+        appMsgId,
+        enMsgOnAppMatch[1],
+        enMsgOnAppMatch[3]
+      );
+      if (split.recipientName && !/^(?:inbox|messages?|dms?|chat\s+list)$/i.test(split.recipientName)) {
+        return buildMessagingWorkflow({
+          appId: appMsgId,
+          lang,
+          intentMode: "prepare_message",
+          recipientRaw: split.recipientName,
+          messageText: split.messageText,
+        });
+      }
+    }
+  }
+
+  // Hinglish open + recipient ko message/masage karo/bhejo <optional text>
+  // e.g. "ingarram open karo or Sagar jagtap ko masage Karo hi"
+  const hiOpenKoMsgMatch = trimmed.match(
+    /^(?:please\s+|hey\s+|bro\s+|bhai\s+)?([a-z0-9._+-]{2,24})\s+(?:open\s+kar(?:o|do)?|khol(?:o|do)?|launch(?:\s+karo)?|open|chalu\s+karo)\s*(?:,|aur|or|and|then|fir)\s*(@?[a-z0-9_.+][a-z0-9_.+\s-]{1,48}?)\s+(?:ko|to)\s+(?:message|massage|masage|messege|mesage|messge|msg|dm|text)\s+(?:kar(?:o|do)?|bhej(?:o|do)?|send(?:\s+karo)?)(?:\s*[:,-]?\s*["']?(.{1,200}?)["']?)?[.!?]*$/i
+  );
+  if (hiOpenKoMsgMatch?.[1] && hiOpenKoMsgMatch?.[2]) {
+    const app = resolveKnownMobileApp(hiOpenKoMsgMatch[1].trim());
+    const appMsgId = app ? inferMessagingAppId(app) : null;
+    if (appMsgId) {
+      const split = splitRecipientAndTrailingMessage(
+        appMsgId,
+        hiOpenKoMsgMatch[2],
+        hiOpenKoMsgMatch[3]
+      );
+      if (split.recipientName && !/^(?:inbox|messages?|dms?|chat\s+list)$/i.test(split.recipientName)) {
+        return buildMessagingWorkflow({
+          appId: appMsgId,
+          lang,
+          intentMode: "prepare_message",
+          recipientRaw: split.recipientName,
+          messageText: split.messageText,
+        });
+      }
+    }
+  }
+
   // Instagram multi-step: latest messages / DMs
   if (
-    /\b(?:instagram|insta|ig|ingarram)\b/i.test(lower) &&
+    /\b(?:instagram|insta|ig|ingarram|engarram|instgram|instagrm|instagarm|intagram|instragram)\b/i.test(lower) &&
     /\b(?:dm|dms|direct\s+messages?|latest\s+messages?|messages?|inbox|chat\s+list)\b/i.test(lower) &&
-    !/\b(?:bhejo|send|ko\s+message)\b/i.test(lower)
+    !/\b(?:bhejo|send|ko\s+message|ko\s+massage|ko\s+masage|ko\s+msg)\b/i.test(lower)
   ) {
     return buildMessagingWorkflow({
       appId: "instagram",
@@ -1958,10 +2375,10 @@ export function parseDeviceAutomationCommand(
   // Open <MessagingApp> and/par <Recipient> ki chat kholo
   const openChatMulti =
     trimmed.match(
-      /^(?:please\s+|bro\s+|bhai\s+)?(instagram|insta|ig|whatsapp|whatsap|telegram|tele)\s+(?:open\s+kar(?:o|do)?|khol(?:o|do)?|chalu\s+karo|par|pe)\s+(?:(?:aur|and|,)\s+)?(@?[a-z0-9_.+]{2,40}|[a-z][a-z\s]{1,30}?)\s+(?:ki\s+|ka\s+)?(?:chat|dm|profile|messages?)\s+(?:open\s+kar(?:o|do)?|khol(?:o|do)?|dikhao)[.!?]*$/i
+      /^(?:please\s+|bro\s+|bhai\s+)?(instagram|insta|ig|ingarram|engarram|instgram|instagarm|whatsapp|whatsap|telegram|tele)\s+(?:open\s+kar(?:o|do)?|khol(?:o|do)?|chalu\s+karo|par|pe)\s+(?:(?:aur|or|and|,)\s+)?(@?[a-z0-9_.+]{2,40}|[a-z][a-z\s]{1,30}?)\s+(?:ki\s+|ka\s+)?(?:chat|dm|profile|messages?|massages?|masages?)\s+(?:open\s+kar(?:o|do)?|khol(?:o|do)?|dikhao)[.!?]*$/i
     ) ??
     trimmed.match(
-      /^open\s+(@?[a-z0-9_.+\s]{2,32}?)(?:'s)?\s+(?:chat|dm)\s+(?:on|in)\s+(instagram|insta|whatsapp|telegram)[.!?]*$/i
+      /^open\s+(@?[a-z0-9_.+\s]{2,32}?)(?:'s)?\s+(?:chat|dm)\s+(?:on|in)\s+(instagram|insta|ingarram|engarram|whatsapp|telegram)[.!?]*$/i
     );
   if (openChatMulti) {
     const isEnPattern = /^open\s+/i.test(trimmed);
@@ -1986,20 +2403,20 @@ export function parseDeviceAutomationCommand(
   // "Telegram open and send Hi to @rahul_dev"
   const multiSendMatch =
     trimmed.match(
-      /^(?:please\s+)?(instagram|insta|ig|ingarram|whatsapp|whatsap|watsapp|telegram|tele|messages|sms)\s+(?:open\s+kar(?:o|do)?|khol(?:o|do)?|launch(?:\s+karo)?|open)(?:\s*(?:,|aur|and|then|fir)\s*)?(?:(@?[a-z0-9_.+-]{2,40}|[a-z][a-z\s]{1,28}?)\s+(?:ki\s+chat\s+(?:open\s+kar(?:o|do)?|khol(?:o|do)?)\s*(?:,|aur|and)\s*|ko\s+))?(?:message\s+)?(?:bhej(?:o|do)|send(?:\s+karo)?)\s*[:,-]\s*(.{1,200}?)[.!?]*$/i
+      /^(?:please\s+)?(instagram|insta|ig|ingarram|engarram|instgram|instagarm|whatsapp|whatsap|watsapp|telegram|tele|messages|sms)\s+(?:open\s+kar(?:o|do)?|khol(?:o|do)?|launch(?:\s+karo)?|open)(?:\s*(?:,|aur|or|and|then|fir)\s*)?(?:(@?[a-z0-9_.+-]{2,40}|[a-z][a-z\s]{1,28}?)\s+(?:ki\s+chat\s+(?:open\s+kar(?:o|do)?|khol(?:o|do)?)\s*(?:,|aur|or|and)\s*|ko\s+))?(?:(?:message|massage|masage|messege|mesage|messge|msg)\s+)?(?:bhej(?:o|do)|send(?:\s+karo)?)(?:\s*[:,-]\s*(.{1,200}?))?[.!?]*$/i
     ) ??
     trimmed.match(
-      /^(?:please\s+)?(instagram|insta|ig|ingarram|whatsapp|whatsap|watsapp|telegram|tele)\s*(?:,|aur|and|khol(?:o|do)?|open(?:\s+kar(?:o|do)?)?)+\s*(@?[a-z0-9_.+-]{2,40}|[a-z][a-z\s]{1,28}?)\s+(?:ki\s+chat\s+(?:open\s+kar(?:o|do)?|khol(?:o|do)?)\s*(?:,|aur|and)\s*)(.{1,180}?)\s+(?:bhej(?:o|do)|send(?:\s+karo)?)[.!?]*$/i
+      /^(?:please\s+)?(instagram|insta|ig|ingarram|engarram|instgram|instagarm|whatsapp|whatsap|watsapp|telegram|tele)\s*(?:,|aur|or|and|khol(?:o|do)?|open(?:\s+kar(?:o|do)?)?)+\s*(@?[a-z0-9_.+-]{2,40}|[a-z][a-z\s]{1,28}?)\s+(?:ki\s+chat\s+(?:open\s+kar(?:o|do)?|khol(?:o|do)?)\s*(?:,|aur|or|and)\s*)(.{1,180}?)\s+(?:bhej(?:o|do)|send(?:\s+karo)?)[.!?]*$/i
     ) ??
     trimmed.match(
-      /^(?:please\s+)?(instagram|insta|ig|whatsapp|whatsap|telegram)\s+(?:open\s+kar(?:o|do)?|khol(?:o|do)?|open)\s+(?:aur|and|then)\s+send\s+(?:a\s+)?message\s+to\s+(@?[a-z0-9_.+-]{2,40}|[a-z][a-z\s]{1,28}?)\s*[:,-]?\s*(?:saying\s+)?["']?(.{1,200}?)["']?[.!?]*$/i
+      /^(?:please\s+)?(instagram|insta|ig|ingarram|engarram|instgram|instagarm|whatsapp|whatsap|telegram)\s+(?:open\s+kar(?:o|do)?|khol(?:o|do)?|open)\s+(?:aur|or|and|then)\s+(?:send\s+(?:a\s+)?(?:message|massage|masage|messege|mesage|msg|dm|text)\s+to|message|massage|masage|messege|mesage|msg|dm|text)\s+(@?[a-z0-9_.+-]{2,40}|[a-z][a-z\s]{1,28}?)(?:\s*[:,-]\s*(?:saying\s+)?["']?(.{1,200}?)["']?)?[.!?]*$/i
     );
   if (multiSendMatch) {
     const app = resolveKnownMobileApp(multiSendMatch[1]);
     const appMsgId = app ? inferMessagingAppId(app) : null;
     const rec = multiSendMatch[2]?.trim();
-    const msg = multiSendMatch[3]?.trim();
-    if (appMsgId && rec && msg) {
+    const msg = multiSendMatch[3]?.trim() || undefined;
+    if (appMsgId && rec) {
       return buildMessagingWorkflow({
         appId: appMsgId,
         lang,

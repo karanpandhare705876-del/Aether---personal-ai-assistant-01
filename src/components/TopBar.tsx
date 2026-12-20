@@ -1,11 +1,7 @@
 import React from "react";
 import {
   ArrowLeft,
-  MoreVertical,
-  PanelLeft,
-  Search,
   Settings,
-  SquarePen,
 } from "lucide-react";
 import { ActivePage, ChatbotWorkspaceTab, CoreVisualMode } from "../types/aether";
 import { AetherLogo } from "./AetherLogo";
@@ -67,8 +63,8 @@ export const TopBar: React.FC<TopBarProps> = ({
           isFullScreen ? "max-w-none" : "mx-auto max-w-[1440px]"
         }`}
       >
-        {/* Left: Arrow-only Back (Voice + non-chat tabs) + Glowing Blue-Ring Orb & AI Name (taps Home) */}
-        <div className="flex items-center gap-2 min-w-0 shrink-0">
+        {/* Left: Back (non-chat tabs) + Enlarged Menu Button (Chatbot) + Glowing Orb & Brand Name */}
+        <div className="flex items-center gap-2.5 min-w-0 shrink-0">
           {showTopLeftBack && (
             <button
               type="button"
@@ -81,28 +77,56 @@ export const TopBar: React.FC<TopBarProps> = ({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={handleBrandClick}
-            data-testid="topbar-identity-btn"
-            aria-label={
-              isDashboard
-                ? brandTitle === "AETHER"
-                  ? "Switch to AERIS hologram"
-                  : "Switch to AETHER Core and hologram"
-                : isChatbot
-                ? "Back to AETHER Dashboard"
-                : "AETHER Dashboard"
-            }
-            className="flex min-h-[42px] items-center gap-2.5 shrink-0 rounded-full px-1 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 cursor-pointer group"
-          >
-            <span className="flex h-9 w-9 items-center justify-center rounded-full border border-sky-400/55 bg-[#040914] p-0.5 shadow-[0_0_14px_rgba(56,189,248,0.28)] transition-transform duration-150 group-hover:scale-105">
-              <AetherLogo className="h-full w-full" />
-            </span>
-            <span className="font-display text-base sm:text-lg font-semibold tracking-wider text-white whitespace-nowrap">
-              {brandTitle}
-            </span>
-          </button>
+          {isChatbot && workspaceTab === "chat" && onToggleSidebar && (
+            <button
+              type="button"
+              onClick={onToggleSidebar}
+              data-testid="topbar-sidebar-toggle-btn"
+              aria-label="Toggle workspace sidebar"
+              title={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
+              className={`inline-flex h-11 w-11 items-center justify-center rounded-full border transition-colors shrink-0 cursor-pointer ${
+                sidebarOpen
+                  ? "border-sky-400/60 bg-sky-500/15 text-white"
+                  : "border-white/10 bg-[#1b1b1f] text-white hover:border-white/25 hover:bg-[#25252b]"
+              }`}
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                className="h-6 w-6"
+                aria-hidden="true"
+              >
+                <line x1="4" y1="9" x2="20" y2="9" />
+                <line x1="4" y1="15" x2="14" y2="15" />
+              </svg>
+            </button>
+          )}
+
+          {!isChatbot && (
+            <button
+              type="button"
+              onClick={handleBrandClick}
+              data-testid="topbar-identity-btn"
+              aria-label={
+                isDashboard
+                  ? brandTitle === "AETHER"
+                    ? "Switch to AERIS hologram"
+                    : "Switch to AETHER Core and hologram"
+                  : "AETHER Dashboard"
+              }
+              className="flex min-h-[42px] items-center gap-2.5 shrink-0 rounded-full px-0.5 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 cursor-pointer group"
+            >
+              <span className="flex h-10 w-10 items-center justify-center rounded-full border border-sky-400/55 bg-[#040914] p-0.5 shadow-[0_0_14px_rgba(56,189,248,0.28)] transition-transform duration-150 group-hover:scale-105 shrink-0">
+                <AetherLogo className="h-full w-full" />
+              </span>
+              <span className="font-display text-base sm:text-lg font-semibold tracking-wider text-white whitespace-nowrap">
+                {brandTitle}
+              </span>
+            </button>
+          )}
         </div>
 
         {/* Right on Dashboard: Settings Icon */}
@@ -119,67 +143,23 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         )}
 
-        {/* Right on Chatbot Page: ChatGPT-style quick cluster + Sidebar Toggle */}
+        {/* Right on Chatbot Page: AERIS Title + Glowing Logo Orb grouped cleanly on the far right */}
         {isChatbot && (
-          <div className="flex items-center gap-2 shrink-0 min-w-0">
-            {workspaceTab === "chat" && (onTriggerSearch || onNewConversation || onToggleChatbotMenu) && (
-              <div className="inline-flex items-center gap-0.5 rounded-full border border-white/10 bg-[#141418] p-1">
-                {onTriggerSearch && (
-                  <button
-                    type="button"
-                    onClick={onTriggerSearch}
-                    data-testid="topbar-search-btn"
-                    aria-label="Search chats"
-                    title="Search chats"
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-full text-neutral-300 hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
-                  >
-                    <Search className="h-4 w-4" />
-                  </button>
-                )}
-                {onNewConversation && (
-                  <button
-                    type="button"
-                    onClick={onNewConversation}
-                    data-testid="topbar-new-chat-btn"
-                    aria-label="New chat"
-                    title="New chat"
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-full text-neutral-300 hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
-                  >
-                    <SquarePen className="h-4 w-4" />
-                  </button>
-                )}
-                {onToggleChatbotMenu && (
-                  <button
-                    type="button"
-                    onClick={onToggleChatbotMenu}
-                    data-testid="topbar-chat-menu-btn"
-                    aria-label="Chat options"
-                    title="Chat options"
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-full text-neutral-300 hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
-                  >
-                    <MoreVertical className="h-4 w-4" />
-                  </button>
-                )}
-              </div>
-            )}
-
-            {onToggleSidebar && (
-              <button
-                type="button"
-                onClick={onToggleSidebar}
-                data-testid="topbar-sidebar-toggle-btn"
-                aria-label="Toggle workspace sidebar"
-                title={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
-                className={`inline-flex h-10 w-10 items-center justify-center rounded-full border transition-colors shrink-0 cursor-pointer ${
-                  sidebarOpen
-                    ? "border-sky-400/60 bg-sky-500/15 text-white"
-                    : "border-neutral-700 bg-neutral-950 text-white hover:border-neutral-500 hover:bg-neutral-900"
-                }`}
-              >
-                <PanelLeft className="h-5 w-5" />
-              </button>
-            )}
-          </div>
+          <button
+            type="button"
+            onClick={handleBrandClick}
+            data-testid="topbar-identity-btn"
+            aria-label="Back to AETHER Dashboard"
+            title="Back to AETHER Dashboard"
+            className="flex min-h-[44px] items-center gap-2.5 shrink-0 rounded-full pl-2 pr-0.5 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 cursor-pointer group"
+          >
+            <span className="font-display text-base sm:text-lg font-semibold tracking-wider text-white whitespace-nowrap">
+              {brandTitle}
+            </span>
+            <span className="flex h-11 w-11 items-center justify-center rounded-full border border-sky-400/55 bg-[#040914] p-0.5 shadow-[0_0_14px_rgba(56,189,248,0.28)] transition-transform duration-150 group-hover:scale-105 shrink-0">
+              <AetherLogo className="h-full w-full" />
+            </span>
+          </button>
         )}
       </div>
     </header>

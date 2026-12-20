@@ -41,7 +41,10 @@ import {
   UserProfileState,
   VoiceSettingsState,
 } from "./types/aether";
-import { executeDeviceAutomation } from "./utils/mobileAutomation";
+import {
+  executeDeviceAutomation,
+  loadDirectActionMode,
+} from "./utils/mobileAutomation";
 import {
   DEFAULT_ANIMATION_SETTINGS,
   DEFAULT_INTERACTION_SETTINGS,
@@ -1933,8 +1936,11 @@ export default function App() {
             if (payload.deviceAutomation && typeof payload.deviceAutomation === "object") {
               const autoCmd = payload.deviceAutomation as DeviceAutomationActionMeta;
               if (autoCmd.isCommand) {
+                const directActionEnabled = loadDirectActionMode();
                 const outcome = executeDeviceAutomation(autoCmd, {
-                  userInitiated: false,
+                  userInitiated: directActionEnabled,
+                  directAction: directActionEnabled,
+                  allowInboxFallback: directActionEnabled,
                   executionKey: assistantId,
                 });
                 executedAutomationMeta = {

@@ -423,14 +423,19 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
                     <RotateCw className="h-3.5 w-3.5" />
                     <span>Retry</span>
                   </button>
-                  {msg.errorCode === "NO_PROVIDER_CONFIGURED" && (
+                  {(msg.errorCode === "NO_PROVIDER_CONFIGURED" ||
+                    msg.errorCode === "AUTH_OR_QUOTA") && (
                     <button
                       type="button"
                       onClick={onOpenIntegrations}
                       className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-neutral-700 bg-black px-3 py-1.5 text-xs font-medium text-neutral-200 hover:border-neutral-500 hover:text-white cursor-pointer"
                     >
                       <Plug className="h-3.5 w-3.5" />
-                      <span>Open Plugins & APIs</span>
+                      <span>
+                        {msg.errorCode === "AUTH_OR_QUOTA"
+                          ? "Fix API Key"
+                          : "Open Plugins & APIs"}
+                      </span>
                     </button>
                   )}
                 </div>

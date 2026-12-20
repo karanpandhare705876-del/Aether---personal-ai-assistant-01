@@ -290,6 +290,37 @@ import {
   runModuleHealthDiagnostics,
 } from "./server/selfHealing.ts";
 import {
+  deleteTrustedContact,
+  listTrustedContacts,
+  type TrustedContactAppId,
+  upsertTrustedContact,
+} from "./server/trustedContacts.ts";
+import {
+  approveBridgeCommand,
+  authenticateBridgeDevice,
+  cancelBridgeCommand,
+  completeBridgeCommand,
+  createPairingCode,
+  enqueueBridgeCommand,
+  listBridgeCommands,
+  listBridgeDevices,
+  pollNextBridgeCommand,
+  registerPairedDevice,
+  revokeBridgeDevice,
+  type BridgeActionType,
+  type BridgeDeviceType,
+  type BridgeSafetyRisk,
+} from "./server/deviceBridge.ts";
+import {
+  CUSTOM_PLUGIN_TEMPLATES,
+  createCustomPlugin,
+  deleteCustomPlugin,
+  listCustomPlugins,
+  runCustomPlugin,
+  toggleCustomPluginEnabled,
+  updateCustomPlugin,
+} from "./server/customPlugins.ts";
+import {
   buildUniversalCapabilityRegistry,
   clearOfflineQueue,
   enqueueOfflineAction,
@@ -1795,6 +1826,34 @@ async function createApp(): Promise<express.Express> {
     }
   });
 
+  app.post("/api/integrations/test-all", requireAuthIfEnabled, async (_req, res) => {
+    try {
+      const targets = listIntegrations().filter((item) => item.connected && item.enabled);
+      const settled = await Promise.all(
+        targets.map(async (item) => {
+          try {
+            const tested = await testIntegrationConnection(item.id);
+            return { id: item.id, ok: tested.lastTestStatus === "ok" };
+          } catch {
+            return { id: item.id, ok: false };
+          }
+        })
+      );
+      const okCount = settled.filter((r) => r.ok).length;
+      const failedCount = settled.length - okCount;
+      res.json({
+        ok: true,
+        checked: settled.length,
+        okCount,
+        failedCount,
+        integrations: listIntegrations(),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Batch health check failed.";
+      res.status(500).json({ error: msg });
+    }
+  });
+
   app.post("/api/integrations/toggle", (req, res) => {
     try {
       const { id, enabled } = req.body as {
@@ -2154,6 +2213,101 @@ async function createApp(): Promise<express.Express> {
   app.delete("/api/plugins/logs", (_req, res) => {
     clearPluginLogs();
     res.json({ ok: true });
+  });
+
+  // Custom Webhook & REST Action Plugins API
+  app.get("/api/plugins/custom/templates", requireAuthIfEnabled, (_req, res) => {
+    res.json({ templates: CUSTOM_PLUGIN_TEMPLATES });
+  });
+
+  app.get("/api/plugins/custom", requireAuthIfEnabled, (_req, res) => {
+    res.json({ plugins: listCustomPlugins() });
+  });
+
+  app.post("/api/plugins/custom", requireAuthIfEnabled, (req, res) => {
+    try {
+      const body = (req.body || {}) as {
+        name?: string;
+        description?: string;
+        method?: string;
+        endpointUrl?: string;
+        authType?: string;
+        headerName?: string;
+        token?: string;
+        defaultPayload?: string;
+      };
+      const plugin = createCustomPlugin({
+        name: body.name || "",
+        description: body.description,
+        method: body.method,
+        endpointUrl: body.endpointUrl || "",
+        authType: body.authType,
+        headerName: body.headerName,
+        token: body.token,
+        defaultPayload: body.defaultPayload,
+      });
+      res.status(201).json({ ok: true, plugin });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to create custom plugin.";
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  app.put("/api/plugins/custom/:id", requireAuthIfEnabled, (req, res) => {
+    try {
+      const body = (req.body || {}) as {
+        name?: string;
+        description?: string;
+        method?: string;
+        endpointUrl?: string;
+        authType?: string;
+        headerName?: string;
+        token?: string;
+        clearToken?: boolean;
+        defaultPayload?: string;
+      };
+      const plugin = updateCustomPlugin(req.params.id, body);
+      res.json({ ok: true, plugin });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to update custom plugin.";
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  app.post("/api/plugins/custom/:id/toggle", requireAuthIfEnabled, (req, res) => {
+    try {
+      const { enabled } = (req.body || {}) as { enabled?: boolean };
+      if (typeof enabled !== "boolean") {
+        res.status(400).json({ error: "enabled boolean is required." });
+        return;
+      }
+      const plugin = toggleCustomPluginEnabled(req.params.id, enabled);
+      res.json({ ok: true, plugin });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to toggle custom plugin.";
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  app.post("/api/plugins/custom/:id/run", requireAuthIfEnabled, async (req, res) => {
+    try {
+      const { payload } = (req.body || {}) as { payload?: string };
+      const result = await runCustomPlugin(req.params.id, payload);
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Custom plugin execution failed.";
+      res.status(400).json({ ok: false, error: msg });
+    }
+  });
+
+  app.delete("/api/plugins/custom/:id", requireAuthIfEnabled, (req, res) => {
+    try {
+      const outcome = deleteCustomPlugin(req.params.id);
+      res.json({ ok: true, ...outcome });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to delete custom plugin.";
+      res.status(400).json({ error: msg });
+    }
   });
 
   app.get("/api/plugins/exchange/:id/summary", async (req, res) => {
@@ -2961,6 +3115,172 @@ async function createApp(): Promise<express.Express> {
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "Screen analysis failed." });
     }
+  });
+
+  app.get("/api/automation/contacts", (req, res) => {
+    const rawAppId = typeof req.query.appId === "string" ? req.query.appId.trim() : undefined;
+    const validApps = ["instagram", "whatsapp", "telegram", "gmail", "sms", "phone"];
+    const appId =
+      rawAppId && validApps.includes(rawAppId)
+        ? (rawAppId as TrustedContactAppId)
+        : undefined;
+    res.json({ ok: true, contacts: listTrustedContacts(appId) });
+  });
+
+  app.post("/api/automation/contacts", (req, res) => {
+    const { name, appId, handle, autoTrust } = (req.body ?? {}) as {
+      name?: string;
+      appId?: TrustedContactAppId;
+      handle?: string;
+      autoTrust?: boolean;
+    };
+    const result = upsertTrustedContact({
+      name: String(name ?? ""),
+      appId: (appId ?? "instagram") as TrustedContactAppId,
+      handle: String(handle ?? ""),
+      autoTrust: typeof autoTrust === "boolean" ? autoTrust : true,
+    });
+    if (!result.ok) {
+      res.status(400).json({ ok: false, error: result.error });
+      return;
+    }
+    res.json({ ok: true, contact: result.contact });
+  });
+
+  app.delete("/api/automation/contacts/:id", (req, res) => {
+    const deleted = deleteTrustedContact(String(req.params.id ?? ""));
+    res.status(deleted ? 200 : 404).json({ ok: deleted });
+  });
+
+  // ── Secure Device Bridge (Android APK + Laptop Agent + n8n) ──
+  app.get("/api/bridge/devices", requireAuthIfEnabled, (_req, res) => {
+    res.json({ ok: true, devices: listBridgeDevices() });
+  });
+
+  app.post("/api/bridge/devices/pair", requireAuthIfEnabled, (req, res) => {
+    const { label, expectedType } = (req.body ?? {}) as {
+      label?: string;
+      expectedType?: BridgeDeviceType;
+    };
+    const pairing = createPairingCode({ label, expectedType });
+    res.json({ ok: true, pairing });
+  });
+
+  app.post("/api/bridge/devices/register", execLimiter, (req, res) => {
+    const { code, name, type, platform, capabilities } = (req.body ?? {}) as {
+      code?: string;
+      name?: string;
+      type?: BridgeDeviceType;
+      platform?: string;
+      capabilities?: unknown;
+    };
+    const result = registerPairedDevice({
+      code: String(code ?? ""),
+      name: name ? String(name) : undefined,
+      type: (type ?? "laptop") as BridgeDeviceType,
+      platform: platform ? String(platform) : undefined,
+      capabilities,
+    });
+    if (!result.ok) {
+      res.status(400).json({ ok: false, error: result.error });
+      return;
+    }
+    res.json({ ok: true, device: result.device, deviceToken: result.deviceToken });
+  });
+
+  app.delete("/api/bridge/devices/:id", requireAuthIfEnabled, (req, res) => {
+    const deleted = revokeBridgeDevice(String(req.params.id ?? ""));
+    res.status(deleted ? 200 : 404).json({ ok: deleted });
+  });
+
+  app.get("/api/bridge/commands", requireAuthIfEnabled, (req, res) => {
+    const rawLimit = Number(req.query.limit ?? 30);
+    res.json({ ok: true, commands: listBridgeCommands(Number.isFinite(rawLimit) ? rawLimit : 30) });
+  });
+
+  app.post("/api/bridge/commands", requireAuthIfEnabled, (req, res) => {
+    const { deviceId, actionType, label, payload, safetyRisk } = (req.body ?? {}) as {
+      deviceId?: string;
+      actionType?: BridgeActionType;
+      label?: string;
+      payload?: unknown;
+      safetyRisk?: BridgeSafetyRisk;
+    };
+    const result = enqueueBridgeCommand({
+      deviceId: String(deviceId ?? ""),
+      actionType: (actionType ?? "open_url") as BridgeActionType,
+      label: label ? String(label) : undefined,
+      payload,
+      safetyRisk,
+    });
+    if (!result.ok) {
+      res.status(400).json({ ok: false, error: result.error });
+      return;
+    }
+    res.json({ ok: true, command: result.command });
+  });
+
+  app.post("/api/bridge/commands/:id/approve", requireAuthIfEnabled, (req, res) => {
+    const cmd = approveBridgeCommand(String(req.params.id ?? ""));
+    if (!cmd) {
+      res.status(404).json({ ok: false, error: "Command not found or not awaiting approval." });
+      return;
+    }
+    res.json({ ok: true, command: cmd });
+  });
+
+  app.post("/api/bridge/commands/:id/cancel", requireAuthIfEnabled, (req, res) => {
+    const cmd = cancelBridgeCommand(String(req.params.id ?? ""));
+    if (!cmd) {
+      res.status(404).json({ ok: false, error: "Command not found or already completed." });
+      return;
+    }
+    res.json({ ok: true, command: cmd });
+  });
+
+  app.get("/api/bridge/agent/poll", (req, res) => {
+    const device = authenticateBridgeDevice(req.headers.authorization);
+    if (!device) {
+      res.status(401).json({ ok: false, error: "Invalid or missing device Bearer token." });
+      return;
+    }
+    const command = pollNextBridgeCommand(device.id);
+    res.json({ ok: true, device, command });
+  });
+
+  app.post("/api/bridge/agent/commands/:id/result", (req, res) => {
+    const device = authenticateBridgeDevice(req.headers.authorization);
+    if (!device) {
+      res.status(401).json({ ok: false, error: "Invalid or missing device Bearer token." });
+      return;
+    }
+    const { ok, note, screenSummary } = (req.body ?? {}) as {
+      ok?: boolean;
+      note?: string;
+      screenSummary?: string;
+    };
+    const updated = completeBridgeCommand(device.id, String(req.params.id ?? ""), {
+      ok: Boolean(ok),
+      note: note ? String(note) : undefined,
+      screenSummary: screenSummary ? String(screenSummary) : undefined,
+    });
+    if (!updated) {
+      res.status(404).json({ ok: false, error: "Command not found for this device." });
+      return;
+    }
+    res.json({ ok: true, command: updated });
+  });
+
+  app.get("/api/bridge/agent/download/laptop-agent.mjs", (_req, res) => {
+    const scriptPath = path.resolve(process.cwd(), "laptop-agent", "aether-laptop-agent.mjs");
+    const allowedBase = path.resolve(process.cwd(), "laptop-agent");
+    if (!scriptPath.startsWith(allowedBase + path.sep) || !fs.existsSync(scriptPath)) {
+      res.status(404).json({ ok: false, error: "Laptop agent starter not available." });
+      return;
+    }
+    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+    res.setHeader("Content-Disposition", 'attachment; filename="aether-laptop-agent.mjs"');
+    res.sendFile(scriptPath);
   });
 
   app.post("/api/automation/execute", execLimiter, async (req, res) => {
