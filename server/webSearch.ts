@@ -177,10 +177,10 @@ interface PageCacheEntry {
   data: WebpageReadResult;
 }
 
-const SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
-const PAGE_CACHE_TTL_MS = 10 * 60 * 1000;
+const SEARCH_CACHE_TTL_MS = 10 * 60 * 1000;
+const PAGE_CACHE_TTL_MS = 15 * 60 * 1000;
 const ROBOTS_CACHE_TTL_MS = 15 * 60 * 1000;
-const MAX_CACHE_ENTRIES = 100;
+const MAX_CACHE_ENTRIES = 160;
 const searchCache = new Map<string, CacheEntry>();
 const pageReadCache = new Map<string, PageCacheEntry>();
 const robotsTxtCache = new Map<string, { expiresAt: number; rawText: string | null }>();
@@ -1086,7 +1086,7 @@ export async function fetchSafeWebpageSummary(
 async function fetchWithTimeout(
   url: string,
   init: RequestInit = {},
-  timeoutMs = 4500,
+  timeoutMs = 3200,
   externalSignal?: AbortSignal
 ): Promise<Response> {
   const controller = new AbortController();
@@ -3000,12 +3000,19 @@ export async function performLiveWebSearch(
           !/news\.google\.com\/rss\/articles/i.test(r.url) &&
           !/api\.github\.com/i.test(r.url)
       )
-      .slice(0, 4);
+      .slice(0, 2);
 
     if (readTargets.length > 0) {
+      const readBudget = new AbortController();
+      const budgetTimer = setTimeout(() => readBudget.abort(), 2200);
+      const onOuterAbort = () => readBudget.abort();
+      opts.signal?.addEventListener("abort", onOuterAbort, { once: true });
       const reads = await Promise.allSettled(
-        readTargets.map((t) => readPublicWebpage(t.url, opts.signal))
-      );
+        readTargets.map((t) => readPublicWebpage(t.url, readBudget.signal))
+      ).finally(() => {
+        clearTimeout(budgetTimer);
+        opts.signal?.removeEventListener("abort", onOuterAbort);
+      });
       const byUrl = new Map<string, WebpageReadResult>();
       readTargets.forEach((t, idx) => {
         const r = reads[idx];

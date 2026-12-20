@@ -3,8 +3,10 @@ import {
   Activity,
   AlertCircle,
   CheckCircle2,
+  Download,
   KeyRound,
   Loader2,
+  Mail,
   Pencil,
   Play,
   Plug,
@@ -17,6 +19,7 @@ import {
   Trash2,
   TrendingUp,
   Unplug,
+  Upload,
   Webhook,
   X,
 } from "lucide-react";
@@ -32,6 +35,7 @@ import {
   PluginLogEntry,
 } from "../types/aether";
 import { authFetch } from "../utils/apiClient";
+import { GoogleWorkspacePanel } from "./GoogleWorkspacePanel";
 
 interface IntegrationDependencyReport {
   id: IntegrationProviderId;
@@ -59,7 +63,7 @@ interface ExchangeSummaryData {
   warning?: string;
 }
 
-type HubTab = "plugins" | "webhooks" | "logs" | "market";
+type HubTab = "plugins" | "workspace" | "webhooks" | "logs" | "market";
 type LogFilter = "all" | "ok" | "error" | "blocked";
 
 const CATEGORY_OPTIONS: Array<{ id: "all" | IntegrationCategory; label: string }> = [
@@ -99,6 +103,42 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   const [endpointUrl, setEndpointUrl] = useState("");
   const [modelName, setModelName] = useState("");
   const [feedback, setFeedback] = useState<{ type: "ok" | "error"; text: string } | null>(null);
+  const [portabilityOpen, setPortabilityOpen] = useState(false);
+  const [portability, setPortability] = useState<{
+    gemini: {
+      configured: boolean;
+      source: string;
+      envVar: string;
+      enabled: boolean;
+      modelName?: string;
+      lastTestStatus?: "ok" | "error" | "untested";
+      lastLatencyMs?: number;
+    };
+    vault: {
+      keySource: "env" | "local_file" | "ephemeral_memory";
+      usesPersistentEnvSecret: boolean;
+      encryptedProviderCount: number;
+      unrecoverableProviders: string[];
+      warning?: string;
+    };
+    untestedOrFailingVaultProviders: Array<{
+      id: string;
+      name: string;
+      source: "env" | "vault";
+      lastTestStatus?: "ok" | "error" | "untested";
+      maskedKey?: string;
+      statusDetail?: string;
+    }>;
+    persistsAutomatically: string[];
+    requiresEnvSetup: Array<{
+      envVar: string;
+      required: boolean;
+      configured: boolean;
+      purpose: string;
+    }>;
+    recoverySteps: string[];
+  } | null>(null);
+  const [restoringConfig, setRestoringConfig] = useState(false);
 
   const [uninstallConfirm, setUninstallConfirm] = useState<IntegrationDependencyReport | null>(null);
 
@@ -155,14 +195,26 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
     }
   }, []);
 
+  const loadPortability = useCallback(async () => {
+    try {
+      const resp = await authFetch("/api/integrations/portability");
+      if (resp.ok) {
+        const data = (await resp.json()) as { ok?: boolean; portability?: typeof portability };
+        if (data.portability) setPortability(data.portability);
+      }
+    } catch {
+      // Non-fatal offline check
+    }
+  }, []);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      await Promise.all([loadIntegrations(), loadCustomPlugins(), loadLogs()]);
+      await Promise.all([loadIntegrations(), loadPortability(), loadCustomPlugins(), loadLogs()]);
     } finally {
       setLoading(false);
     }
-  }, [loadIntegrations, loadCustomPlugins, loadLogs]);
+  }, [loadIntegrations, loadPortability, loadCustomPlugins, loadLogs]);
 
   useEffect(() => {
     void loadAll();
@@ -648,6 +700,46 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
     setFeedback({ type: "ok", text: "Plugin audit logs cleared." });
   };
 
+  const handleRestorePortableConfig = async (file: File | null) => {
+    if (!file) return;
+    setRestoringConfig(true);
+    try {
+      const rawText = await file.text();
+      const parsed = JSON.parse(rawText) as unknown;
+      const resp = await authFetch("/api/integrations/portable-config/restore", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ config: parsed }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        restoredCount?: number;
+        missingEnvProviders?: Array<{ id: string; requiredEnvVars: string[] }>;
+        error?: string;
+      };
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || "Could not restore portable API config.");
+      }
+      const missingCount = data.missingEnvProviders?.length ?? 0;
+      setFeedback({
+        type: "ok",
+        text: `Restored non-secret config for ${data.restoredCount ?? 0} provider(s). Existing credentials preserved.${
+          missingCount > 0
+            ? ` Set env secrets for ${missingCount} enabled provider(s) in the new environment.`
+            : ""
+        }`,
+      });
+      await Promise.all([loadIntegrations(), loadPortability(), loadLogs()]);
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "Invalid portable config JSON.",
+      });
+    } finally {
+      setRestoringConfig(false);
+    }
+  };
+
   return (
     <div className="flex flex-1 flex-col overflow-y-auto bg-black p-4 sm:p-6 text-neutral-100">
       <div className="mx-auto w-full max-w-5xl space-y-4">
@@ -725,11 +817,130 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
           </div>
         </div>
 
+        {/* Portable API Configuration & Migration Safety Card */}
+        {portability && (
+          <div className="rounded-xl border border-neutral-800 bg-[#0d0d0f] p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs">
+                <ShieldCheck
+                  className={`h-4 w-4 shrink-0 ${
+                    portability.gemini.configured ? "text-emerald-400" : "text-amber-400"
+                  }`}
+                />
+                <span className="font-medium text-white">
+                  Gemini Backend:{" "}
+                  <span
+                    className={
+                      portability.gemini.configured ? "text-emerald-400" : "text-amber-300"
+                    }
+                  >
+                    {portability.gemini.configured
+                      ? `Connected via GEMINI_API_KEY${
+                          portability.gemini.lastTestStatus === "ok"
+                            ? " (Verified)"
+                            : ""
+                        }`
+                      : "Not configured in environment"}
+                  </span>
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <a
+                  href="/api/integrations/portable-config"
+                  download="aether-api-config.json"
+                  className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-neutral-700 bg-black px-2.5 py-1 text-[11px] text-neutral-200 hover:border-neutral-500 cursor-pointer"
+                >
+                  <Download className="h-3 w-3" />
+                  <span>Export Config (No Secrets)</span>
+                </a>
+                <label className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-neutral-700 bg-black px-2.5 py-1 text-[11px] text-neutral-200 hover:border-neutral-500 cursor-pointer">
+                  <Upload className="h-3 w-3" />
+                  <span>{restoringConfig ? "Restoring..." : "Restore Config"}</span>
+                  <input
+                    type="file"
+                    accept="application/json"
+                    className="hidden"
+                    disabled={restoringConfig}
+                    onChange={(e) => {
+                      void handleRestorePortableConfig(e.target.files?.[0] ?? null);
+                      e.target.value = "";
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setPortabilityOpen((v) => !v)}
+                  className="inline-flex min-h-[32px] items-center rounded-lg border border-neutral-800 px-2.5 py-1 text-[11px] text-neutral-400 hover:text-white cursor-pointer"
+                >
+                  {portabilityOpen ? "Hide Guide" : "Migration Guide"}
+                </button>
+              </div>
+            </div>
+
+            {portability.vault.warning && (
+              <div className="rounded-lg border border-amber-500/30 bg-amber-950/20 px-3 py-2 text-[11px] text-amber-200">
+                {portability.vault.warning}
+              </div>
+            )}
+
+            {portability.untestedOrFailingVaultProviders.length > 0 && (
+              <div className="rounded-lg border border-neutral-800 bg-black px-3 py-2 text-[11px] text-neutral-300">
+                Needs verification:{" "}
+                {portability.untestedOrFailingVaultProviders
+                  .map(
+                    (p) =>
+                      `${p.name} (${p.source === "vault" ? "local vault" : "env"}${
+                        p.lastTestStatus === "error" ? " — failed last test" : " — untested"
+                      })`
+                  )
+                  .join(", ")}
+                . Click Test All or disconnect unused providers.
+              </div>
+            )}
+
+            {portabilityOpen && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1 text-[11px]">
+                <div className="rounded-lg border border-neutral-800 bg-black p-3 space-y-1.5">
+                  <div className="font-semibold text-emerald-300">Persists Automatically</div>
+                  {portability.persistsAutomatically.map((line, i) => (
+                    <div key={i} className="text-neutral-300">• {line}</div>
+                  ))}
+                </div>
+                <div className="rounded-lg border border-neutral-800 bg-black p-3 space-y-1.5">
+                  <div className="font-semibold text-amber-300">
+                    Configure Securely in New Environment
+                  </div>
+                  {portability.requiresEnvSetup.map((item) => (
+                    <div key={item.envVar} className="flex items-start justify-between gap-2 text-neutral-300">
+                      <span>
+                        <code className="text-white">{item.envVar}</code>
+                        {item.required ? " (required)" : " (optional)"} — {item.purpose}
+                      </span>
+                      <span
+                        className={`shrink-0 font-medium ${
+                          item.configured ? "text-emerald-400" : "text-neutral-500"
+                        }`}
+                      >
+                        {item.configured ? "Set" : "Unset"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Navigation Tabs */}
         <div className="flex items-center gap-1.5 overflow-x-auto border-b border-neutral-800 pb-2">
           {(
             [
               { id: "plugins" as const, label: "All Plugins", icon: Plug },
+              {
+                id: "workspace" as const,
+                label: "Google Workspace & n8n",
+                icon: Mail,
+              },
               {
                 id: "webhooks" as const,
                 label: `Webhooks & APIs (${customPlugins.length})`,
@@ -792,6 +1003,14 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
         )}
 
         {/* TAB 1: Built-in Plugins */}
+        {activeTab === "workspace" && (
+          <GoogleWorkspacePanel
+            customPlugins={customPlugins}
+            onRefreshCustomPlugins={loadAll}
+            onOpenWebhooksTab={() => setActiveTab("webhooks")}
+          />
+        )}
+
         {activeTab === "plugins" && (
           <div className="space-y-3">
             {/* Search + Category Filters */}

@@ -1,5 +1,6 @@
 import { VoiceIdentityId, VoiceProfileConfig, VoiceProviderId } from "../types/aether";
 import { apiUrl } from "./apiClient";
+import { Pcm24kStreamPlayer } from "./liveVoiceClient";
 import {
   detectClientSpeechLanguage,
   splitTextIntoNaturalClauses,
@@ -8,11 +9,32 @@ import {
 
 export type VoicePlaybackStatus = "idle" | "loading" | "playing" | "paused";
 
+const AUTHORIZED_AUDIO_CACHE = "aether-authorized-voices-v1";
+
+export function isSlowNetwork(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const conn = (
+    navigator as Navigator & {
+      connection?: { effectiveType?: string; downlink?: number; saveData?: boolean };
+    }
+  ).connection;
+  if (!conn) return false;
+  if (conn.saveData) return true;
+  if (conn.effectiveType && ["slow-2g", "2g", "3g"].includes(conn.effectiveType)) {
+    return true;
+  }
+  if (typeof conn.downlink === "number" && conn.downlink > 0 && conn.downlink < 1.5) {
+    return true;
+  }
+  return false;
+}
+
 interface PlayOptions {
   text: string;
   profile: VoiceProfileConfig;
   provider: VoiceProviderId;
   muted: boolean;
+  streamingTts?: boolean;
   onStatusChange?: (status: VoicePlaybackStatus) => void;
   onAmplitude?: (amp: number) => void;
   onProgress?: (info: { ratio: number; spokenCharIndex: number; textLength: number }) => void;
@@ -57,28 +79,28 @@ const VOICE_ACOUSTIC_SIGNATURES: Record<VoiceIdentityId, AcousticSignature> = {
     formantShift: 1.06,
   },
   lyra: {
-    lowFreq: 230,
+    lowFreq: 210,
     lowGainDb: 2.0,
-    presenceFreq: 2600,
-    presenceGainDb: 1.4,
-    fundamentalHz: 188,
-    formantShift: 0.98,
+    presenceFreq: 2500,
+    presenceGainDb: 1.5,
+    fundamentalHz: 215,
+    formantShift: 0.96,
   },
   sera: {
-    lowFreq: 260,
-    lowGainDb: -0.5,
-    presenceFreq: 3200,
+    lowFreq: 290,
+    lowGainDb: -1.0,
+    presenceFreq: 3300,
     presenceGainDb: 2.8,
-    fundamentalHz: 236,
-    formantShift: 1.12,
+    fundamentalHz: 305,
+    formantShift: 1.18,
   },
   orion: {
-    lowFreq: 135,
-    lowGainDb: 4.5,
-    presenceFreq: 2100,
+    lowFreq: 120,
+    lowGainDb: 4.8,
+    presenceFreq: 1950,
     presenceGainDb: -1.5,
-    fundamentalHz: 106,
-    formantShift: 0.84,
+    fundamentalHz: 96,
+    formantShift: 0.82,
   },
 };
 
@@ -111,6 +133,8 @@ class VoiceAudioController {
     | ((info: { ratio: number; spokenCharIndex: number; textLength: number }) => void)
     | null = null;
   private ttsAbortCtrl: AbortController | null = null;
+  private pcmStreamPlayer = new Pcm24kStreamPlayer();
+  private streamWaitTimer: number | null = null;
   private playSeq = 0;
 
   private stopMeters() {
@@ -219,6 +243,11 @@ class VoiceAudioController {
 
   public stop(triggerDone = false) {
     this.playSeq += 1;
+    if (this.streamWaitTimer !== null) {
+      window.clearTimeout(this.streamWaitTimer);
+      this.streamWaitTimer = null;
+    }
+    this.pcmStreamPlayer.stopAndClear();
     if (this.ttsAbortCtrl) {
       try {
         this.ttsAbortCtrl.abort();
@@ -245,6 +274,7 @@ class VoiceAudioController {
     return (
       this.synthSpeaking ||
       this.formantPlaying ||
+      this.pcmStreamPlayer.isPlaying() ||
       Boolean(this.audioEl && !this.audioEl.paused && !this.audioEl.ended)
     );
   }
@@ -645,6 +675,174 @@ class VoiceAudioController {
 
     opts.onStatusChange?.("loading");
 
+    // Low-latency PCM streaming TTS path (/api/tts/stream) with slow-network 16kHz mode, adaptive buffering & retry
+    if (
+      opts.streamingTts !== false &&
+      (opts.provider === "auto" || opts.provider === "gemini-tts")
+    ) {
+      const slowLink = isSlowNetwork();
+      const targetQuality = slowLink ? "low" : "auto";
+      const minPrebufferChunks = slowLink ? 3 : 1;
+      const maxAttempts = 3;
+
+      const streamAbort = new AbortController();
+      this.ttsAbortCtrl = streamAbort;
+      this.pcmStreamPlayer.updateGain(this.currentVolume, this.currentMuted);
+      this.pcmStreamPlayer.setAmplitudeCallback(opts.onAmplitude);
+
+      try {
+        let gotAudio = false;
+
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          if (seq !== this.playSeq || streamAbort.signal.aborted) break;
+          if (attempt > 0) {
+            const backoffMs = attempt === 1 ? 400 : 900;
+            await new Promise((r) => window.setTimeout(r, backoffMs));
+            if (seq !== this.playSeq || streamAbort.signal.aborted) break;
+          }
+
+          try {
+            const resp = await fetch(apiUrl("/api/tts/stream"), {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              signal: streamAbort.signal,
+              body: JSON.stringify({
+                text: cleaned.slice(0, 2400),
+                voiceIdentity: opts.profile.id,
+                language: opts.profile.language,
+                emotion: opts.profile.emotion,
+                speed: opts.profile.speed,
+                pitch: opts.profile.pitch,
+                quality: targetQuality,
+              }),
+            });
+
+            if (!resp.ok || !resp.body) {
+              if (resp.status >= 400 && resp.status < 500 && resp.status !== 408 && resp.status !== 429) {
+                break;
+              }
+              continue;
+            }
+
+            const reader = resp.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = "";
+            const prebuffer: Array<{ pcmBase64: string; sampleRate: number }> = [];
+            let flushedPrebuffer = false;
+
+            const flushPrebuffer = () => {
+              if (flushedPrebuffer) return;
+              flushedPrebuffer = true;
+              for (const item of prebuffer) {
+                const queued = this.pcmStreamPlayer.enqueuePcmBase64(item.pcmBase64, item.sampleRate);
+                if (queued && !gotAudio) {
+                  gotAudio = true;
+                  opts.onProviderUsed?.(
+                    slowLink
+                      ? "streaming 16kHz PCM (slow-network mode)"
+                      : "streaming 24kHz PCM"
+                  );
+                  opts.onStatusChange?.("playing");
+                }
+              }
+              prebuffer.length = 0;
+            };
+
+            while (seq === this.playSeq && !streamAbort.signal.aborted) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
+              const lines = buffer.split("\n");
+              buffer = lines.pop() ?? "";
+              for (const line of lines) {
+                const trimmed = line.trim();
+                if (!trimmed) continue;
+                let payload: {
+                  type?: string;
+                  pcmBase64?: string;
+                  sampleRate?: number;
+                  reason?: string;
+                };
+                try {
+                  payload = JSON.parse(trimmed) as {
+                    type?: string;
+                    pcmBase64?: string;
+                    sampleRate?: number;
+                    reason?: string;
+                  };
+                } catch {
+                  continue;
+                }
+                if (payload.type === "error") {
+                  if (
+                    typeof payload.reason === "string" &&
+                    /429|rate limit|quota/i.test(payload.reason)
+                  ) {
+                    attempt = maxAttempts;
+                    opts.onWarning?.(payload.reason);
+                  }
+                  break;
+                }
+                if (payload.type === "audio" && payload.pcmBase64) {
+                  const sr = payload.sampleRate ?? (slowLink ? 16000 : 24000);
+                  if (!flushedPrebuffer) {
+                    prebuffer.push({ pcmBase64: payload.pcmBase64, sampleRate: sr });
+                    if (prebuffer.length >= minPrebufferChunks) {
+                      flushPrebuffer();
+                    }
+                  } else {
+                    const queued = this.pcmStreamPlayer.enqueuePcmBase64(payload.pcmBase64, sr);
+                    if (queued && !gotAudio) {
+                      gotAudio = true;
+                      opts.onStatusChange?.("playing");
+                    }
+                  }
+                }
+              }
+            }
+
+            if (prebuffer.length > 0 && seq === this.playSeq && !streamAbort.signal.aborted) {
+              flushPrebuffer();
+            }
+
+            if (gotAudio) break;
+          } catch {
+            if (streamAbort.signal.aborted || seq !== this.playSeq) break;
+            if (gotAudio) break;
+          }
+        }
+
+        if (gotAudio && seq === this.playSeq && !streamAbort.signal.aborted) {
+          const waitMs = this.pcmStreamPlayer.remainingMs();
+          await new Promise<void>((resolve) => {
+            this.streamWaitTimer = window.setTimeout(() => {
+              this.streamWaitTimer = null;
+              resolve();
+            }, Math.max(80, waitMs + 40));
+          });
+          if (seq === this.playSeq) {
+            this.ttsAbortCtrl = null;
+            this.activeProgressCallback?.({
+              ratio: 1,
+              spokenCharIndex: cleaned.length,
+              textLength: cleaned.length,
+            });
+            this.activeStatusCallback?.("idle");
+            this.activeAmpCallback?.(0);
+            const done = this.activeDoneCallback;
+            this.activeDoneCallback = null;
+            done?.();
+          }
+          return;
+        }
+      } finally {
+        if (this.ttsAbortCtrl === streamAbort) {
+          this.ttsAbortCtrl = null;
+        }
+      }
+      if (seq !== this.playSeq || streamAbort.signal.aborted) return;
+    }
+
     // Progressive chunked server neural TTS with lookahead prefetch & AbortController barge-in
     if (opts.provider !== "browser-speech") {
       const abortCtrl = new AbortController();
@@ -942,6 +1140,115 @@ class VoiceAudioController {
     opts.onError?.("Audio playback is unavailable in this environment.");
     opts.onStatusChange?.("idle");
     opts.onDone?.();
+  }
+
+  public async playAuthorizedRecording(opts: {
+    url: string;
+    volume?: number;
+    muted?: boolean;
+    voiceIdentity?: VoiceIdentityId;
+    onStatusChange?: (status: VoicePlaybackStatus) => void;
+    onAmplitude?: (amp: number) => void;
+    onDone?: () => void;
+    onError?: (message: string) => void;
+  }): Promise<void> {
+    this.stop(false);
+    const seq = ++this.playSeq;
+    this.currentVolume = typeof opts.volume === "number" ? opts.volume : 1;
+    this.currentMuted = Boolean(opts.muted);
+    this.activeDoneCallback = opts.onDone ?? null;
+    this.activeStatusCallback = opts.onStatusChange ?? null;
+    this.activeAmpCallback = opts.onAmplitude ?? null;
+    opts.onStatusChange?.("loading");
+
+    let objectUrl: string | null = null;
+    const cleanupObjectUrl = () => {
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+        objectUrl = null;
+      }
+    };
+
+    try {
+      const fullUrl = apiUrl(opts.url);
+      let blob: Blob | null = null;
+
+      if (typeof caches !== "undefined") {
+        try {
+          const cache = await caches.open(AUTHORIZED_AUDIO_CACHE);
+          const cached = await cache.match(fullUrl);
+          if (cached && cached.ok) {
+            blob = await cached.blob();
+          } else {
+            const resp = await fetch(fullUrl);
+            if (!resp.ok) throw new Error("Authorized recording could not be loaded.");
+            await cache.put(fullUrl, resp.clone());
+            blob = await resp.blob();
+          }
+        } catch {
+          blob = null;
+        }
+      }
+
+      if (!blob) {
+        const resp = await fetch(fullUrl);
+        if (!resp.ok) throw new Error("Authorized recording could not be loaded.");
+        blob = await resp.blob();
+      }
+
+      if (seq !== this.playSeq) return;
+      objectUrl = URL.createObjectURL(blob);
+      const audio = new Audio(objectUrl);
+      audio.volume = this.currentMuted ? 0 : this.currentVolume;
+      this.cleanupAudioNodes();
+      this.audioEl = audio;
+
+      await this.attachAnalyser(audio, opts.voiceIdentity ?? "lyra");
+      if (seq !== this.playSeq) {
+        cleanupObjectUrl();
+        return;
+      }
+
+      audio.onended = () => {
+        cleanupObjectUrl();
+        if (seq !== this.playSeq) return;
+        this.cleanupAudioNodes();
+        this.activeStatusCallback?.("idle");
+        this.activeAmpCallback?.(0);
+        const done = this.activeDoneCallback;
+        this.activeDoneCallback = null;
+        done?.();
+      };
+
+      audio.onerror = () => {
+        cleanupObjectUrl();
+        if (seq !== this.playSeq) return;
+        this.cleanupAudioNodes();
+        this.activeStatusCallback?.("idle");
+        this.activeAmpCallback?.(0);
+        opts.onError?.("Could not play this authorized audio recording.");
+        const done = this.activeDoneCallback;
+        this.activeDoneCallback = null;
+        done?.();
+      };
+
+      opts.onStatusChange?.("playing");
+      await audio.play();
+      if (seq === this.playSeq) {
+        this.startAnalyserLoop();
+      }
+    } catch (err) {
+      cleanupObjectUrl();
+      if (seq !== this.playSeq) return;
+      this.activeStatusCallback?.("idle");
+      this.activeAmpCallback?.(0);
+      opts.onError?.(
+        err instanceof Error ? err.message : "Could not play authorized recording."
+      );
+      const done = this.activeDoneCallback;
+      this.activeDoneCallback = null;
+      done?.();
+    }
   }
 }
 

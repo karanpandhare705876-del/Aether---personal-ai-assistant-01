@@ -42,6 +42,7 @@ export const LANGUAGE_OPTIONS: LanguageOption[] = [
 export interface VoiceIdentityMetadata {
   id: VoiceIdentityId;
   name: "AETHER" | "AERIS" | "LYRA" | "SERA" | "ORION";
+  personaName: string;
   belongsTo: "AETHER" | "AERIS" | "AETHER & AERIS";
   voiceType: "Female" | "Male";
   authenticityType: "native-ai" | "similar-style";
@@ -53,154 +54,167 @@ export interface VoiceIdentityMetadata {
   sampleHi: string;
   sampleMr: string;
   sampleJa: string;
+  sampleKo: string;
 }
 
 export const VOICE_IDENTITY_METADATA: Record<VoiceIdentityId, VoiceIdentityMetadata> = {
   aeris: {
     id: "aeris",
     name: "AERIS",
+    personaName: "AIRA",
     belongsTo: "AERIS",
     voiceType: "Female",
     authenticityType: "native-ai",
-    authenticityBadge: "Native AI Voice (Default)",
-    tagline: "AERIS Companion — Natural, expressive, warm female AI voice",
+    authenticityBadge: "Legacy Companion Slot",
+    tagline: "AERIS — switches between Mikasa-inspired & Hinata-inspired",
     personality: [
-      "Clear, natural, intelligent, and approachable conversational partner",
-      "Speaks directly without robotic repetition or filler",
-      "Adapts fluidly between English, Hindi, Hinglish, and Marathi",
+      "Warm, calm, emotionally expressive, and naturally intelligent",
+      "Speaks with human rhythm, subtle pauses, and clear pronunciation",
+      "Adapts fluidly across English, Hindi, Hinglish, Marathi, Japanese, and Korean",
     ],
     styleNotes: [
-      "Native AERIS AI voice profile with warm conversational clarity",
-      "Distinct female acoustic contour and crisp articulation",
-      "Supports Gemini/OpenAI/ElevenLabs neural TTS + local browser/formant playback",
+      "Default AERIS personas are Mikasa-inspired (LYRA) and Hinata-inspired (SERA)",
+      "No background music or copied audio samples",
     ],
     sampleEn:
-      "Hello! I am AERIS, AETHER's AI companion. What would you like to explore today?",
+      "Hi! I am AERIS. You can switch my voice between Mikasa-inspired and Hinata-inspired anytime.",
     sampleHi:
-      "Hello! Main AERIS hoon, AETHER ki AI companion. Bataiye aaj kis cheez mein madad karoon?",
+      "Hello! Main AERIS hoon. Aap kabhi bhi Mikasa-inspired ya Hinata-inspired voice select kar sakte hain.",
     sampleMr:
-      "नमस्कार! मी AERIS आहे, AETHER ची AI companion. आज मी तुम्हाला कशी मदत करू?",
+      "नमस्कार! मी AERIS आहे. तुम्ही कधीही Mikasa-inspired किंवा Hinata-inspired आवाज निवडू शकता.",
     sampleJa:
-      "こんにちは！AETHERのAIコンパニオン、AERISです。今日は何をお手伝いしましょうか？",
+      "こんにちは！AERISです。いつでもミカサ風とヒナタ風の声を切り替えられます。",
+    sampleKo:
+      "안녕하세요! AERIS입니다. 언제든 미카사풍과 히나타풍 목소리를 전환할 수 있어요.",
   },
   aether: {
     id: "aether",
     name: "AETHER",
+    personaName: "ATLAS",
     belongsTo: "AETHER",
     voiceType: "Male",
     authenticityType: "native-ai",
-    authenticityBadge: "Native AI Voice (Default)",
-    tagline: "AETHER Core — Calm, confident, intelligent masculine AI voice",
+    authenticityBadge: "Legacy Core Slot",
+    tagline: "AETHER — defaults to Itachi-inspired male voice",
     personality: [
-      "Grounded, analytical, calm, and clear central system voice",
-      "Designed for AETHER Core Orb interactions and technical walkthroughs",
-      "Balanced authority without stiffness across Indian English, Hindi, and Marathi",
+      "Deep, calm, confident, analytical, and composed central voice",
+      "Designed for AETHER Core Orb live dialogue and technical mastery",
     ],
     styleNotes: [
-      "Native AETHER AI core voice with steady masculine resonance",
-      "Distinct low-warm baritone EQ and measured pacing",
-      "Supports Gemini/OpenAI/ElevenLabs neural TTS + local browser/formant playback",
+      "Default AETHER persona is Itachi-inspired (ORION)",
+      "No background music or copied audio samples",
     ],
     sampleEn:
-      "AETHER Core is active. Tell me what you want to understand, solve, or build.",
+      "This is AETHER Core. Ready for real-time voice conversation.",
     sampleHi:
-      "AETHER Core सक्रिय है। बताइए आज हम किस विषय को समझें या तैयार करें।",
+      "मैं AETHER Core हूँ। बताइए आज हम किस विषय को समझें या तैयार करें।",
     sampleMr:
-      "AETHER Core सक्रिय आहे. आज आपल्याला काय समजून घ्यायचे किंवा तयार करायचे ते सांगा.",
+      "मी AETHER Core आहे. आज आपल्याला काय समजून घ्यायचे ते सांगा.",
     sampleJa:
-      "AETHERコアが起動しました。理解したいことや構築したいものを教えてください。",
+      "AETHERコアです。リアルタイム対話の準備ができています。",
+    sampleKo:
+      "안녕하세요, AETHER 코어입니다. 무엇을 도와드릴까요?",
   },
   lyra: {
     id: "lyra",
     name: "LYRA",
-    belongsTo: "AETHER & AERIS",
+    personaName: "Mikasa-inspired",
+    belongsTo: "AERIS",
     voiceType: "Female",
     authenticityType: "similar-style",
-    authenticityBadge: "Original AETHER Preset",
-    tagline: "LYRA — Composed, steadfast, focused female vocal profile",
+    authenticityBadge: "AERIS · Mikasa-inspired",
+    tagline: "Mature, calm, slightly deep, elegant & emotionally controlled",
     personality: [
-      "Calm, composed, sharp, and decisive under pressure",
-      "Focused, protective, and practical problem solver",
-      "Confident clarity without unnecessary chatter",
+      "Mature, calm, slightly deep, steady, and emotionally controlled",
+      "Crisp articulation with quiet focus and practical resolve",
+      "Pure original AI speech — zero background song, soundtrack, or copied voiceprint",
     ],
     styleNotes: [
-      "Original AETHER vocal profile: steadfast mature female timbre with crisp articulation",
-      "Natural English and Hindi cadence with steady pauses",
-      "Synthesized preset (enter an authorized ElevenLabs Voice ID below for a custom voice)",
+      "Calibrated from uploaded dialogue reference (F0 ~222 Hz, range 182–239 Hz, music excluded)",
+      "Speed 0.96× · Pitch 0.93 · Emotion: Calm · Distinct neural voice (Leda / sage)",
+      "Enter an authorized ElevenLabs Voice ID below only if you want a custom licensed clone",
     ],
     sampleEn:
-      "Stay calm and focused. Tell me the objective, and I will see it through cleanly.",
+      "Stay calm and focused. Tell me what needs to be done, and I will handle it cleanly.",
     sampleHi:
-      "शांत और केंद्रित रहें। बस मुझे लक्ष्य बताइए, हम इसे पूरी स्पष्टता से पूरा करेंगे।",
+      "शांत और केंद्रित रहें। बस मुझे बताइए क्या करना है, मैं इसे पूरी स्पष्टता से संभाल लूँगी।",
     sampleMr:
-      "शांत आणि केंद्रित राहा. तुमचे ध्येय सांगा, आपण ते अचूकपणे पूर्ण करू.",
+      "शांत आणि केंद्रित राहा. काय करायचे ते सांगा, मी ते अचूकपणे पूर्ण करेन.",
     sampleJa:
-      "落ち着いて集中しましょう。目的を教えてくれれば、最後までしっかりやり遂げます。",
+      "落ち着いて集中しましょう。やるべきことを教えてくれれば、きちんとやり遂げます。",
+    sampleKo:
+      "침착하게 집중하세요. 해야 할 일을 알려주시면 깔끔하게 처리하겠습니다.",
   },
   sera: {
     id: "sera",
     name: "SERA",
-    belongsTo: "AETHER & AERIS",
+    personaName: "Hinata-inspired",
+    belongsTo: "AERIS",
     voiceType: "Female",
     authenticityType: "similar-style",
-    authenticityBadge: "Original AETHER Preset",
-    tagline: "SERA — Gentle, warm, attentive female vocal profile",
+    authenticityBadge: "AERIS · Hinata-inspired",
+    tagline: "Soft, gentle, warm, sweet & polite female delivery",
     personality: [
-      "Gentle, warm, empathetic, and deeply encouraging",
-      "Patient listener tuned for thoughtful collaboration",
-      "Kind, reassuring tone without losing accuracy",
+      "Soft, gentle, warm, sweet, polite, and emotionally supportive",
+      "Delicate natural pacing with sincere warmth and friendly inflection",
+      "Pure original AI speech — zero background song, soundtrack, or copied voiceprint",
     ],
     styleNotes: [
-      "Original AETHER vocal profile: soft warm female timbre with gentle medium-high inflection",
-      "Smooth English and expressive Hindi flow",
-      "Synthesized preset (enter an authorized ElevenLabs Voice ID below for a custom voice)",
+      "Calibrated from uploaded dialogue reference (F0 ~355 Hz, range 225–410 Hz, clean speech)",
+      "Speed 0.93× · Pitch 1.18 · Emotion: Warm · Distinct neural voice (Aoede / shimmer)",
+      "Enter an authorized ElevenLabs Voice ID below only if you want a custom licensed clone",
     ],
     sampleEn:
-      "I am right here with you. Take your time, and let us work through your ideas step by step.",
+      "I am right here with you. Take your time, and we will work through everything gently together.",
     sampleHi:
-      "मैं यहीं आपके साथ हूँ। आराम से बताइए, हम हर विचार पर एक-एक करके साथ काम करेंगे।",
+      "मैं यहीं आपके साथ हूँ। आराम से बताइए, हम हर बात को धीरे-धीरे और अच्छे से पूरा करेंगे।",
     sampleMr:
-      "मी इथेच तुमच्या सोबत आहे. निवांत सांगा, आपण प्रत्येक कल्पना टप्प्याटप्प्याने पूर्ण करू.",
+      "मी इथेच तुमच्या सोबत आहे. निवांत सांगा, आपण प्रत्येक गोष्ट प्रेमाने आणि नीट पूर्ण करू.",
     sampleJa:
       "私がそばにいますよ。焦らずに、ひとつずつ一緒に進めていきましょうね。",
+    sampleKo:
+      "제가 바로 곁에 있어요. 천천히 하나씩 함께 해봐요.",
   },
   orion: {
     id: "orion",
     name: "ORION",
-    belongsTo: "AETHER & AERIS",
+    personaName: "Itachi-inspired",
+    belongsTo: "AETHER",
     voiceType: "Male",
     authenticityType: "similar-style",
-    authenticityBadge: "Original AETHER Preset",
-    tagline: "ORION — Deep, calm, analytical male vocal profile",
+    authenticityBadge: "AETHER Default · Itachi-inspired",
+    tagline: "Calm, deep, mature, composed & serious male delivery",
     personality: [
-      "Deep, calm, analytical, and farsighted",
-      "Strategic systems thinker with quiet composure",
-      "Deliberate, insightful, and grounded",
+      "Calm, deep, mature, composed, and serious central AETHER voice",
+      "Unhurried deliberate pauses with quiet authority and crisp clarity",
+      "Pure original AI speech — zero background song, soundtrack, or copied voiceprint",
     ],
     styleNotes: [
-      "Original AETHER vocal profile: deep resonant baritone with deliberate measured pauses",
-      "Precise English and grounded Hindi delivery",
-      "Synthesized preset (enter an authorized ElevenLabs Voice ID below for a custom voice)",
+      "Calibrated from uploaded dialogue reference (F0 ~95 Hz, range 88–172 Hz, music excluded)",
+      "Speed 0.88× · Pitch 0.78 · Emotion: Serious · Distinct neural voice (Orus / ash)",
+      "Enter an authorized ElevenLabs Voice ID below only if you want a custom licensed clone",
     ],
     sampleEn:
-      "Look closely beneath the surface. Clarity comes only when the mind becomes completely still.",
+      "Look closely beneath the surface. Clarity arrives only when the mind becomes completely still.",
     sampleHi:
-      "सतह से आगे ध्यान से देखिए। जब मन पूरी तरह शांत होता है, तभी वास्तविक स्पष्टता मिलती है।",
+      "सतह से आगे ध्यान से देखिए। जब मन पूरी तरह शांत होता है, तभी वास्तविक स्पष्टता दिखाई देती है।",
     sampleMr:
       "वरवरच्या पलीकडे नीट पहा. मन पूर्ण शांत झाल्यावरच खरी स्पष्टता दिसते.",
     sampleJa:
       "表面の奥をよく見ることだ。心が完全に静まったとき、初めて本質が見えてくる。",
+    sampleKo:
+      "표면 너머를 차분히 보세요. 마음이 고요해질 때 진정한 명확함이 보입니다.",
   },
 };
 
 export function normalizeVoiceId(raw?: string | null): VoiceIdentityId {
   const clean = typeof raw === "string" ? raw.trim().toLowerCase() : "";
-  if (clean === "aether") return "aether";
-  if (clean === "aeris") return "aeris";
-  if (clean === "lyra") return "lyra";
-  if (clean === "sera") return "sera";
-  if (clean === "orion") return "orion";
-  return "aeris";
+  if (clean === "itachi" || clean === "orion" || clean === "aether-itachi") return "orion";
+  if (clean === "mikasa" || clean === "lyra" || clean === "aeris-mikasa") return "lyra";
+  if (clean === "hinata" || clean === "sera" || clean === "aeris-hinata") return "sera";
+  if (clean === "aether" || clean === "atlas") return "aether";
+  if (clean === "aeris" || clean === "aira") return "aeris";
+  return "lyra";
 }
 
 function sanitizeClientElevenLabsId(raw?: string | null): string {
@@ -209,15 +223,27 @@ function sanitizeClientElevenLabsId(raw?: string | null): string {
 }
 
 export const DEFAULT_VOICE_SETTINGS: VoiceSettingsState = {
-  activeVoice: "aeris",
+  activeVoice: "lyra",
+  aetherVoice: "orion",
+  aerisVoice: "lyra",
+  updatedAt: 1,
   syncWithVisualMode: true,
   provider: "auto",
   muted: false,
   autoSpeakReplies: false,
+  conversationStyle: "natural",
+  liveModeEnabled: true,
+  streamingTts: true,
+  continuousConversation: true,
+  echoCancellation: true,
+  noiseSuppression: true,
+  autoTurnDetection: true,
+  bargeInEnabled: true,
   profiles: {
     aether: {
       id: "aether",
       name: "AETHER",
+      personaName: "ATLAS",
       belongsTo: "AETHER",
       voiceType: "Male",
       speed: 0.98,
@@ -230,6 +256,7 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettingsState = {
     aeris: {
       id: "aeris",
       name: "AERIS",
+      personaName: "AIRA",
       belongsTo: "AERIS",
       voiceType: "Female",
       speed: 1.0,
@@ -242,10 +269,11 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettingsState = {
     lyra: {
       id: "lyra",
       name: "LYRA",
-      belongsTo: "AETHER & AERIS",
+      personaName: "Mikasa-inspired",
+      belongsTo: "AERIS",
       voiceType: "Female",
-      speed: 0.97,
-      pitch: 0.95,
+      speed: 0.96,
+      pitch: 0.93,
       volume: 1.0,
       language: "auto",
       emotion: "calm",
@@ -254,10 +282,11 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettingsState = {
     sera: {
       id: "sera",
       name: "SERA",
-      belongsTo: "AETHER & AERIS",
+      personaName: "Hinata-inspired",
+      belongsTo: "AERIS",
       voiceType: "Female",
-      speed: 0.94,
-      pitch: 1.13,
+      speed: 0.93,
+      pitch: 1.18,
       volume: 1.0,
       language: "auto",
       emotion: "warm",
@@ -266,10 +295,11 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettingsState = {
     orion: {
       id: "orion",
       name: "ORION",
-      belongsTo: "AETHER & AERIS",
+      personaName: "Itachi-inspired",
+      belongsTo: "AETHER",
       voiceType: "Male",
-      speed: 0.9,
-      pitch: 0.81,
+      speed: 0.88,
+      pitch: 0.78,
       volume: 1.0,
       language: "auto",
       emotion: "serious",
@@ -293,6 +323,7 @@ export function normalizeVoiceSettings(
     ...(rawProfiles[id] ?? {}),
     id: base.id,
     name: base.name,
+    personaName: base.personaName,
     belongsTo: base.belongsTo,
     voiceType: base.voiceType,
     customElevenLabsVoiceId: sanitizeClientElevenLabsId(
@@ -300,8 +331,14 @@ export function normalizeVoiceSettings(
     ),
   });
 
+  const incomingAeris = normalizeVoiceId(parsed?.aerisVoice);
+  const aerisVoice: "lyra" | "sera" = incomingAeris === "sera" ? "sera" : "lyra";
+  const activeVoice = normalizeVoiceId(parsed?.activeVoice);
   return {
-    activeVoice: normalizeVoiceId(parsed?.activeVoice),
+    activeVoice,
+    aetherVoice: "orion",
+    aerisVoice,
+    updatedAt: typeof parsed?.updatedAt === "number" && parsed.updatedAt > 0 ? parsed.updatedAt : Date.now(),
     syncWithVisualMode:
       typeof parsed?.syncWithVisualMode === "boolean"
         ? parsed.syncWithVisualMode
@@ -309,6 +346,23 @@ export function normalizeVoiceSettings(
     provider: parsed?.provider ?? "auto",
     muted: Boolean(parsed?.muted),
     autoSpeakReplies: Boolean(parsed?.autoSpeakReplies),
+    conversationStyle: parsed?.conversationStyle ?? "natural",
+    liveModeEnabled:
+      typeof parsed?.liveModeEnabled === "boolean" ? parsed.liveModeEnabled : true,
+    streamingTts:
+      typeof parsed?.streamingTts === "boolean" ? parsed.streamingTts : true,
+    continuousConversation:
+      typeof parsed?.continuousConversation === "boolean"
+        ? parsed.continuousConversation
+        : true,
+    echoCancellation:
+      typeof parsed?.echoCancellation === "boolean" ? parsed.echoCancellation : true,
+    noiseSuppression:
+      typeof parsed?.noiseSuppression === "boolean" ? parsed.noiseSuppression : true,
+    autoTurnDetection:
+      typeof parsed?.autoTurnDetection === "boolean" ? parsed.autoTurnDetection : true,
+    bargeInEnabled:
+      typeof parsed?.bargeInEnabled === "boolean" ? parsed.bargeInEnabled : true,
     profiles: {
       aether: buildProfile("aether", DEFAULT_VOICE_SETTINGS.profiles.aether),
       aeris: buildProfile("aeris", DEFAULT_VOICE_SETTINGS.profiles.aeris),
@@ -511,20 +565,11 @@ export function resolveVoiceForCompanion(
   settings: VoiceSettingsState,
   companion: "aether" | "aeris"
 ): VoiceIdentityId {
-  if (!settings.syncWithVisualMode) {
-    return normalizeVoiceId(settings.activeVoice);
-  }
-  // Keep user's selected character preset if it matches the companion's gender/role,
-  // otherwise use AETHER (male) for Core Orb and AERIS (female) for Hologram.
+  // Permanent character voice assignments:
+  // - AETHER always defaults to Itachi-inspired male voice ("orion") independently
+  // - AERIS uses the user's persisted selection between Mikasa-inspired ("lyra") and Hinata-inspired ("sera")
   if (companion === "aether") {
-    return settings.activeVoice === "orion" ? "orion" : "aether";
+    return "orion";
   }
-  if (
-    settings.activeVoice === "lyra" ||
-    settings.activeVoice === "sera" ||
-    settings.activeVoice === "aeris"
-  ) {
-    return settings.activeVoice;
-  }
-  return "aeris";
+  return settings.aerisVoice === "sera" ? "sera" : "lyra";
 }

@@ -6,6 +6,7 @@ import {
   type HumanCommunicationAnalysis,
 } from "./communicationEngine.ts";
 import { type DeviceAutomationCommand } from "./deviceAutomation.ts";
+import { detectCreativeIntent, type CreativeIntentResult } from "./creativeIntent.ts";
 import { generateStudioProject } from "./creationStudio.ts";
 import { createManagedFolder, organizeFilesIntoManagedFolder } from "./fileAutomation.ts";
 import {
@@ -129,6 +130,7 @@ export interface AetherBrainTurnParams {
     reasoningMeta: OrchestratedPlan["reasoningMeta"];
     interfaceCommand?: HumanCommunicationAnalysis["interfaceCommand"];
     deviceAutomation?: DeviceAutomationCommand;
+    creativeAction?: CreativeIntentResult;
     learningOutcome?: AutonomousLearningOutcome;
     brainMemoriesUsed: number;
   }) => void;
@@ -168,6 +170,7 @@ export interface AetherBrainTurnResult {
   enginesUsed: string[];
   webResults: WebSearchResult[];
   deviceAutomation?: DeviceAutomationCommand;
+  creativeAction?: CreativeIntentResult;
   learningOutcome?: AutonomousLearningOutcome;
   error?: string;
   errorCode?: string;
@@ -1518,6 +1521,74 @@ export async function executeAetherBrainTurn(
       enginesUsed,
       webResults: [],
       deviceAutomation: automation,
+    };
+  }
+
+  // Stage 2C: Unified Creative Studio Intent Routing (Image Gen/Edit + 3D Gen/Material/Export)
+  const lastMsgObj = [...params.messages].reverse().find((m) => m.role === "user");
+  const hasImageAttachment = Boolean(
+    lastMsgObj &&
+      Array.isArray((lastMsgObj as { attachments?: Array<{ kind?: string; mimeType?: string }> }).attachments) &&
+      (lastMsgObj as { attachments?: Array<{ kind?: string; mimeType?: string }> }).attachments!.some(
+        (a) => a.kind === "image" || (typeof a.mimeType === "string" && a.mimeType.startsWith("image/"))
+      )
+  );
+  const creativeIntent = detectCreativeIntent(lastUserMsg, hasImageAttachment);
+  if (creativeIntent.matched && creativeIntent.action) {
+    params.onState?.("working");
+    const targetLabel = creativeIntent.targetTab === "3d" ? "3D Asset Studio" : "Image Studio";
+    const summaryReply = [
+      creativeIntent.replyHint || `Routing your request to **AETHER ${targetLabel}**.`,
+      creativeIntent.targetTab === "3d"
+        ? `Archetype: \`${creativeIntent.archetype || "active"}\`${creativeIntent.materialPreset ? ` · Material: \`${creativeIntent.materialPreset}\`` : ""}${creativeIntent.exportFormat ? ` · Export: \`.${creativeIntent.exportFormat.toUpperCase()}\`` : ""}.`
+        : `${creativeIntent.stylePreset ? `Style: \`${creativeIntent.stylePreset}\`` : "Mode: natural"}${creativeIntent.aspectRatio ? ` · Aspect: \`${creativeIntent.aspectRatio}\`` : ""}.`,
+      "Opening the workspace now so you can inspect, refine, or download the genuine asset.",
+    ].join("\n\n");
+    const enginesUsed = [
+      ...new Set([
+        ...plan.enginesActivated,
+        "AETHER Central Brain",
+        params.activeCompanion === "aeris" ? "AERIS Creative Bridge" : "AETHER Creative Studio",
+      ]),
+    ];
+    params.onMeta?.({
+      providerMode: "offline-builtin",
+      activeProvider: "builtin",
+      activeProviderName:
+        params.activeCompanion === "aeris"
+          ? "AERIS · Creative Studio"
+          : "AETHER · Creative Studio",
+      activeModel: plan.selectedModel || "aether-creative-router-v1",
+      runtime: "Creative Router",
+      operatingMode: plan.operatingMode,
+      usedFallback: false,
+      inferenceStatus: "deterministic",
+      detectedLanguage: plan.detectedLanguage,
+      enginesUsed,
+      reasoningMeta: plan.reasoningMeta,
+      interfaceCommand: outboundCmd,
+      creativeAction: creativeIntent,
+      brainMemoriesUsed: brainMemoriesCount,
+    });
+    params.onChunk?.(summaryReply);
+    return {
+      ok: true,
+      reply: summaryReply,
+      providerMode: "offline-builtin",
+      activeProvider: "builtin",
+      activeProviderName:
+        params.activeCompanion === "aeris"
+          ? "AERIS · Creative Studio"
+          : "AETHER · Creative Studio",
+      activeModel: plan.selectedModel || "aether-creative-router-v1",
+      runtime: "Creative Router",
+      operatingMode: plan.operatingMode,
+      usedFallback: false,
+      inferenceStatus: "deterministic",
+      detectedLanguage: plan.detectedLanguage,
+      enginesUsed,
+      webResults: [],
+      creativeAction: creativeIntent,
     };
   }
 

@@ -8,6 +8,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import type { CreativePendingIntent } from "./ThreeAssetStudio";
 import {
   Plus,
   ArrowLeft,
@@ -244,6 +245,8 @@ interface MainChatbotProps {
   onDismissProactiveCheckIn?: (id: string) => void;
   onAcceptProactiveCheckIn?: (id: string, message: string) => void;
   onUpdateAutomation?: (msgId: string, updated: DeviceAutomationActionMeta) => void;
+  pendingCreativeIntent?: CreativePendingIntent | null;
+  onConsumeCreativeIntent?: () => void;
 }
 
 interface SpeechRecognitionResultItem {
@@ -352,6 +355,8 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
   onDismissProactiveCheckIn,
   onAcceptProactiveCheckIn,
   onUpdateAutomation,
+  pendingCreativeIntent,
+  onConsumeCreativeIntent,
 }) => {
   const activeConversation = useMemo(
     () =>
@@ -2319,6 +2324,8 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                 setIdeInitialProjectId(projectId);
                 setWorkspaceTab("ide");
               }}
+              pendingIntent={pendingCreativeIntent}
+              onIntentConsumed={onConsumeCreativeIntent}
             />
           </Suspense>
         )}

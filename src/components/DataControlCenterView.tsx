@@ -622,6 +622,17 @@ export const DataControlCenterView: React.FC<DataControlCenterViewProps> = ({
                       {gitStatus.warnings.slice(0, 2).map((w, idx) => (
                         <div key={idx} className="text-neutral-500">• {w}</div>
                       ))}
+                      <div className="pt-1 flex flex-wrap items-center gap-2 text-neutral-400">
+                        <span>Secrets stay backend-only (.env / Secrets) and are never packed into GitHub ZIP exports.</span>
+                        <a
+                          href="/api/integrations/portable-config"
+                          download="aether-api-config.json"
+                          className="inline-flex items-center gap-1 rounded-md border border-neutral-700 px-2 py-0.5 text-[11px] text-neutral-200 hover:border-neutral-500 cursor-pointer"
+                        >
+                          <Download className="h-3 w-3" />
+                          <span>Export API Config</span>
+                        </a>
+                      </div>
                     </div>
                   )}
 

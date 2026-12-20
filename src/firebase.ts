@@ -370,14 +370,38 @@ function mapFirebaseUser(user: User | null): FirebaseUser | null {
   };
 }
 
+export const GOOGLE_WORKSPACE_SCOPES = [
+  "https://www.googleapis.com/auth/gmail.readonly",
+  "https://www.googleapis.com/auth/gmail.compose",
+  "https://www.googleapis.com/auth/calendar.events",
+  "https://www.googleapis.com/auth/drive.readonly",
+  "https://www.googleapis.com/auth/drive.file",
+  "https://www.googleapis.com/auth/spreadsheets",
+] as const;
+
+let cachedWorkspaceAccessToken: string | null = null;
+let isWorkspaceSigningIn = false;
+
+export function getWorkspaceAccessToken(): string | null {
+  return cachedWorkspaceAccessToken;
+}
+
+export function clearWorkspaceAccessToken(): void {
+  cachedWorkspaceAccessToken = null;
+}
+
 export function subscribeFirebaseAuth(
   callback: (user: FirebaseUser | null) => void
 ): () => void {
   if (!auth) {
+    cachedWorkspaceAccessToken = null;
     callback(null);
     return () => {};
   }
   return onAuthStateChanged(auth, (user) => {
+    if (!user && !isWorkspaceSigningIn) {
+      cachedWorkspaceAccessToken = null;
+    }
     callback(mapFirebaseUser(user));
   });
 }
@@ -391,6 +415,10 @@ export async function signInWithGooglePopup(): Promise<FirebaseUser> {
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: "select_account" });
   const cred = await signInWithPopup(auth, provider);
+  const oauthCred = GoogleAuthProvider.credentialFromResult(cred);
+  if (oauthCred?.accessToken) {
+    cachedWorkspaceAccessToken = oauthCred.accessToken;
+  }
   const mapped = mapFirebaseUser(cred.user);
   if (!mapped) {
     throw new Error("Google sign-in completed without a user profile.");
@@ -399,7 +427,43 @@ export async function signInWithGooglePopup(): Promise<FirebaseUser> {
   return mapped;
 }
 
+export async function signInWithGoogleWorkspace(): Promise<{
+  user: FirebaseUser;
+  accessToken: string;
+}> {
+  if (!auth) {
+    throw new Error(
+      "Firebase Auth is not initialized. Restore firebase-applet-config.json or VITE_FIREBASE_* environment variables."
+    );
+  }
+  const provider = new GoogleAuthProvider();
+  for (const scope of GOOGLE_WORKSPACE_SCOPES) {
+    provider.addScope(scope);
+  }
+  provider.setCustomParameters({ prompt: "select_account" });
+
+  isWorkspaceSigningIn = true;
+  try {
+    const cred = await signInWithPopup(auth, provider);
+    const oauthCred = GoogleAuthProvider.credentialFromResult(cred);
+    if (!oauthCred?.accessToken) {
+      throw new Error(
+        "Google sign-in did not return a Workspace access token. Please allow pop-ups and grant permissions, then try again."
+      );
+    }
+    cachedWorkspaceAccessToken = oauthCred.accessToken;
+    const mapped = mapFirebaseUser(cred.user);
+    if (!mapped) {
+      throw new Error("Google sign-in completed without a user profile.");
+    }
+    return { user: mapped, accessToken: oauthCred.accessToken };
+  } finally {
+    isWorkspaceSigningIn = false;
+  }
+}
+
 export async function signOutFirebase(): Promise<void> {
+  cachedWorkspaceAccessToken = null;
   if (!auth) return;
   await signOut(auth);
 }

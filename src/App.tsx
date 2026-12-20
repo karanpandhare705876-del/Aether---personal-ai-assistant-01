@@ -40,7 +40,9 @@ import {
   TaskManagerItem,
   UserProfileState,
   VoiceSettingsState,
+  CreativeActionMeta,
 } from "./types/aether";
+import type { CreativePendingIntent } from "./components/ThreeAssetStudio";
 import {
   executeDeviceAutomation,
   loadDirectActionMode,
@@ -90,6 +92,7 @@ import {
   AppVoiceCommandType,
   applyAerisCommand,
   DEFAULT_AERIS_SPATIAL_STATE,
+  parseLanguageSwitchCommand,
 } from "./utils/aerisVoiceCommands";
 import { TopBar } from "./components/TopBar";
 import { AetherCoreStage } from "./components/AetherCoreStage";
@@ -337,6 +340,7 @@ export default function App() {
     }
     return [];
   });
+  const [pendingCreativeIntent, setPendingCreativeIntent] = useState<CreativePendingIntent | null>(null);
   const [proactiveCheckIn, setProactiveCheckIn] = useState<{
     id: string;
     title: string;
@@ -960,12 +964,26 @@ export default function App() {
   }, [firebaseUser]);
 
   const handleUpdateVoiceSettings = useCallback((next: VoiceSettingsState) => {
-    setVoiceSettings(next);
-    voiceSettingsRef.current = next;
-    saveVoiceSettings(next);
-    if (next.syncWithVisualMode) {
+    const aerisChoice: "lyra" | "sera" =
+      next.activeVoice === "sera"
+        ? "sera"
+        : next.activeVoice === "lyra"
+        ? "lyra"
+        : next.aerisVoice === "sera"
+        ? "sera"
+        : "lyra";
+    const stamped: VoiceSettingsState = {
+      ...next,
+      aetherVoice: "orion",
+      aerisVoice: aerisChoice,
+      updatedAt: Date.now(),
+    };
+    setVoiceSettings(stamped);
+    voiceSettingsRef.current = stamped;
+    saveVoiceSettings(stamped);
+    if (stamped.syncWithVisualMode) {
       const nextComp: AssistantCompanionId =
-        next.activeVoice === "aether" || next.activeVoice === "orion"
+        stamped.activeVoice === "aether" || stamped.activeVoice === "orion"
           ? "aether"
           : "aeris";
       setActiveCompanion(nextComp);
@@ -983,16 +1001,18 @@ export default function App() {
       if (curVoice.syncWithVisualMode) {
         const syncedVoice: VoiceSettingsState["activeVoice"] =
           nextMode === "hologram"
-            ? curVoice.activeVoice === "sera" ||
-              curVoice.activeVoice === "lyra" ||
-              curVoice.activeVoice === "aeris"
-              ? curVoice.activeVoice
-              : "aeris"
-            : curVoice.activeVoice === "orion"
-            ? "orion"
-            : "aether";
+            ? curVoice.aerisVoice === "sera"
+              ? "sera"
+              : "lyra"
+            : "orion";
         if (curVoice.activeVoice !== syncedVoice) {
-          const updated = { ...curVoice, activeVoice: syncedVoice };
+          const updated: VoiceSettingsState = {
+            ...curVoice,
+            activeVoice: syncedVoice,
+            aetherVoice: "orion",
+            aerisVoice: curVoice.aerisVoice === "sera" ? "sera" : "lyra",
+            updatedAt: Date.now(),
+          };
           setVoiceSettings(updated);
           voiceSettingsRef.current = updated;
           saveVoiceSettings(updated);
@@ -1011,16 +1031,18 @@ export default function App() {
       if (curVoice.syncWithVisualMode) {
         const syncedVoice: VoiceSettingsState["activeVoice"] =
           companion === "aeris"
-            ? curVoice.activeVoice === "sera" ||
-              curVoice.activeVoice === "lyra" ||
-              curVoice.activeVoice === "aeris"
-              ? curVoice.activeVoice
-              : "aeris"
-            : curVoice.activeVoice === "orion"
-            ? "orion"
-            : "aether";
+            ? curVoice.aerisVoice === "sera"
+              ? "sera"
+              : "lyra"
+            : "orion";
         if (curVoice.activeVoice !== syncedVoice) {
-          const updated = { ...curVoice, activeVoice: syncedVoice };
+          const updated: VoiceSettingsState = {
+            ...curVoice,
+            activeVoice: syncedVoice,
+            aetherVoice: "orion",
+            aerisVoice: curVoice.aerisVoice === "sera" ? "sera" : "lyra",
+            updatedAt: Date.now(),
+          };
           setVoiceSettings(updated);
           voiceSettingsRef.current = updated;
           saveVoiceSettings(updated);
@@ -1404,15 +1426,34 @@ export default function App() {
         setInteractionSettings((prev) => ({ ...prev, preferredInterface: "hologram" }));
         pushNotification("Stage Focused", "AERIS hologram view is now active.", "voice");
       } else if (cmd === "switch_voice" && rawText) {
-        const targetMatch = rawText.toLowerCase().match(/\b(aether|aeris|lyra|sera|orion)\b/);
-        const target = (targetMatch?.[1] as VoiceSettingsState["activeVoice"] | undefined) ?? "aeris";
+        const lowerRaw = rawText.toLowerCase();
+        const target: VoiceSettingsState["activeVoice"] =
+          /\b(itachi|orion|aether|atlas)\b/.test(lowerRaw)
+            ? "orion"
+            : /\b(hinata|sera)\b/.test(lowerRaw)
+            ? "sera"
+            : /\b(mikasa|lyra)\b/.test(lowerRaw)
+            ? "lyra"
+            : curVoice.aerisVoice === "sera"
+            ? "sera"
+            : "lyra";
+        const nextAerisVoice: "lyra" | "sera" =
+          target === "sera" ? "sera" : target === "lyra" ? "lyra" : curVoice.aerisVoice === "sera" ? "sera" : "lyra";
         handleUpdateVoiceSettings({
           ...curVoice,
           activeVoice: target,
+          aetherVoice: "orion",
+          aerisVoice: nextAerisVoice,
         });
+        const label =
+          target === "orion"
+            ? "AETHER — Itachi-inspired"
+            : target === "sera"
+            ? "AERIS — Hinata-inspired"
+            : "AERIS — Mikasa-inspired";
         pushNotification(
           "Voice Profile Switched",
-          `Active voice changed to ${target.toUpperCase()}.`,
+          `Active voice changed to ${label} and saved.`,
           "voice"
         );
       } else if (cmd === "switch_search") {
@@ -1954,9 +1995,30 @@ export default function App() {
                 }
               }
             }
+            let parsedCreativeMeta: CreativeActionMeta | undefined;
+            if (payload.creativeAction && typeof payload.creativeAction === "object") {
+              const ca = payload.creativeAction as CreativeActionMeta;
+              if (ca.matched && ca.action) {
+                parsedCreativeMeta = ca;
+                setPendingCreativeIntent({
+                  id: `ci-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  action: ca.action,
+                  prompt: ca.prompt,
+                  stylePreset: ca.stylePreset,
+                  aspectRatio: ca.aspectRatio,
+                  archetype: ca.archetype,
+                  materialPreset: ca.materialPreset,
+                  colorHex: ca.colorHex,
+                  exportFormat: ca.exportFormat,
+                });
+                setWorkspaceTab("images");
+                setActivePage("chatbot");
+              }
+            }
             patchAssistant((m) => ({
               ...m,
               deviceAutomation: executedAutomationMeta ?? m.deviceAutomation,
+              creativeAction: parsedCreativeMeta ?? m.creativeAction,
               activeProvider:
                 typeof payload.activeProvider === "string"
                   ? payload.activeProvider
@@ -2311,6 +2373,10 @@ export default function App() {
           mimeType?: string;
           aspectRatio?: string;
           caption?: string;
+          providerUsed?: string;
+          modelUsed?: string;
+          isProceduralFallback?: boolean;
+          fallbackReason?: string;
           error?: string;
         };
         if (!resp.ok || !data.dataUrl) {
@@ -2323,6 +2389,10 @@ export default function App() {
           dataUrl: data.dataUrl,
           mimeType: data.mimeType || "image/png",
           aspectRatio: data.aspectRatio || "1:1",
+          providerUsed: data.providerUsed,
+          modelUsed: data.modelUsed,
+          isProceduralFallback: data.isProceduralFallback,
+          fallbackReason: data.fallbackReason,
           createdAt: Date.now(),
         };
         handleSaveGeneratedImage(artifact);
@@ -2716,6 +2786,66 @@ export default function App() {
         handleUpdateInteractionSettings({ ...curInteraction, paused: false });
       }
 
+      const langSwitch = parseLanguageSwitchCommand(clean);
+      if (langSwitch) {
+        const latestVoice = voiceSettingsRef.current;
+        const activeId = latestVoice.activeVoice;
+        const updatedVoice: VoiceSettingsState = {
+          ...latestVoice,
+          profiles: {
+            ...latestVoice.profiles,
+            [activeId]: {
+              ...latestVoice.profiles[activeId],
+              language: langSwitch.locale,
+            },
+          },
+          updatedAt: Date.now(),
+        };
+        handleUpdateVoiceSettings(updatedVoice);
+
+        const userMsg: ChatMessage = {
+          id: createUniqueId("user"),
+          role: "user",
+          content: clean,
+          createdAt: Date.now(),
+        };
+        const replyMsg: ChatMessage = {
+          id: createUniqueId("ai"),
+          role: "assistant",
+          content: langSwitch.confirmation,
+          createdAt: Date.now(),
+        };
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === conv.id
+              ? {
+                  ...c,
+                  updatedAt: Date.now(),
+                  messages: [...c.messages, userMsg, replyMsg],
+                }
+              : c
+          )
+        );
+        inFlightConvsRef.current.delete(conv.id);
+
+        if (!updatedVoice.muted && updatedVoice.autoSpeakReplies) {
+          const profile = getActiveVoiceProfile(updatedVoice);
+          setActivity("speaking");
+          void voiceAudioController.play({
+            text: langSwitch.confirmation,
+            profile,
+            provider: updatedVoice.provider,
+            muted: false,
+            onAmplitude: setSpeechAmplitude,
+            onDone: () => {
+              setSpeechAmplitude(0);
+              setActivity("idle");
+            },
+          });
+        }
+        return langSwitch.confirmation;
+      }
+
       const projectForConv = conv.projectId
         ? chatProjectsRef.current.find((p) => p.id === conv.projectId) ?? null
         : null;
@@ -2786,13 +2916,11 @@ export default function App() {
         projectForConv
       );
 
-      const latestInteraction = interactionSettingsRef.current;
       const latestVoice = voiceSettingsRef.current;
       const shouldAutoSpeak =
         Boolean(finalReply) &&
-        latestInteraction.voiceResponseMode === "auto_speak" &&
-        latestInteraction.communicationMode !== "text" &&
-        !latestVoice.muted;
+        !latestVoice.muted &&
+        latestVoice.autoSpeakReplies;
 
       if (shouldAutoSpeak && finalReply) {
         const profile = getActiveVoiceProfile(latestVoice);
@@ -2812,7 +2940,12 @@ export default function App() {
 
       return finalReply;
     },
-    [handleUpdateInteractionSettings, handleUpdateMemoryPrefs, streamIntoConversation]
+    [
+      handleUpdateInteractionSettings,
+      handleUpdateMemoryPrefs,
+      handleUpdateVoiceSettings,
+      streamIntoConversation,
+    ]
   );
 
   const handleRunWorkflowHeadless = useCallback(
@@ -3174,6 +3307,8 @@ export default function App() {
           onDeleteTask={handleDeleteTask}
           onClearTasks={handleClearTasks}
           onRestoreBackup={handleRestoreBackup}
+          pendingCreativeIntent={pendingCreativeIntent}
+          onConsumeCreativeIntent={() => setPendingCreativeIntent(null)}
           proactiveCheckIn={proactiveCheckIn}
           onDismissProactiveCheckIn={(id) => {
             setProactiveCheckIn(null);

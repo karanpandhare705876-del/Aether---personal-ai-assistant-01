@@ -118,9 +118,14 @@ const DATA_DIR = process.env.AETHER_DATA_DIR?.trim()
 const VAULT_KEY_FILE = path.join(DATA_DIR, ".vault-key");
 const VAULT_STORE_FILE = path.join(DATA_DIR, "integrations-vault.json");
 
+type VaultKeySource = "env" | "local_file" | "ephemeral_memory";
+let vaultKeySource: VaultKeySource = "ephemeral_memory";
+const unrecoverableProviders = new Set<IntegrationProviderId>();
+
 const VAULT_KEY = (() => {
   const envSecret = process.env.AETHER_VAULT_SECRET?.trim();
   if (envSecret && envSecret.length >= 16) {
+    vaultKeySource = "env";
     return crypto.createHash("sha256").update(envSecret).digest();
   }
   try {
@@ -128,6 +133,7 @@ const VAULT_KEY = (() => {
     if (fs.existsSync(VAULT_KEY_FILE)) {
       const hex = fs.readFileSync(VAULT_KEY_FILE, "utf8").trim();
       if (/^[0-9a-f]{64}$/i.test(hex)) {
+        vaultKeySource = "local_file";
         return Buffer.from(hex, "hex");
       }
     }
@@ -136,8 +142,10 @@ const VAULT_KEY = (() => {
       encoding: "utf8",
       mode: 0o600,
     });
+    vaultKeySource = "local_file";
     return generated;
   } catch {
+    vaultKeySource = "ephemeral_memory";
     return crypto.randomBytes(32);
   }
 })();
@@ -732,6 +740,15 @@ const OPTIONAL_KEY_PROVIDERS = new Set<IntegrationProviderId>([
       const canDecrypt = hasSecretBlob
         ? Boolean(decryptBundle(saved.encryptedSecret!))
         : false;
+      if (hasSecretBlob && !canDecrypt) {
+        unrecoverableProviders.add(saved.id);
+        recordPluginLog({
+          providerId: saved.id,
+          action: "vault_recovery_needed",
+          status: "error",
+          message: `Encrypted credential for ${def.name} could not be decrypted with the current vault key. Set the original AETHER_VAULT_SECRET or reconnect the API key securely.`,
+        });
+      }
       const needsKey = !OPTIONAL_KEY_PROVIDERS.has(saved.id);
       const hasValidConnection = needsKey
         ? canDecrypt && Boolean(saved.connected)
@@ -750,8 +767,16 @@ const OPTIONAL_KEY_PROVIDERS = new Set<IntegrationProviderId>([
             : def.availableModels,
         permissions: { ...def.permissions, ...(saved.permissions ?? {}) },
         lastTestedAt: hasValidConnection ? saved.lastTestedAt : undefined,
-        lastTestStatus: hasValidConnection ? saved.lastTestStatus : "untested",
-        lastTestMessage: hasValidConnection ? saved.lastTestMessage : undefined,
+        lastTestStatus: hasValidConnection
+          ? saved.lastTestStatus
+          : hasSecretBlob && !canDecrypt
+          ? "error"
+          : "untested",
+        lastTestMessage: hasValidConnection
+          ? saved.lastTestMessage
+          : hasSecretBlob && !canDecrypt
+          ? "Vault key changed after migration. Reconnect key or restore AETHER_VAULT_SECRET."
+          : undefined,
         lastLatencyMs: hasValidConnection ? saved.lastLatencyMs : undefined,
         usageCount: typeof saved.usageCount === "number" ? saved.usageCount : 0,
         updatedAt: saved.updatedAt || def.updatedAt,
@@ -781,7 +806,10 @@ export function listIntegrations(): PublicIntegrationView[] {
 
     if (!isConnected) {
       connectionStatus = "missing_credentials";
-      if (rec.id === "google_search") {
+      if (unrecoverableProviders.has(rec.id)) {
+        statusDetail =
+          "Encrypted credential could not be decrypted after environment migration. Restore original AETHER_VAULT_SECRET or reconnect the API key.";
+      } else if (rec.id === "google_search") {
         const hasKey = Boolean(process.env.GOOGLE_SEARCH_API_KEY?.trim());
         const hasCx = Boolean(process.env.GOOGLE_SEARCH_CX?.trim());
         if (hasKey && !hasCx) {
@@ -977,6 +1005,7 @@ export function connectIntegration(params: {
   };
 
   vaultMap.set(params.id, nextRec);
+  unrecoverableProviders.delete(params.id);
   saveVaultToDisk();
   recordPluginLog({
     providerId: params.id,
@@ -1930,4 +1959,300 @@ export function uninstallIntegrationCompletely(id: IntegrationProviderId): {
     preservedUserData: true,
   };
 }
+
+const PROVIDER_ENV_VAR_NAMES: Partial<Record<IntegrationProviderId, string[]>> = {
+  gemini: ["GEMINI_API_KEY"],
+  openai: ["OPENAI_API_KEY"],
+  anthropic: ["ANTHROPIC_API_KEY"],
+  openrouter: ["OPENROUTER_API_KEY"],
+  groq: ["GROQ_API_KEY"],
+  mistral: ["MISTRAL_API_KEY"],
+  deepseek: ["DEEPSEEK_API_KEY"],
+  ollama: ["OLLAMA_BASE_URL"],
+  llama_cpp: ["LLAMA_CPP_BASE_URL"],
+  elevenlabs: ["ELEVENLABS_API_KEY"],
+  tavily_search: ["TAVILY_API_KEY"],
+  brave_search: ["BRAVE_SEARCH_API_KEY"],
+  google_search: ["GOOGLE_SEARCH_API_KEY", "GOOGLE_SEARCH_CX"],
+};
+
+export interface PortableProviderConfigEntry {
+  id: IntegrationProviderId;
+  enabled: boolean;
+  modelName?: string;
+  endpointUrl?: string;
+  permissions: IntegrationPermissions;
+  requiredEnvVars: string[];
+}
+
+export interface PortableApiConfigFile {
+  schemaVersion: 1;
+  app: "AETHER+AERIS";
+  secretsIncluded: false;
+  exportedAt: string;
+  operatingMode?: "auto" | "online" | "offline";
+  providers: PortableProviderConfigEntry[];
+}
+
+export interface IntegrationPortabilityStatus {
+  gemini: {
+    configured: boolean;
+    source: "env";
+    envVar: "GEMINI_API_KEY";
+    enabled: boolean;
+    modelName?: string;
+    lastTestStatus?: "ok" | "error" | "untested";
+    lastLatencyMs?: number;
+  };
+  vault: {
+    keySource: VaultKeySource;
+    usesPersistentEnvSecret: boolean;
+    encryptedProviderCount: number;
+    unrecoverableProviders: IntegrationProviderId[];
+    warning?: string;
+  };
+  untestedOrFailingVaultProviders: Array<{
+    id: IntegrationProviderId;
+    name: string;
+    source: "env" | "vault";
+    lastTestStatus?: "ok" | "error" | "untested";
+    maskedKey?: string;
+    statusDetail?: string;
+  }>;
+  persistsAutomatically: string[];
+  requiresEnvSetup: Array<{
+    envVar: string;
+    required: boolean;
+    configured: boolean;
+    purpose: string;
+  }>;
+  recoverySteps: string[];
+}
+
+export function exportPortableApiConfig(
+  operatingMode?: "auto" | "online" | "offline"
+): PortableApiConfigFile {
+  const providers: PortableProviderConfigEntry[] = [...vaultMap.values()].map((rec) => ({
+    id: rec.id,
+    enabled: rec.enabled,
+    modelName: rec.modelName,
+    endpointUrl: rec.endpointUrl,
+    permissions: { ...rec.permissions },
+    requiredEnvVars: PROVIDER_ENV_VAR_NAMES[rec.id] ?? [],
+  }));
+  return {
+    schemaVersion: 1,
+    app: "AETHER+AERIS",
+    secretsIncluded: false,
+    exportedAt: new Date().toISOString(),
+    operatingMode,
+    providers,
+  };
+}
+
+export function restorePortableApiConfig(
+  input: unknown
+): {
+  restoredCount: number;
+  skippedCount: number;
+  warnings: string[];
+  missingEnvProviders: Array<{ id: IntegrationProviderId; requiredEnvVars: string[] }>;
+} {
+  if (!input || typeof input !== "object") {
+    throw new Error("Portable config payload must be a JSON object.");
+  }
+  const obj = input as Partial<PortableApiConfigFile>;
+  if (!Array.isArray(obj.providers)) {
+    throw new Error("Portable config JSON is missing the 'providers' array.");
+  }
+
+  let restoredCount = 0;
+  let skippedCount = 0;
+  const warnings: string[] = [];
+
+  for (const entry of obj.providers) {
+    if (!entry || typeof entry !== "object" || typeof entry.id !== "string") {
+      skippedCount += 1;
+      continue;
+    }
+    const existing = vaultMap.get(entry.id as IntegrationProviderId);
+    if (!existing) {
+      skippedCount += 1;
+      warnings.push(`Skipped unknown provider id: ${entry.id}`);
+      continue;
+    }
+
+    let safeEndpoint = existing.endpointUrl;
+    if (typeof entry.endpointUrl === "string" && entry.endpointUrl.trim()) {
+      try {
+        safeEndpoint =
+          existing.id === "ollama" || existing.id === "llama_cpp"
+            ? validateLocalServiceEndpointUrl(
+                entry.endpointUrl,
+                existing.id === "llama_cpp" ? "llama.cpp" : "Ollama"
+              )
+                .toString()
+                .replace(/\/+$/, "")
+            : validateExternalEndpointUrl(entry.endpointUrl).toString().replace(/\/+$/, "");
+      } catch (err) {
+        warnings.push(
+          `Kept existing endpoint for ${existing.name}: ${
+            err instanceof Error ? err.message : "Invalid endpoint URL"
+          }`
+        );
+      }
+    }
+
+    const perms = entry.permissions ?? existing.permissions;
+    const nextRec: StoredIntegrationRecord = {
+      ...existing,
+      enabled: typeof entry.enabled === "boolean" ? entry.enabled : existing.enabled,
+      modelName:
+        typeof entry.modelName === "string" && entry.modelName.trim()
+          ? entry.modelName.trim().slice(0, 120)
+          : existing.modelName,
+      endpointUrl: safeEndpoint,
+      permissions: {
+        readData:
+          typeof perms.readData === "boolean" ? perms.readData : existing.permissions.readData,
+        generateContent:
+          typeof perms.generateContent === "boolean"
+            ? perms.generateContent
+            : existing.permissions.generateContent,
+        executeActions:
+          typeof perms.executeActions === "boolean"
+            ? perms.executeActions
+            : existing.permissions.executeActions,
+      },
+      // Never overwrite or clear existing encrypted secrets or connection state
+      updatedAt: Date.now(),
+    };
+    vaultMap.set(existing.id, nextRec);
+    restoredCount += 1;
+  }
+
+  saveVaultToDisk();
+  recordPluginLog({
+    providerId: "gemini",
+    action: "portable_config_restore",
+    status: "ok",
+    message: `Restored non-secret configuration for ${restoredCount} provider(s); existing secrets preserved untouched.`,
+  });
+
+  const allViews = listIntegrations();
+  const missingEnvProviders = allViews
+    .filter((v) => v.enabled && !v.connected && (PROVIDER_ENV_VAR_NAMES[v.id]?.length ?? 0) > 0)
+    .map((v) => ({
+      id: v.id,
+      requiredEnvVars: PROVIDER_ENV_VAR_NAMES[v.id] ?? [],
+    }));
+
+  return { restoredCount, skippedCount, warnings, missingEnvProviders };
+}
+
+export function getIntegrationPortabilityStatus(): IntegrationPortabilityStatus {
+  const all = listIntegrations();
+  const geminiView = all.find((i) => i.id === "gemini");
+  const encryptedProviderCount = [...vaultMap.values()].filter(
+    (rec) => rec.id !== "gemini" && Boolean(rec.encryptedSecret)
+  ).length;
+  const unrecoverable = [...unrecoverableProviders];
+
+  let vaultWarning: string | undefined;
+  if (unrecoverable.length > 0) {
+    vaultWarning = `${unrecoverable.length} encrypted provider(s) (${unrecoverable.join(", ")}) could not be decrypted with the current vault key. Restore the original AETHER_VAULT_SECRET or reconnect them securely.`;
+  } else if (vaultKeySource === "local_file" && encryptedProviderCount > 0) {
+    vaultWarning =
+      "Third-party vault keys are encrypted using a local .vault-key file. Set AETHER_VAULT_SECRET in your environment so encrypted credentials stay decryptable across migrations.";
+  } else if (vaultKeySource === "ephemeral_memory" && encryptedProviderCount > 0) {
+    vaultWarning =
+      "Vault is using an in-memory key because .aether-data is not writable. Set AETHER_VAULT_SECRET so credentials survive restarts.";
+  }
+
+  const untestedOrFailingVaultProviders = all
+    .filter(
+      (i) =>
+        i.id !== "gemini" &&
+        i.connected &&
+        i.enabled &&
+        (i.lastTestStatus === "error" || i.lastTestStatus === "untested")
+    )
+    .map((i) => ({
+      id: i.id,
+      name: i.name,
+      source: i.managedByServer ? ("env" as const) : ("vault" as const),
+      lastTestStatus: i.lastTestStatus,
+      maskedKey: i.maskedKey,
+      statusDetail: i.statusDetail,
+    }));
+
+  const envChecklist = [
+    {
+      envVar: "GEMINI_API_KEY",
+      required: true,
+      configured: Boolean(getGeminiApiKey()),
+      purpose: "Powers Gemini chat, voice personas, streaming TTS, Live Voice, image/3D AI.",
+    },
+    {
+      envVar: "AETHER_VAULT_SECRET",
+      required: false,
+      configured: vaultKeySource === "env",
+      purpose: "Keeps third-party encrypted vault keys readable across deploys & container rebuilds.",
+    },
+    {
+      envVar: "OPENAI_API_KEY",
+      required: false,
+      configured: Boolean(process.env.OPENAI_API_KEY?.trim()),
+      purpose: "Optional OpenAI / ChatGPT fallback provider (prefer env var over local vault).",
+    },
+    {
+      envVar: "ANTHROPIC_API_KEY",
+      required: false,
+      configured: Boolean(process.env.ANTHROPIC_API_KEY?.trim()),
+      purpose: "Optional Anthropic Claude provider.",
+    },
+    {
+      envVar: "ELEVENLABS_API_KEY",
+      required: false,
+      configured: Boolean(process.env.ELEVENLABS_API_KEY?.trim()),
+      purpose: "Optional ElevenLabs voice synthesis.",
+    },
+  ];
+
+  return {
+    gemini: {
+      configured: Boolean(getGeminiApiKey()),
+      source: "env",
+      envVar: "GEMINI_API_KEY",
+      enabled: geminiView?.enabled ?? true,
+      modelName: geminiView?.modelName,
+      lastTestStatus: geminiView?.lastTestStatus,
+      lastLatencyMs: geminiView?.lastLatencyMs,
+    },
+    vault: {
+      keySource: vaultKeySource,
+      usesPersistentEnvSecret: vaultKeySource === "env",
+      encryptedProviderCount,
+      unrecoverableProviders: unrecoverable,
+      warning: vaultWarning,
+    },
+    untestedOrFailingVaultProviders,
+    persistsAutomatically: [
+      "Backend API wiring (Gemini, Live Voice, Streaming TTS, Model Router, Integrations Vault)",
+      "Zero-secret config structure (enabled flags, model names, endpoints, permissions)",
+      "Public Firebase client config (firebase-applet-config.json) & Firestore security rules",
+      "Signed-in user profile, memory, conversations & character voice settings (Firestore sync)",
+      "Git safety rules (.gitignore excludes .env*, .aether-data/, .aether-vault/, *.key, *.db)",
+    ],
+    requiresEnvSetup: envChecklist,
+    recoverySteps: [
+      "1. In a new environment (GitHub clone, ZIP import, or new deploy), copy .env.example to .env or open platform Settings -> Secrets.",
+      "2. Set GEMINI_API_KEY securely on the backend (never paste keys into frontend code or commit .env to GitHub).",
+      "3. Optionally set AETHER_VAULT_SECRET if migrating third-party encrypted vault keys.",
+      "4. Import your exported aether-api-config.json here to restore non-secret model, endpoint & permission choices.",
+      "5. Click 'Test All' to verify live API connectivity.",
+    ],
+  };
+}
+
 

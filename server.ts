@@ -1,10 +1,12 @@
 import "dotenv/config";
+import http from "node:http";
 import express from "express";
 import fs from "node:fs";
 import path from "node:path";
 import { createServer as createViteServer } from "vite";
 import { type Part } from "@google/genai";
 import { getAiClient, getGeminiApiKey, getTtsAiClient } from "./server/gemini.ts";
+import { attachLiveVoiceWebSocketServer } from "./server/liveVoiceBridge.ts";
 import {
   buildStructuredResearchReport,
   clearSearchHistory,
@@ -33,25 +35,35 @@ import {
   connectIntegration,
   disconnectIntegration,
   discoverProviderModels,
+  exportPortableApiConfig,
   fetchExchangeReadOnlySummary,
+  getIntegrationPortabilityStatus,
   getPluginLogs,
   getIntegrationRecord,
   inspectIntegrationDependencies,
   type IntegrationPermissions,
   type IntegrationProviderId,
   listIntegrations,
+  restorePortableApiConfig,
   testIntegrationConnection,
   toggleIntegrationEnabled,
   uninstallIntegrationCompletely,
   updateIntegrationPermissions,
 } from "./server/integrationsVault.ts";
 import {
+  deleteAuthorizedRecording,
   detectLanguage,
+  getAuthorizedRecordingFile,
   getVoiceSystemStatus,
+  listAuthorizedRecordings,
   loadPersistedVoiceSettings,
+  normalizeAuthorizedCharacterId,
   normalizeServerVoiceId,
+  normalizeVoiceTranscript,
+  saveAuthorizedRecording,
   savePersistedVoiceSettings,
   synthesizeVoiceSpeech,
+  synthesizeVoiceSpeechStream,
   verifyVoiceOutput,
   type PersistedVoiceSettings,
   type VoiceEmotion,
@@ -435,6 +447,29 @@ import {
   readManagedFileForDownload,
 } from "./server/fileAutomation.ts";
 import { analyzeScreenContext } from "./server/screenUnderstanding.ts";
+import {
+  type CreativeProviderId,
+  generateCloud3DAsset,
+  generateCreativeImages,
+  getCreativeUsageStats,
+  listCreativeProviders,
+  recordCreativeUsage,
+} from "./server/creativeProviders.ts";
+import {
+  cancelCreativeJob,
+  createCreativeJob,
+  deleteCreativeAsset,
+  getCreativeJob,
+  listCreativeAssets,
+  listCreativeJobs,
+  readCreativeAssetBuffer,
+  saveCreativeAssetFile,
+  updateCreativeJob,
+} from "./server/creativeJobs.ts";
+import {
+  detectCreativeIntent,
+  infer3DArchetypeFromPrompt,
+} from "./server/creativeIntent.ts";
 
 const PORT = Number(process.env.PORT ?? 3000);
 const IS_PROD = process.env.NODE_ENV === "production";
@@ -782,6 +817,73 @@ async function createApp(): Promise<express.Express> {
     }
   });
 
+  // Authorized original character voice recordings (strictly Itachi/orion, Mikasa/lyra, Hinata/sera)
+  app.get("/api/voice/recordings", (_req, res) => {
+    res.json({
+      ok: true,
+      recordings: listAuthorizedRecordings(),
+    });
+  });
+
+  app.post("/api/voice/recordings/:id", (req, res) => {
+    try {
+      const charId = normalizeAuthorizedCharacterId(req.params.id);
+      if (!charId) {
+        res.status(400).json({
+          error: "Only Itachi (orion), Mikasa (lyra), and Hinata (sera) voice slots are supported.",
+        });
+        return;
+      }
+      const { dataBase64, fileName, mimeType } = (req.body ?? {}) as {
+        dataBase64?: string;
+        fileName?: string;
+        mimeType?: string;
+      };
+      if (typeof dataBase64 !== "string" || !dataBase64.trim()) {
+        res.status(400).json({ error: "Audio data is required." });
+        return;
+      }
+      const saved = saveAuthorizedRecording({
+        characterId: charId,
+        dataBase64,
+        fileName: typeof fileName === "string" ? fileName : undefined,
+        mimeType: typeof mimeType === "string" ? mimeType : undefined,
+      });
+      res.json({ ok: true, recording: saved });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to save authorized recording.";
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  app.get("/api/voice/recordings/:id", (req, res) => {
+    const charId = normalizeAuthorizedCharacterId(req.params.id);
+    if (!charId) {
+      res.status(404).json({ error: "Character voice slot not found." });
+      return;
+    }
+    const file = getAuthorizedRecordingFile(charId);
+    if (!file) {
+      res.status(404).json({ error: "Authorized original recording has not been uploaded." });
+      return;
+    }
+    res.setHeader("Content-Type", file.mimeType);
+    res.setHeader("Content-Length", String(file.sizeBytes));
+    res.setHeader("Cache-Control", "private, max-age=604800");
+    res.setHeader("Accept-Ranges", "bytes");
+    res.sendFile(file.absPath);
+  });
+
+  app.delete("/api/voice/recordings/:id", (req, res) => {
+    const charId = normalizeAuthorizedCharacterId(req.params.id);
+    if (!charId) {
+      res.status(400).json({ error: "Invalid character voice slot." });
+      return;
+    }
+    const updated = deleteAuthorizedRecording(charId);
+    res.json({ ok: true, recording: updated });
+  });
+
   // Live Web Search, Safe Webpage Reader, Option Comparison & Toggleable History Endpoints
   app.post("/api/search", async (req, res) => {
     try {
@@ -1048,192 +1150,443 @@ async function createApp(): Promise<express.Express> {
     }
   });
 
-  // Real Image Generation & Editing Endpoint (Cloud + Compatible Offline Procedural PNG Engine)
+  // Real Image Generation & Editing Endpoint (Modular Providers: Gemini Interactions API + OpenAI + Procedural)
   app.post("/api/images/generate", async (req, res) => {
     try {
       const {
         prompt,
+        stylePreset = "auto",
         aspectRatio = "1:1",
+        quality = "standard",
+        resolution = "1K",
+        count = 1,
+        background = "auto",
+        preferredProvider = "auto",
+        task = "generate",
         sourceImageBase64,
         sourceMimeType,
+        maskImageBase64,
+        referenceImages,
         engine,
+        persist = true,
       } = req.body as {
         prompt?: string;
+        stylePreset?: string;
         aspectRatio?: string;
+        quality?: "standard" | "high" | "ultra";
+        resolution?: "1K" | "2K" | "4K";
+        count?: number;
+        background?: "auto" | "transparent" | "opaque";
+        preferredProvider?: CreativeProviderId | "auto";
+        task?: "generate" | "edit" | "mask_edit" | "upscale";
         sourceImageBase64?: string;
         sourceMimeType?: string;
+        maskImageBase64?: string;
+        referenceImages?: Array<{ base64: string; mimeType: string }>;
         engine?: "auto" | "procedural";
+        persist?: boolean;
       };
 
-      if (!prompt || !prompt.trim()) {
+      const cleanPrompt = (prompt || (task === "upscale" ? "Upscale image" : "")).trim();
+      if (!cleanPrompt) {
         res.status(400).json({ error: "Image prompt is required." });
         return;
       }
 
-      const validAspects = ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9"];
-      const safeAspect = validAspects.includes(aspectRatio) ? aspectRatio : "1:1";
+      const resolvedProvider: CreativeProviderId | "auto" =
+        engine === "procedural" ? "procedural-image" : preferredProvider;
 
-      const useProcedural =
-        engine === "procedural" ||
-        isOfflinePolicyActive() ||
-        (!getGeminiApiKey() && !(getOpenAiApiKey() && getIntegrationRecord("openai")?.connected));
-
-      if (useProcedural) {
-        const proc = generateProceduralImage({
-          prompt: prompt.trim(),
-          aspectRatio: safeAspect,
-          sourceImageBase64,
-          sourceMimeType,
-        });
-        res.json({
-          dataUrl: proc.dataUrl,
-          mimeType: proc.mimeType,
-          aspectRatio: proc.aspectRatio,
-          caption: proc.caption,
-          engine: "aether-procedural-image-v1",
-          styleUsed: proc.styleUsed,
-          offlineGenerated: true,
-        });
-        return;
-      }
-
-      // 1. Try connected OpenAI image generation if user configured OpenAI in Integrations
-      const openAiKey = getOpenAiApiKey();
-      const openAiRec = getIntegrationRecord("openai");
-      if (
-        openAiKey &&
-        openAiRec?.connected &&
-        openAiRec.permissions.generateContent &&
-        !sourceImageBase64
-      ) {
-        const sizeMap: Record<string, string> = {
-          "1:1": "1024x1024",
-          "16:9": "1792x1024",
-          "9:16": "1024x1792",
-        };
-        const oaiResp = await fetch("https://api.openai.com/v1/images/generations", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${openAiKey}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            model: "dall-e-3",
-            prompt: prompt.trim(),
-            n: 1,
-            size: sizeMap[safeAspect] ?? "1024x1024",
-            response_format: "b64_json",
-          }),
-        });
-        if (oaiResp.ok) {
-          const oaiJson = (await oaiResp.json()) as {
-            data?: Array<{ b64_json?: string; revised_prompt?: string }>;
-          };
-          const b64 = oaiJson.data?.[0]?.b64_json;
-          if (b64) {
-            res.json({
-              dataUrl: `data:image/png;base64,${b64}`,
-              mimeType: "image/png",
-              aspectRatio: safeAspect,
-              caption: oaiJson.data?.[0]?.revised_prompt || prompt.trim(),
-            });
-            return;
-          }
-        }
-      }
-
-      // 2. Try Gemini image model (gemini-3.1-flash-lite-image) when supported by active key
-      if (!getGeminiApiKey()) {
-        const proc = generateProceduralImage({
-          prompt: prompt.trim(),
-          aspectRatio: safeAspect,
-          sourceImageBase64,
-          sourceMimeType,
-        });
-        res.json({
-          dataUrl: proc.dataUrl,
-          mimeType: proc.mimeType,
-          aspectRatio: proc.aspectRatio,
-          caption: proc.caption,
-          engine: "aether-procedural-image-v1",
-          styleUsed: proc.styleUsed,
-          offlineGenerated: true,
-        });
-        return;
-      }
-
-      const ai = getAiClient();
-      const parts: Part[] = [];
-      if (sourceImageBase64 && sourceMimeType) {
-        parts.push({
-          inlineData: {
-            data: sourceImageBase64,
-            mimeType: sourceMimeType,
-          },
-        });
-      }
-      parts.push({ text: prompt.trim() });
-
-      const response = await ai.models.generateContent({
-        model: "gemini-3.1-flash-lite-image",
-        contents: { parts },
-        config: {
-          imageConfig: {
-            aspectRatio: safeAspect,
-          },
-        },
+      const { job, controller } = createCreativeJob({
+        kind:
+          task === "upscale"
+            ? "image-upscale"
+            : task === "mask_edit"
+            ? "image-mask-edit"
+            : sourceImageBase64
+            ? "image-edit"
+            : "image-generate",
+        prompt: cleanPrompt,
+        providerRequested: resolvedProvider,
+        payloadSnapshot: { stylePreset, aspectRatio, quality, resolution, count, background, task },
       });
 
-      let imageDataUrl = "";
-      let imageMime = "image/png";
-      let caption = "";
+      res.on("close", () => {
+        if (!res.writableEnded) controller.abort();
+      });
 
-      for (const part of response.candidates?.[0]?.content?.parts ?? []) {
-        const p = part as {
-          thought?: boolean;
-          inlineData?: { data?: string; mimeType?: string };
-          text?: string;
-        };
-        if (p.thought) continue;
-        if (p.inlineData?.data) {
-          imageMime = p.inlineData.mimeType ?? "image/png";
-          imageDataUrl = `data:${imageMime};base64,${p.inlineData.data}`;
-        } else if (p.text) {
-          caption += p.text;
+      updateCreativeJob(job.id, { status: "running", progress: 25, stage: "Generating image..." });
+
+      const outputs = await generateCreativeImages({
+        prompt: cleanPrompt,
+        stylePreset,
+        aspectRatio,
+        quality,
+        resolution,
+        count: Math.min(Math.max(Number(count) || 1, 1), 4),
+        background,
+        preferredProvider: resolvedProvider,
+        task,
+        sourceImageBase64,
+        sourceMimeType,
+        maskImageBase64,
+        referenceImages,
+        signal: controller.signal,
+      });
+
+      const savedAssets: ReturnType<typeof saveCreativeAssetFile>[] = [];
+      if (persist) {
+        for (const out of outputs) {
+          const b64 = out.dataUrl.split(",")[1] || "";
+          if (!b64) continue;
+          const ext =
+            out.mimeType === "image/jpeg"
+              ? "jpg"
+              : out.mimeType === "image/webp"
+              ? "webp"
+              : "png";
+          const saved = saveCreativeAssetFile({
+            kind: "image",
+            title: cleanPrompt.slice(0, 60),
+            prompt: cleanPrompt,
+            buffer: Buffer.from(b64, "base64"),
+            mimeType: out.mimeType,
+            format: ext,
+            aspectRatio: out.aspectRatio,
+            resolution: out.resolution,
+            providerUsed: out.providerUsed,
+            modelUsed: out.modelUsed,
+            isProceduralFallback: out.isProceduralFallback,
+            fallbackReason: out.fallbackReason,
+          });
+          savedAssets.push(saved);
         }
       }
 
-      if (!imageDataUrl) {
-        const proc = generateProceduralImage({
-          prompt: prompt.trim(),
-          aspectRatio: safeAspect,
-          sourceImageBase64,
-          sourceMimeType,
-        });
-        res.json({
-          dataUrl: proc.dataUrl,
-          mimeType: proc.mimeType,
-          aspectRatio: proc.aspectRatio,
-          caption: proc.caption,
-          engine: "aether-procedural-image-v1",
-          styleUsed: proc.styleUsed,
-          offlineGenerated: true,
-        });
-        return;
-      }
+      const totalCost = outputs.reduce((s, o) => s + o.estimatedCostUsd, 0);
+      updateCreativeJob(job.id, {
+        status: "completed",
+        progress: 100,
+        stage: "Completed",
+        providerUsed: outputs[0].providerUsed,
+        modelUsed: outputs[0].modelUsed,
+        resultAssetIds: savedAssets.map((a) => a.id),
+        estimatedCostUsd: totalCost,
+      });
 
+      const primary = outputs[0];
       res.json({
-        dataUrl: imageDataUrl,
-        mimeType: imageMime,
-        aspectRatio: safeAspect,
-        caption: caption.trim() || prompt.trim(),
+        dataUrl: primary.dataUrl,
+        mimeType: primary.mimeType,
+        aspectRatio: primary.aspectRatio,
+        resolution: primary.resolution,
+        caption: primary.caption,
+        engine: primary.modelUsed,
+        providerUsed: primary.providerUsed,
+        modelUsed: primary.modelUsed,
+        offlineGenerated: primary.isProceduralFallback,
+        isProceduralFallback: primary.isProceduralFallback,
+        fallbackReason: primary.fallbackReason,
+        estimatedCostUsd: totalCost,
+        jobId: job.id,
+        images: outputs.map((o, idx) => ({
+          ...o,
+          assetId: savedAssets[idx]?.id,
+          fileUrl: savedAssets[idx]?.fileUrl,
+          sizeBytes: savedAssets[idx]?.sizeBytes,
+        })),
       });
     } catch (err) {
       const info = formatFriendlyAiError(err);
       res.status(info.status).json({
         error: info.isQuotaOrAuth
-          ? "Image generation requires an active billing-enabled Gemini image key or a connected OpenAI integration in Plugins & Integrations."
+          ? "Image generation requires an active billing-enabled Gemini key (Settings > Secrets) or a connected OpenAI integration."
           : info.friendlyMessage,
+      });
+    }
+  });
+
+  // Modular Creative Provider Registry, Jobs & Persistent 3D/Image Asset Routes
+  app.get("/api/creative/providers", (_req, res) => {
+    res.json({
+      ok: true,
+      providers: listCreativeProviders(),
+      usage: getCreativeUsageStats(),
+    });
+  });
+
+  app.post("/api/creative/intent", (req, res) => {
+    const { text, hasImageAttachment } = (req.body || {}) as {
+      text?: string;
+      hasImageAttachment?: boolean;
+    };
+    res.json({ ok: true, intent: detectCreativeIntent(text || "", Boolean(hasImageAttachment)) });
+  });
+
+  app.get("/api/creative/jobs", (req, res) => {
+    const limit = Math.min(Math.max(Number(req.query.limit) || 25, 1), 80);
+    res.json({ ok: true, jobs: listCreativeJobs(limit) });
+  });
+
+  app.get("/api/creative/jobs/:id", (req, res) => {
+    const job = getCreativeJob(req.params.id);
+    if (!job) {
+      res.status(404).json({ error: "Creative job not found." });
+      return;
+    }
+    res.json({ ok: true, job });
+  });
+
+  app.post("/api/creative/jobs/:id/cancel", (req, res) => {
+    const job = cancelCreativeJob(req.params.id);
+    if (!job) {
+      res.status(404).json({ error: "Creative job not found." });
+      return;
+    }
+    res.json({ ok: true, job });
+  });
+
+  app.get("/api/creative/assets", (req, res) => {
+    const rawKind = req.query.kind;
+    const kind = rawKind === "image" || rawKind === "3d" ? rawKind : undefined;
+    res.json({ ok: true, assets: listCreativeAssets(kind) });
+  });
+
+  app.get("/api/creative/assets/:id/file", (req, res) => {
+    const found = readCreativeAssetBuffer(req.params.id);
+    if (!found) {
+      res.status(404).json({ error: "Asset file not found." });
+      return;
+    }
+    res.setHeader("Content-Type", found.asset.mimeType);
+    res.setHeader("Content-Length", String(found.buffer.byteLength));
+    res.setHeader(
+      "Content-Disposition",
+      `inline; filename="${found.asset.fileName.replace(/"/g, "")}"`
+    );
+    res.send(found.buffer);
+  });
+
+  app.delete("/api/creative/assets/:id", (req, res) => {
+    const deleted = deleteCreativeAsset(req.params.id);
+    if (!deleted) {
+      res.status(404).json({ error: "Creative asset not found." });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post("/api/creative/assets/3d", (req, res) => {
+    try {
+      const {
+        title,
+        prompt,
+        format = "glb",
+        base64Data,
+        archetype,
+        polyCount,
+        vertexCount,
+        hasAnimation,
+        providerUsed = "procedural-3d",
+        modelUsed = "aether-threejs-parametric-v1",
+        metadata,
+      } = (req.body || {}) as {
+        title?: string;
+        prompt?: string;
+        format?: string;
+        base64Data?: string;
+        archetype?: string;
+        polyCount?: number;
+        vertexCount?: number;
+        hasAnimation?: boolean;
+        providerUsed?: CreativeProviderId;
+        modelUsed?: string;
+        metadata?: Record<string, unknown>;
+      };
+      if (!base64Data || typeof base64Data !== "string") {
+        res.status(400).json({ error: "base64Data is required to persist a 3D asset." });
+        return;
+      }
+      const cleanFormat = ["glb", "gltf", "obj", "stl"].includes(format.toLowerCase())
+        ? format.toLowerCase()
+        : "glb";
+      const buf = Buffer.from(base64Data, "base64");
+      if (buf.byteLength === 0 || buf.byteLength > 50 * 1024 * 1024) {
+        res.status(400).json({ error: "3D asset size must be between 1 byte and 50 MB." });
+        return;
+      }
+      const mimeMap: Record<string, string> = {
+        glb: "model/gltf-binary",
+        gltf: "model/gltf+json",
+        obj: "text/plain",
+        stl: "model/stl",
+      };
+      const saved = saveCreativeAssetFile({
+        kind: "3d",
+        title: (title || prompt || "3D Model").slice(0, 80),
+        prompt: prompt || title || "3D Model",
+        buffer: buf,
+        mimeType: mimeMap[cleanFormat],
+        format: cleanFormat,
+        providerUsed,
+        modelUsed,
+        isProceduralFallback: providerUsed === "procedural-3d",
+        archetype,
+        polyCount: Number.isFinite(Number(polyCount)) ? Number(polyCount) : undefined,
+        vertexCount: Number.isFinite(Number(vertexCount)) ? Number(vertexCount) : undefined,
+        hasAnimation: Boolean(hasAnimation),
+        metadata,
+      });
+      res.status(201).json({ ok: true, asset: saved });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to save 3D asset.",
+      });
+    }
+  });
+
+  app.post("/api/creative/3d/generate", async (req, res) => {
+    try {
+      const {
+        prompt,
+        sourceImageDataUrl,
+        preferredProvider = "auto",
+        archetypeOverride,
+        materialPreset,
+        colorHex,
+      } = (req.body || {}) as {
+        prompt?: string;
+        sourceImageDataUrl?: string;
+        preferredProvider?: CreativeProviderId | "auto";
+        archetypeOverride?: string;
+        materialPreset?: string;
+        colorHex?: string;
+      };
+      const cleanPrompt = (prompt || "").trim();
+      if (!cleanPrompt && !sourceImageDataUrl) {
+        res.status(400).json({ error: "Provide a 3D prompt or reference image." });
+        return;
+      }
+      const effectivePrompt = cleanPrompt || "3D model from reference image";
+      const archetype = archetypeOverride || infer3DArchetypeFromPrompt(effectivePrompt);
+
+      const { job, controller } = createCreativeJob({
+        kind: sourceImageDataUrl ? "3d-image" : "3d-text",
+        prompt: effectivePrompt,
+        providerRequested: preferredProvider,
+        payloadSnapshot: { archetype, materialPreset, colorHex },
+      });
+
+      const hasCloud3D =
+        preferredProvider !== "procedural-3d" &&
+        ((Boolean(process.env.MESHY_API_KEY?.trim()) &&
+          (preferredProvider === "auto" || preferredProvider === "meshy-api")) ||
+          (Boolean(process.env.TRIPO_API_KEY?.trim()) &&
+            (preferredProvider === "auto" || preferredProvider === "tripo-api")));
+
+      if (hasCloud3D) {
+        // Long-running background neural 3D job
+        updateCreativeJob(job.id, { status: "running", progress: 8, stage: "Starting cloud 3D job..." });
+        res.status(202).json({
+          ok: true,
+          mode: "cloud-async",
+          job: getCreativeJob(job.id),
+        });
+        void (async () => {
+          try {
+            const cloudResult = await generateCloud3DAsset({
+              prompt: effectivePrompt,
+              sourceImageDataUrl,
+              preferredProvider,
+              signal: controller.signal,
+              onProgress: (pct, stage) => {
+                updateCreativeJob(job.id, { status: "running", progress: pct, stage });
+              },
+            });
+            if (!cloudResult) {
+              throw new Error("No cloud 3D provider returned a model.");
+            }
+            const saved = saveCreativeAssetFile({
+              kind: "3d",
+              title: effectivePrompt.slice(0, 60),
+              prompt: effectivePrompt,
+              buffer: cloudResult.glbBuffer,
+              mimeType: cloudResult.mimeType,
+              format: "glb",
+              providerUsed: cloudResult.providerUsed,
+              modelUsed: cloudResult.modelUsed,
+              isProceduralFallback: false,
+              archetype,
+              metadata: { taskId: cloudResult.taskId },
+            });
+            updateCreativeJob(job.id, {
+              status: "completed",
+              progress: 100,
+              stage: "Completed",
+              providerUsed: cloudResult.providerUsed,
+              modelUsed: cloudResult.modelUsed,
+              estimatedCostUsd: cloudResult.estimatedCostUsd,
+              resultAssetIds: [saved.id],
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : "Cloud 3D generation failed.";
+            recordCreativeUsage({
+              category: "3d",
+              providerId: preferredProvider === "tripo-api" ? "tripo-api" : "meshy-api",
+              isProcedural: false,
+              ok: false,
+              estimatedCostUsd: 0,
+            });
+            updateCreativeJob(job.id, {
+              status: controller.signal.aborted ? "cancelled" : "failed",
+              stage: controller.signal.aborted ? "Cancelled" : "Failed",
+              error: msg,
+            });
+          }
+        })();
+        return;
+      }
+
+      // Local Three.js Parametric PBR Engine blueprint (client constructs real sculpted geometry, textures, animation & GLB export)
+      recordCreativeUsage({
+        category: "3d",
+        providerId: "procedural-3d",
+        isProcedural: true,
+        ok: true,
+        estimatedCostUsd: 0,
+      });
+      const fallbackReason =
+        preferredProvider === "procedural-3d"
+          ? "Using local Three.js Parametric PBR Engine."
+          : "No neural 3D API key configured (add MESHY_API_KEY or TRIPO_API_KEY in Settings > Secrets for neural mesh generation). Generated real multi-part parametric PBR 3D geometry locally.";
+
+      updateCreativeJob(job.id, {
+        status: "completed",
+        progress: 100,
+        stage: "Parametric PBR blueprint ready",
+        providerUsed: "procedural-3d",
+        modelUsed: "aether-threejs-parametric-v1",
+        estimatedCostUsd: 0,
+      });
+
+      res.json({
+        ok: true,
+        mode: "parametric-local",
+        job: getCreativeJob(job.id),
+        blueprint: {
+          prompt: effectivePrompt,
+          archetype: sourceImageDataUrl && !archetypeOverride && !cleanPrompt ? "image-relief" : archetype,
+          sourceImageMode: Boolean(sourceImageDataUrl),
+          materialPreset: materialPreset || "auto",
+          colorHex: colorHex || "",
+          providerUsed: "procedural-3d" as const,
+          modelUsed: "aether-threejs-parametric-v1",
+          isProceduralFallback: true,
+          fallbackReason,
+        },
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "3D generation failed.",
       });
     }
   });
@@ -1347,6 +1700,125 @@ async function createApp(): Promise<express.Express> {
     }
   });
 
+  // Streaming Neural TTS endpoint (NDJSON raw 24kHz L16 PCM chunks from gemini-3.8-flash-lite-tts / gemini-3.8-flash-tts)
+  app.post("/api/tts/stream", async (req, res) => {
+    try {
+      if (isOfflinePolicyActive()) {
+        res.status(403).json({
+          ok: false,
+          fallback: "browser-speech",
+          reason: "Strict Offline Mode is active: streaming cloud TTS is disabled.",
+          offlineBlocked: true,
+        });
+        return;
+      }
+      if (!getGeminiApiKey()) {
+        res.status(503).json({
+          ok: false,
+          fallback: "browser-speech",
+          reason: "Streaming neural TTS requires GEMINI_API_KEY in Settings > Secrets.",
+        });
+        return;
+      }
+      const {
+        text,
+        voiceIdentity = "aeris",
+        language = "auto",
+        emotion,
+        speed,
+        pitch,
+        expressive = false,
+        quality = "auto",
+      } = (req.body ?? {}) as {
+        text?: string;
+        voiceIdentity?: string;
+        language?: VoiceLanguage;
+        emotion?: VoiceEmotion;
+        speed?: number;
+        pitch?: number;
+        expressive?: boolean;
+        quality?: "low" | "auto" | "high";
+      };
+      const normalizedQuality =
+        quality === "low" || quality === "high" ? quality : "auto";
+      if (!text || !text.trim()) {
+        res.status(400).json({ error: "Text is required." });
+        return;
+      }
+
+      res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+      res.setHeader("Cache-Control", "no-cache, no-transform");
+      res.setHeader("Connection", "keep-alive");
+      res.setHeader("X-Accel-Buffering", "no");
+      res.flushHeaders?.();
+
+      let clientDisconnected = false;
+      let timedOut = false;
+      const streamTimer = setTimeout(() => {
+        timedOut = true;
+      }, 25000);
+      req.on("aborted", () => {
+        clientDisconnected = true;
+        clearTimeout(streamTimer);
+      });
+      res.on("close", () => {
+        if (!res.writableEnded) {
+          clientDisconnected = true;
+        }
+        clearTimeout(streamTimer);
+      });
+
+      let chunkCount = 0;
+      try {
+        for await (const chunk of synthesizeVoiceSpeechStream({
+          text: text.slice(0, 2400),
+          voiceIdentity,
+          language,
+          emotion,
+          speed,
+          pitch,
+          expressive: Boolean(expressive),
+          quality: normalizedQuality,
+        })) {
+          if (clientDisconnected || timedOut) break;
+          chunkCount += 1;
+          res.write(`${JSON.stringify({ type: "audio", ...chunk })}\n`);
+        }
+      } finally {
+        clearTimeout(streamTimer);
+      }
+      if (!clientDisconnected) {
+        if (timedOut && chunkCount === 0) {
+          res.write(
+            `${JSON.stringify({
+              type: "error",
+              reason: "Streaming TTS timed out waiting for audio chunks.",
+            })}\n`
+          );
+        } else {
+          res.write(`${JSON.stringify({ type: "done", chunkCount, timedOut })}\n`);
+        }
+        res.end();
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Streaming TTS failed.";
+      if (!res.headersSent) {
+        const status =
+          typeof (err as { statusCode?: number }).statusCode === "number"
+            ? (err as { statusCode: number }).statusCode
+            : 502;
+        res.status(status).json({
+          ok: false,
+          fallback: "browser-speech",
+          reason: msg,
+        });
+      } else {
+        res.write(`${JSON.stringify({ type: "error", reason: msg })}\n`);
+        res.end();
+      }
+    }
+  });
+
   app.post("/api/tts/verify", async (req, res) => {
     try {
       if (isOfflinePolicyActive()) {
@@ -1431,26 +1903,33 @@ async function createApp(): Promise<express.Express> {
           text = (interaction.output_text ?? "").trim();
         } catch {
           const ai = getAiClient();
-          const response = await ai.models.generateContent({
-            model: "gemini-4-hydrogen",
-            contents: {
-              parts: [
-                {
-                  inlineData: {
-                    mimeType,
-                    data: audioBase64,
-                  },
-                },
-                {
-                  text: `${langInstruction} Do not add labels, quotes, or explanations.`,
-                },
-              ],
-            },
+          const fallbackInteraction = await ai.interactions.create({
+            model: "gemini-helium",
+            input: [
+              {
+                type: "audio",
+                data: audioBase64,
+                mime_type: mimeType,
+              },
+              {
+                type: "text",
+                text: `${langInstruction} Do not add labels, quotes, or explanations.`,
+              },
+            ],
+            store: false,
           });
-          text = (response.text ?? "").trim();
+          text = (fallbackInteraction.output_text ?? "").trim();
         }
-        const detectedLanguage = detectLanguage(text, "auto");
-        res.json({ text, detectedLanguage, provider: "gemini-3.5-transcribe" });
+        const normalized = normalizeVoiceTranscript(text);
+        const detectedLanguage = detectLanguage(normalized.cleaned, "auto");
+        res.json({
+          text: normalized.cleaned,
+          rawText: text,
+          corrections: normalized.correctionsApplied,
+          looksIncomplete: normalized.looksIncomplete,
+          detectedLanguage,
+          provider: "gemini-3.5-transcribe",
+        });
         return;
       }
 
@@ -1482,8 +1961,16 @@ async function createApp(): Promise<express.Express> {
           }
           const json = (await resp.json()) as { text?: string };
           const text = (json.text ?? "").trim();
-          const detectedLanguage = detectLanguage(text, "auto");
-          res.json({ text, detectedLanguage, provider: "whisper-1" });
+          const normalized = normalizeVoiceTranscript(text);
+          const detectedLanguage = detectLanguage(normalized.cleaned, "auto");
+          res.json({
+            text: normalized.cleaned,
+            rawText: text,
+            corrections: normalized.correctionsApplied,
+            looksIncomplete: normalized.looksIncomplete,
+            detectedLanguage,
+            provider: "whisper-1",
+          });
           return;
         } finally {
           clearTimeout(timer);
@@ -1741,6 +2228,54 @@ async function createApp(): Promise<express.Express> {
   // Plugins & Integrations Secure Vault API
   app.get("/api/integrations", (_req, res) => {
     res.json({ integrations: listIntegrations() });
+  });
+
+  app.get("/api/integrations/portability", (_req, res) => {
+    res.json({ ok: true, portability: getIntegrationPortabilityStatus() });
+  });
+
+  app.get("/api/integrations/portable-config", (_req, res) => {
+    const config = exportPortableApiConfig(getServerOperatingMode());
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader(
+      "Content-Disposition",
+      'attachment; filename="aether-api-config.json"'
+    );
+    res.send(JSON.stringify(config, null, 2));
+  });
+
+  app.post("/api/integrations/portable-config/restore", requireAuthIfEnabled, (req, res) => {
+    try {
+      const body = req.body as {
+        config?: unknown;
+        operatingMode?: string;
+      };
+      const payload =
+        body && typeof body === "object" && "config" in body ? body.config : body;
+      const result = restorePortableApiConfig(payload);
+      const rawMode =
+        payload && typeof payload === "object" && "operatingMode" in payload
+          ? String((payload as { operatingMode?: unknown }).operatingMode ?? "")
+          : "";
+      if (rawMode === "auto" || rawMode === "online" || rawMode === "offline") {
+        setServerOperatingMode(rawMode);
+      }
+      res.json({
+        ok: true,
+        ...result,
+        operatingMode: getServerOperatingMode(),
+        integrations: listIntegrations(),
+        portability: getIntegrationPortabilityStatus(),
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : "Failed to restore portable API configuration.",
+      });
+    }
   });
 
   app.post("/api/integrations/connect", (req, res) => {
@@ -5103,7 +5638,9 @@ async function createApp(): Promise<express.Express> {
 }
 
 createApp().then((app) => {
-  app.listen(PORT, "0.0.0.0", () => {
-    console.log(`AETHER server running on http://0.0.0.0:${PORT}`);
+  const httpServer = http.createServer(app);
+  attachLiveVoiceWebSocketServer(httpServer);
+  httpServer.listen(PORT, "0.0.0.0", () => {
+    console.log(`AETHER server running on http://0.0.0.0:${PORT} (live voice WS at /ws/live-voice)`);
   });
 });

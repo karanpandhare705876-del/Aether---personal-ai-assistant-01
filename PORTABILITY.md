@@ -68,7 +68,9 @@ git clone <your-repo-url>
 cd <repo-dir>
 npm install
 cp .env.example .env
-# Optional: set GEMINI_API_KEY, AETHER_DATA_DIR, AETHER_MODELS_DIR, AETHER_RUNTIME_DIR
+# Required for Gemini features: GEMINI_API_KEY=<your-key>
+# Optional for portable encrypted third-party vault: AETHER_VAULT_SECRET=<16+ char passphrase>
+# Optional persistent volumes: AETHER_DATA_DIR, AETHER_MODELS_DIR, AETHER_RUNTIME_DIR
 npm run build
 npm start
 ```
@@ -76,5 +78,26 @@ npm start
 Verify health right after startup:
 ```bash
 curl http://127.0.0.1:3000/api/health
+curl http://127.0.0.1:3000/api/integrations/portability
 curl http://127.0.0.1:3000/api/system/diagnostics
 ```
+
+---
+
+## 6. Portable API Configuration (Zero Secrets)
+
+- **Persists automatically** in Git / ZIP / reinstall:
+  - Backend API integration code (Gemini, Live Voice, Streaming TTS, Model Router, Integrations Vault)
+  - `.env.example`, `.gitignore` secret guards, `firebase-applet-config.json`, `firestore.rules`
+  - Non-secret config blueprint (`aether-api-config.json`): enabled flags, model selections, validated endpoints, permissions, operating mode
+- **Persists automatically** across logout / account switch (when signed in):
+  - Profile, memory, conversations, projects, tasks, and character voice personas via Firestore hybrid sync
+- **Must be configured securely in each new environment** (never committed to Git or bundled into frontend JS):
+  - `GEMINI_API_KEY` (required for Gemini chat, Live Voice, Streaming TTS, image/3D AI)
+  - `AETHER_VAULT_SECRET` (optional passphrase keeping third-party encrypted vault keys readable across deploys & container rebuilds)
+  - Optional provider keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `ELEVENLABS_API_KEY`, etc.)
+- **Export / Restore endpoints**:
+  - `GET /api/integrations/portability` — live status & recovery checklist (no secrets)
+  - `GET /api/integrations/portable-config` — download zero-secret `aether-api-config.json`
+  - `POST /api/integrations/portable-config/restore` — restore non-secret settings without overwriting existing credentials
+

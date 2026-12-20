@@ -124,9 +124,18 @@ export type VoiceEmotion =
   | "cheerful"
   | "serious";
 
+export type ConversationStyle =
+  | "natural"
+  | "concise"
+  | "detailed"
+  | "calm"
+  | "energetic"
+  | "empathetic";
+
 export interface VoiceProfileConfig {
   id: VoiceIdentityId;
   name: "AETHER" | "AERIS" | "LYRA" | "SERA" | "ORION";
+  personaName?: string;
   belongsTo: "AETHER" | "AERIS" | "AETHER & AERIS";
   voiceType: "Female" | "Male";
   speed: number;
@@ -137,12 +146,25 @@ export interface VoiceProfileConfig {
   customElevenLabsVoiceId?: string;
 }
 
+export type AerisCharacterVoiceId = "lyra" | "sera";
+
 export interface VoiceSettingsState {
   activeVoice: VoiceIdentityId;
+  aetherVoice?: VoiceIdentityId;
+  aerisVoice?: AerisCharacterVoiceId;
+  updatedAt?: number;
   syncWithVisualMode: boolean;
   provider: VoiceProviderId;
   muted: boolean;
   autoSpeakReplies: boolean;
+  conversationStyle?: ConversationStyle;
+  liveModeEnabled?: boolean;
+  streamingTts?: boolean;
+  continuousConversation?: boolean;
+  echoCancellation?: boolean;
+  noiseSuppression?: boolean;
+  autoTurnDetection?: boolean;
+  bargeInEnabled?: boolean;
   profiles: Record<VoiceIdentityId, VoiceProfileConfig>;
 }
 
@@ -150,6 +172,14 @@ export interface VoiceProviderStatus {
   provider: Exclude<VoiceProviderId, "auto">;
   label: string;
   available: boolean;
+  reason: string;
+}
+
+export interface VoiceLiveCapability {
+  id: string;
+  label: string;
+  available: boolean;
+  transport: string;
   reason: string;
 }
 
@@ -528,6 +558,35 @@ export interface GeneratedImageArtifact {
   mimeType: string;
   aspectRatio: string;
   createdAt: number;
+  providerUsed?: string;
+  modelUsed?: string;
+  resolution?: string;
+  sizeBytes?: number;
+  isProceduralFallback?: boolean;
+  fallbackReason?: string;
+  fileUrl?: string;
+  assetId?: string;
+  stylePreset?: string;
+}
+
+export interface CreativeActionMeta {
+  matched: boolean;
+  action:
+    | "generate_image"
+    | "edit_image"
+    | "generate_3d_text"
+    | "generate_3d_image"
+    | "modify_3d_material"
+    | "export_3d";
+  targetTab: "images" | "3d";
+  prompt?: string;
+  stylePreset?: string;
+  aspectRatio?: string;
+  archetype?: string;
+  materialPreset?: string;
+  colorHex?: string;
+  exportFormat?: "glb" | "gltf" | "obj" | "stl";
+  replyHint?: string;
 }
 
 export interface GroundingSource {
@@ -735,6 +794,7 @@ export interface ChatMessage {
   sources?: GroundingSource[];
   conflictNotes?: string[];
   deviceAutomation?: DeviceAutomationActionMeta;
+  creativeAction?: CreativeActionMeta;
   deepThinking?: boolean;
   webSearch?: boolean;
   searchError?: string;

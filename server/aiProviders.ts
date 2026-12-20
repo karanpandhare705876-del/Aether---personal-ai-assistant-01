@@ -283,7 +283,7 @@ export async function runLiveSearchWithSynthesis(
     try {
       const ai = getAiClient();
       const resp = await ai.models.generateContent({
-        model: "gemini-4-hydrogen",
+        model: wantsComparison ? "gemini-4-hydrogen" : "gemini-3.5-flash-lite",
         contents: prompt,
       });
 

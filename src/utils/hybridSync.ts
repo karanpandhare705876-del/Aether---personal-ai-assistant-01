@@ -406,8 +406,19 @@ export async function runBidirectionalFirebaseSync(
     } else if (rData.userProfile && remoteUpdated > syncedAt) {
       mergedUserProfile = rData.userProfile;
     }
-    if (rData.voiceSettings && !mergedVoiceSettings.activeVoice) {
-      mergedVoiceSettings = rData.voiceSettings;
+    if (rData.voiceSettings) {
+      const remoteVoiceTs = Number(rData.voiceSettings.updatedAt ?? remoteUpdated ?? 0);
+      const localVoiceTs = Number(mergedVoiceSettings.updatedAt ?? 0);
+      if (remoteVoiceTs > localVoiceTs || !mergedVoiceSettings.activeVoice) {
+        mergedVoiceSettings = {
+          ...mergedVoiceSettings,
+          ...rData.voiceSettings,
+          aetherVoice: "orion",
+          aerisVoice: rData.voiceSettings.aerisVoice === "sera" ? "sera" : "lyra",
+          updatedAt: remoteVoiceTs || syncedAt,
+        };
+        conflictsResolved++;
+      }
     }
   }
 

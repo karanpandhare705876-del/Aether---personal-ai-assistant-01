@@ -55,3 +55,28 @@ export function getTtsAiClient(apiKeyOverride?: string): GoogleGenAI {
   }
   return client;
 }
+
+const cachedLiveClients = new Map<string, GoogleGenAI>();
+
+export function getLiveAiClient(apiKeyOverride?: string): GoogleGenAI {
+  const apiKey = apiKeyOverride?.trim() || getGeminiApiKey();
+  if (!apiKey) {
+    throw new Error(
+      "Gemini API key is not configured. Add GEMINI_API_KEY in Settings > Secrets to enable Gemini Live voice."
+    );
+  }
+  let client = cachedLiveClients.get(apiKey);
+  if (!client) {
+    client = new GoogleGenAI({
+      apiKey,
+      apiVersion: "v1beta",
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build",
+        },
+      },
+    });
+    cachedLiveClients.set(apiKey, client);
+  }
+  return client;
+}

@@ -44,7 +44,10 @@ import {
   AerisCommandType,
   AerisSpatialState,
   AppVoiceCommandType,
+  classifyAutomationVoiceCommand,
   classifyVoiceCommand,
+  normalizeVoiceTranscript,
+  parseLanguageSwitchCommand,
 } from "../utils/aerisVoiceCommands";
 import {
   StoredAerisModel,
@@ -56,6 +59,13 @@ import {
   saveCustomCoreVisual,
   saveCustomHologramModel,
 } from "../utils/assetStorage";
+import {
+  AdaptiveVad,
+  LiveVoiceSessionClient,
+  claimMicOwner,
+  releaseMicOwner,
+  requestEchoCancelledMicStream,
+} from "../utils/liveVoiceClient";
 import { performanceManager } from "../utils/performanceManager";
 import { voiceAudioController } from "../utils/voicePlayer";
 import { getActiveVoiceProfile } from "../utils/voiceProfiles";
@@ -148,6 +158,7 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
   const [stageInput, setStageInput] = useState("");
   const [stageSending, setStageSending] = useState(false);
   const [replyCaptionOpen, setReplyCaptionOpen] = useState(true);
+  const [replyExpanded, setReplyExpanded] = useState(false);
 
   type StageOverlaySize = "normal" | "compact";
   type StageOverlayVisibility = "transparent" | "full" | "clear";
@@ -216,10 +227,13 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
   const micAudioCtxRef = useRef<AudioContext | null>(null);
   const micRafRef = useRef<number>(0);
   const speechRecRef = useRef<StageSpeechRec | null>(null);
+  const liveVoiceRef = useRef<LiveVoiceSessionClient | null>(null);
+  const vadRef = useRef<AdaptiveVad>(new AdaptiveVad());
   const micActiveRef = useRef(false);
   const quickAskInFlightRef = useRef(false);
   const lastSpokenTextRef = useRef("");
   micActiveRef.current = micActive;
+  const STAGE_MIC_OWNER = "aether-core-stage-mic";
 
   const pointerTapRef = useRef<{
     startX: number;
@@ -291,6 +305,10 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
   }, []);
 
   const stopStageMicrophone = (muteVoice = true) => {
+    if (liveVoiceRef.current) {
+      liveVoiceRef.current.stop();
+      liveVoiceRef.current = null;
+    }
     if (speechRecRef.current) {
       const rec = speechRecRef.current;
       speechRecRef.current = null;
@@ -317,6 +335,8 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
       void micAudioCtxRef.current.close().catch(() => {});
       micAudioCtxRef.current = null;
     }
+    vadRef.current.reset();
+    releaseMicOwner(STAGE_MIC_OWNER);
     setMicAmp(0);
     setMicActive(false);
 
@@ -329,6 +349,18 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
       }
     }
   };
+
+  useEffect(() => {
+    if (liveVoiceRef.current?.isActive() && voiceSettings) {
+      const activeProf = getActiveVoiceProfile(voiceSettings);
+      liveVoiceRef.current.switchVoice(
+        activeProf.id,
+        voiceSettings.conversationStyle ?? "natural",
+        activeProf.language
+      );
+      liveVoiceRef.current.updateGain(activeProf.volume, voiceSettings.muted);
+    }
+  }, [voiceSettings?.activeVoice, voiceSettings?.conversationStyle, voiceSettings?.muted]);
 
   useEffect(() => {
     return () => {
@@ -362,11 +394,15 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
         if (!micActiveRef.current) return;
         const lastIdx = ev.results.length - 1;
         const item = ev.results[lastIdx];
-        const spoken = item?.[0]?.transcript?.trim() ?? "";
-        if (!spoken) return;
+        const rawSpoken = item?.[0]?.transcript?.trim() ?? "";
+        if (!rawSpoken) return;
+
+        const normalized = normalizeVoiceTranscript(rawSpoken);
+        const spoken = normalized.cleaned;
+        vadRef.current.setHangTimeMs(normalized.looksIncomplete ? 1400 : 650);
 
         // Real-time voice barge-in interruption: stop AI playback immediately if user speaks over AI
-        if (voiceAudioController.isPlaying()) {
+        if (voiceAudioController.isPlaying() && voiceSettings?.bargeInEnabled !== false) {
           const lowerSpoken = spoken.toLowerCase();
           const lastSpoken = lastSpokenTextRef.current.toLowerCase();
           const wordCount = spoken.split(/\s+/).length;
@@ -381,14 +417,67 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
 
         if (!item?.isFinal) return;
 
+        const langSwitch = parseLanguageSwitchCommand(spoken);
+        if (langSwitch && voiceSettings && onUpdateVoiceSettings) {
+          const activeId = voiceSettings.activeVoice;
+          onUpdateVoiceSettings({
+            ...voiceSettings,
+            profiles: {
+              ...voiceSettings.profiles,
+              [activeId]: {
+                ...voiceSettings.profiles[activeId],
+                language: langSwitch.locale,
+              },
+            },
+            updatedAt: Date.now(),
+          });
+          lastSpokenTextRef.current = langSwitch.confirmation;
+          if (!voiceSettings.muted && voiceSettings.autoSpeakReplies) {
+            const updatedProf = {
+              ...getActiveVoiceProfile(voiceSettings),
+              language: langSwitch.locale,
+            };
+            onActivityChange?.("speaking");
+            void voiceAudioController.play({
+              text: langSwitch.confirmation,
+              profile: updatedProf,
+              provider: voiceSettings.provider,
+              muted: false,
+              onAmplitude: onSpeechAmplitude,
+              onDone: () => {
+                onSpeechAmplitude?.(0);
+                onActivityChange?.("idle");
+              },
+            });
+          }
+          return;
+        }
+
         const classified = classifyVoiceCommand(spoken);
-        if (classified && spoken.split(/\s+/).length <= 7) {
+        if (classified && spoken.split(/\s+/).length <= 8) {
           if (classified.kind === "spatial") {
             onAerisVoiceCommand?.(classified.command);
             return;
           }
           if (classified.kind === "app") {
             onAppVoiceCommand?.(classified.command, spoken);
+            return;
+          }
+        }
+
+        const autoCmd = classifyAutomationVoiceCommand(spoken);
+        if (autoCmd?.action === "navigate_aether") {
+          const lowerQ = autoCmd.query.toLowerCase();
+          if (lowerQ.includes("voice")) {
+            onOpenVoiceSettings?.();
+            return;
+          }
+          if (lowerQ.includes("image") || lowerQ.includes("3d") || lowerQ.includes("creation")) {
+            onOpenWorkspaceTab?.("images");
+            return;
+          }
+          if (lowerQ.includes("ide")) {
+            onOpenWorkspaceTab?.("ide");
             return;
           }
         }
@@ -403,7 +492,10 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
             })
             .finally(() => {
               quickAskInFlightRef.current = false;
-              if (interactionSettings.micMode === "push_to_talk") {
+              if (
+                interactionSettings.micMode === "push_to_talk" ||
+                voiceSettings?.continuousConversation === false
+              ) {
                 stopStageMicrophone(false);
               }
             });
@@ -416,7 +508,7 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
 
       rec.onend = () => {
         speechRecRef.current = null;
-        if (micActiveRef.current) {
+        if (micActiveRef.current && voiceSettings?.continuousConversation !== false) {
           setTimeout(() => {
             if (micActiveRef.current) startStageSpeechListener();
           }, 350);
@@ -430,41 +522,30 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
     }
   };
 
-  const handleToggleMicrophone = async () => {
-    if (interactionSettings.micMode === "disabled") return;
-    if (micActive) {
-      stopStageMicrophone(true);
-      return;
-    }
-
-    // Turn Character Mic ON and unmute Hologram & Core voice immediately
-    setMicActive(true);
-    if (voiceSettings && onUpdateVoiceSettings) {
-      const activeVoice = getActiveVoiceProfile(voiceSettings).id;
-      const updated: VoiceSettingsState = {
-        ...voiceSettings,
-        muted: false,
-        activeVoice,
-      };
-      onUpdateVoiceSettings(updated);
-      voiceAudioController.updateGain(updated.profiles[activeVoice].volume, false);
-    }
-
+  const startLocalContinuousVoice = async () => {
+    if (!micActiveRef.current) return;
     startStageSpeechListener();
 
-    if (!navigator.mediaDevices?.getUserMedia) {
+    if (!navigator.mediaDevices?.getUserMedia || !claimMicOwner(STAGE_MIC_OWNER)) {
       return;
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await requestEchoCancelledMicStream({
+        echoCancellation: voiceSettings?.echoCancellation !== false,
+        noiseSuppression: voiceSettings?.noiseSuppression !== false,
+        autoGainControl: true,
+        sampleRate: 16000,
+      });
       if (!micActiveRef.current) {
         for (const t of stream.getTracks()) t.stop();
+        releaseMicOwner(STAGE_MIC_OWNER);
         return;
       }
       const liveTrack = stream.getAudioTracks().find((t) => t.readyState === "live");
       if (!liveTrack) {
         for (const t of stream.getTracks()) t.stop();
+        releaseMicOwner(STAGE_MIC_OWNER);
         return;
       }
 
@@ -495,14 +576,124 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
             sumSq += norm * norm;
           }
           const rms = Math.sqrt(sumSq / data.length);
-          setMicAmp(Math.min(1, rms * 4.5));
+          const vadRes = vadRef.current.processRms(
+            rms,
+            Date.now(),
+            voiceAudioController.isPlaying()
+          );
+          if (vadRes.bargeIn && voiceSettings?.bargeInEnabled !== false) {
+            voiceAudioController.stop(false);
+            onSpeechAmplitude?.(0);
+            onActivityChange?.("listening");
+          }
+          setMicAmp(vadRes.normalizedLevel);
           micRafRef.current = requestAnimationFrame(sampleMic);
         };
         micRafRef.current = requestAnimationFrame(sampleMic);
       }
     } catch {
+      releaseMicOwner(STAGE_MIC_OWNER);
       // Keep voice unmuted even if browser mic capture is unavailable/denied
     }
+  };
+
+  const handleToggleMicrophone = async () => {
+    if (interactionSettings.micMode === "disabled") return;
+    if (micActive) {
+      stopStageMicrophone(true);
+      return;
+    }
+
+    // Turn Character Mic ON and unmute Hologram & Core voice immediately
+    setMicActive(true);
+    const activeProf = voiceSettings ? getActiveVoiceProfile(voiceSettings) : undefined;
+    if (voiceSettings && onUpdateVoiceSettings && activeProf) {
+      const updated: VoiceSettingsState = {
+        ...voiceSettings,
+        muted: false,
+        activeVoice: activeProf.id,
+      };
+      onUpdateVoiceSettings(updated);
+      voiceAudioController.updateGain(activeProf.volume, false);
+    }
+
+    // Prefer genuine Gemini 4 Live WebSocket session when enabled; automatically fall back
+    // to local continuous SpeechRecognition + echo-cancelled VAD when key is unset or offline.
+    if (voiceSettings?.liveModeEnabled !== false && activeProf) {
+      const liveClient = new LiveVoiceSessionClient();
+      liveVoiceRef.current = liveClient;
+      const historySummary = activeMessages
+        .slice(-4)
+        .map((m) => `${m.role}: ${m.content.slice(0, 140)}`)
+        .join("\n");
+
+      const connected = await liveClient.start(
+        {
+          mode: "conversation",
+          voiceIdentity: activeProf.id,
+          language: activeProf.language,
+          conversationStyle: voiceSettings?.conversationStyle ?? "natural",
+          historySummary,
+          echoCancellation: voiceSettings?.echoCancellation !== false,
+          noiseSuppression: voiceSettings?.noiseSuppression !== false,
+          bargeInEnabled: voiceSettings?.bargeInEnabled !== false,
+          volume: activeProf.volume,
+          muted: false,
+        },
+        {
+          onStatus: (status) => {
+            if (!micActiveRef.current) return;
+            if (status === "live") {
+              onActivityChange?.("listening");
+            }
+          },
+          onUnavailable: () => {
+            if (liveVoiceRef.current === liveClient) {
+              liveVoiceRef.current = null;
+            }
+            if (micActiveRef.current) {
+              void startLocalContinuousVoice();
+            }
+          },
+          onAudioAmplitude: (amp) => {
+            onSpeechAmplitude?.(amp);
+            if (amp > 0.05) onActivityChange?.("speaking");
+          },
+          onMicAmplitude: (amp) => {
+            setMicAmp(amp);
+          },
+          onInterrupted: () => {
+            onSpeechAmplitude?.(0);
+            onActivityChange?.("listening");
+          },
+          onTurnComplete: () => {
+            if (micActiveRef.current) onActivityChange?.("listening");
+          },
+          onToolCall: (call) => {
+            if (call.action === "switch_voice") {
+              onAppVoiceCommand?.("switch_voice", `switch to ${call.query} voice`);
+            } else if (call.action === "navigate_aether" && call.query.toLowerCase().includes("voice")) {
+              onOpenVoiceSettings?.();
+            } else if (
+              call.action === "navigate_aether" &&
+              /image|3d|creation/i.test(call.query)
+            ) {
+              onOpenWorkspaceTab?.("images");
+            } else if (onQuickAsk && !call.requiresConfirmation) {
+              void onQuickAsk(call.query);
+            } else if (onQuickAsk && call.requiresConfirmation) {
+              void onQuickAsk(`Please confirm before executing: ${call.query}`);
+            }
+          },
+        }
+      );
+
+      if (connected || !micActiveRef.current) {
+        return;
+      }
+    }
+
+    await startLocalContinuousVoice();
   };
 
   const handleStageTextSubmit = async (e: React.FormEvent) => {
@@ -863,13 +1054,27 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
               ? "Full Transparency"
               : "Transparent";
 
+          const activeCharacterLabel =
+            voiceSettings?.activeVoice === "sera"
+              ? "Hinata"
+              : voiceSettings?.activeVoice === "lyra"
+              ? "Mikasa"
+              : "Itachi";
+          const speakerEnabled = voiceSettings
+            ? !voiceSettings.muted && voiceSettings.autoSpeakReplies
+            : false;
+
           return (
             <div
               data-testid="unified-stage-bar"
               data-overlay-size={overlaySize}
               data-overlay-visibility={overlayVisibility}
               className={`pointer-events-auto absolute inset-x-0 bottom-0 z-30 mx-auto w-full ${
-                isCompactOverlay ? "max-w-lg space-y-1" : "max-w-xl space-y-1.5"
+                replyExpanded
+                  ? "max-w-2xl space-y-1.5"
+                  : isCompactOverlay
+                  ? "max-w-lg space-y-1"
+                  : "max-w-xl space-y-1.5"
               } px-3 pb-[calc(0.65rem+env(safe-area-inset-bottom))] pt-1`}
             >
               {modelStatus.error && (
@@ -878,37 +1083,93 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                 </div>
               )}
 
-              {/* Pink-Marked Overlay Area: Latest Reply + Stage Mode/Utility Controls (Transparent by default) */}
-              <div
-                data-testid="stage-pink-overlay"
-                className={`rounded-2xl border ${overlaySurfaceClass} ${
-                  isCompactOverlay ? "px-2 py-1.5 space-y-1" : "px-2.5 py-2 space-y-1.5"
-                }`}
-              >
-                {(latestSyncedReply || latestAutomation) && replyCaptionOpen && (
+              {/* Expandable Reply Caption (Red-marked utility row removed for clean view) */}
+              {(latestSyncedReply || latestAutomation) && replyCaptionOpen ? (
+                <div
+                  data-testid="stage-pink-overlay"
+                  className={`rounded-2xl border ${
+                    replyExpanded
+                      ? "border-sky-500/45 bg-[#060914]/95 shadow-[0_12px_36px_rgba(0,0,0,0.85)]"
+                      : overlaySurfaceClass
+                  } px-3 py-2`}
+                >
                   <div
                     data-testid="stage-latest-reply"
                     className={`${
-                      isCompactOverlay ? "px-1 py-0.5 text-[11px]" : "px-1 py-1 text-xs"
-                    } max-h-[42vh] overflow-y-auto text-neutral-100`}
+                      replyExpanded
+                        ? "max-h-[56vh] text-sm"
+                        : isCompactOverlay
+                        ? "max-h-[24vh] text-[11px]"
+                        : "max-h-[38vh] text-xs"
+                    } overflow-y-auto overscroll-contain text-neutral-100`}
                   >
-                    <div className="mb-0.5 flex items-center justify-between gap-2 text-[10px] font-medium text-sky-300">
+                    <div className="mb-1 flex items-center justify-between gap-2 text-[11px] font-medium text-sky-300">
                       <span>
-                        {isHologram ? "AERIS" : "AETHER"} · {effectiveActivity}
+                        {isHologram ? "AERIS" : "AETHER"} · {activeCharacterLabel} · {effectiveActivity}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => setReplyCaptionOpen(false)}
-                        aria-label="Hide reply caption"
-                        className="text-neutral-300 hover:text-white cursor-pointer"
-                      >
-                        <ChevronDown className="h-3.5 w-3.5" />
-                      </button>
+                      <div className="flex items-center gap-1">
+                        {activity === "speaking" && onInterruptSpeech && (
+                          <button
+                            type="button"
+                            data-testid="stage-interrupt-btn"
+                            onClick={onInterruptSpeech}
+                            title="Stop speaking"
+                            className="inline-flex items-center gap-1 rounded-md border border-rose-500/40 bg-rose-950/80 px-1.5 py-0.5 text-[10px] text-rose-200 hover:bg-rose-900 cursor-pointer"
+                          >
+                            <Square className="h-2.5 w-2.5 fill-current" />
+                            <span>Stop</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          data-testid="stage-reply-expand-btn"
+                          onClick={() => setReplyExpanded((prev) => !prev)}
+                          title={replyExpanded ? "Collapse reply" : "Expand full reply"}
+                          aria-label={replyExpanded ? "Collapse reply" : "Expand full reply"}
+                          className="rounded-md p-1 text-neutral-300 hover:bg-white/10 hover:text-white cursor-pointer"
+                        >
+                          {replyExpanded ? (
+                            <Minimize2 className="h-3.5 w-3.5" />
+                          ) : (
+                            <Maximize2 className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="stage-overlay-visibility-btn"
+                          onClick={cycleVisibility}
+                          title={`Surface: ${visibilityLabel}`}
+                          aria-label={`Surface visibility: ${visibilityLabel}`}
+                          className="rounded-md p-1 text-neutral-300 hover:bg-white/10 hover:text-white cursor-pointer"
+                        >
+                          <Eye
+                            className={`h-3.5 w-3.5 ${
+                              overlayVisibility === "full"
+                                ? "text-sky-300"
+                                : overlayVisibility === "clear"
+                                ? "text-neutral-300"
+                                : "text-emerald-300"
+                            }`}
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setReplyCaptionOpen(false)}
+                          aria-label="Hide reply caption"
+                          className="rounded-md p-1 text-neutral-300 hover:bg-white/10 hover:text-white cursor-pointer"
+                        >
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
                     {latestSyncedReply && (
                       <p
                         className={`${
-                          isCompactOverlay ? "line-clamp-1" : "line-clamp-3"
+                          replyExpanded
+                            ? "line-clamp-none whitespace-pre-wrap"
+                            : isCompactOverlay
+                            ? "line-clamp-2"
+                            : "line-clamp-3"
                         } leading-relaxed text-neutral-100 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]`}
                       >
                         {latestSyncedReply}
@@ -932,234 +1193,22 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                       />
                     )}
                   </div>
-                )}
-
-                {/* Top utility row: AETHER / AERIS / Search Bar + Posture + Sync + Pause + Mute + Immediate Size/Visibility Controls */}
-                <div className="flex flex-wrap items-center justify-between gap-1">
-                  <div className={`inline-flex items-center rounded-lg border p-0.5 ${overlayPillGroupClass}`}>
-                    <button
-                      type="button"
-                      data-testid="stage-switch-core"
-                      onClick={() => onModeChange?.("core")}
-                      className={`rounded-md font-medium cursor-pointer transition-colors ${
-                        isCompactOverlay ? "px-1.5 py-0.5 text-[10px]" : "px-2 py-0.5 text-[11px]"
-                      } ${
-                        !isHologram
-                          ? "bg-sky-600 text-white"
-                          : "text-neutral-200 hover:text-white"
-                      }`}
-                    >
-                      AETHER
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="stage-switch-hologram"
-                      onClick={() => onModeChange?.("hologram")}
-                      className={`rounded-md font-medium cursor-pointer transition-colors ${
-                        isCompactOverlay ? "px-1.5 py-0.5 text-[10px]" : "px-2 py-0.5 text-[11px]"
-                      } ${
-                        isHologram
-                          ? "bg-sky-600 text-white"
-                          : "text-neutral-200 hover:text-white"
-                      }`}
-                    >
-                      AERIS
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="stage-switch-search"
-                      onClick={() => onOpenChatbot?.()}
-                      className={`rounded-md font-medium text-neutral-200 hover:text-white cursor-pointer transition-colors ${
-                        isCompactOverlay ? "px-1.5 py-0.5 text-[10px]" : "px-2 py-0.5 text-[11px]"
-                      }`}
-                    >
-                      Search Bar
-                    </button>
-                  </div>
-
-                  {isHologram && !isCompactOverlay && (
-                    <div
-                      data-testid="aeris-posture-controls"
-                      className={`inline-flex items-center rounded-lg border p-0.5 text-[10px] ${overlayPillGroupClass}`}
-                    >
-                      {(
-                        [
-                          { id: "hover", label: "Hover" },
-                          { id: "walking", label: "Walk" },
-                          { id: "sitting", label: "Sit" },
-                          { id: "flying", label: "Fly" },
-                        ] as const
-                      ).map((p) => (
-                        <button
-                          key={p.id}
-                          type="button"
-                          onClick={() =>
-                            onUpdateAerisState((prev) => ({
-                              ...prev,
-                              postureMode: p.id,
-                              lastCommand: `Posture: ${p.label}`,
-                            }))
-                          }
-                          className={`rounded-md px-1.5 py-0.5 font-medium cursor-pointer transition-colors ${
-                            (aerisState.postureMode ?? "hover") === p.id
-                              ? "bg-sky-500/35 text-sky-100"
-                              : "text-neutral-200 hover:text-white"
-                          }`}
-                        >
-                          {p.label}
-                        </button>
-                      ))}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateAerisState((prev) => ({
-                            ...prev,
-                            gestureTrigger: prev.gestureTrigger === "wave" ? "nod" : "wave",
-                            lastCommand: "Gesture triggered",
-                          }))
-                        }
-                        className="rounded-md px-1.5 py-0.5 font-medium text-neutral-200 hover:text-sky-300 cursor-pointer"
-                        title="Trigger AERIS wave gesture"
-                      >
-                        Wave
-                      </button>
-                    </div>
-                  )}
-
-                  <div className="flex items-center gap-1">
-                    {latestSyncedReply && !replyCaptionOpen && (
-                      <button
-                        type="button"
-                        onClick={() => setReplyCaptionOpen(true)}
-                        className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] text-sky-200 hover:border-sky-400 cursor-pointer ${overlayChipClass}`}
-                      >
-                        <ChevronUp className="h-3 w-3" />
-                        <span>Reply</span>
-                      </button>
-                    )}
-
-                    {!isCompactOverlay && (
-                      <span
-                        data-testid="stage-sync-count"
-                        className={`rounded-md border px-1.5 py-0.5 text-[10px] ${overlayChipClass}`}
-                      >
-                        {syncedTurnCount} synced
-                      </span>
-                    )}
-
-                    {activity === "speaking" && onInterruptSpeech && (
-                      <button
-                        type="button"
-                        data-testid="stage-interrupt-btn"
-                        onClick={onInterruptSpeech}
-                        title="Interrupt speech"
-                        className="inline-flex items-center gap-1 rounded-md border border-rose-500/40 bg-rose-950/80 px-1.5 py-0.5 text-[10px] text-rose-200 hover:bg-rose-900 cursor-pointer"
-                      >
-                        <Square className="h-2.5 w-2.5" />
-                        <span>Stop</span>
-                      </button>
-                    )}
-
-                    {onUpdateInteractionSettings && (
-                      <button
-                        type="button"
-                        data-testid="stage-pause-btn"
-                        onClick={() =>
-                          onUpdateInteractionSettings({
-                            ...interactionSettings,
-                            paused: !interactionSettings.paused,
-                          })
-                        }
-                        title={interactionSettings.paused ? "Resume conversation" : "Pause conversation"}
-                        className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] cursor-pointer ${
-                          interactionSettings.paused
-                            ? "border-amber-500/50 bg-amber-950/75 text-amber-200"
-                            : `${overlayChipClass} hover:text-white`
-                        }`}
-                      >
-                        {interactionSettings.paused ? (
-                          <>
-                            <Play className="h-2.5 w-2.5" />
-                            <span>Resume</span>
-                          </>
-                        ) : (
-                          <>
-                            <Pause className="h-2.5 w-2.5" />
-                            <span>Pause</span>
-                          </>
-                        )}
-                      </button>
-                    )}
-
-                    {voiceSettings && onUpdateVoiceSettings && (
-                      <button
-                        type="button"
-                        data-testid="stage-mute-toggle-btn"
-                        onClick={() => {
-                          const nextMuted = !voiceSettings.muted;
-                          if (nextMuted) voiceAudioController.stop(false);
-                          onUpdateVoiceSettings({ ...voiceSettings, muted: nextMuted });
-                        }}
-                        title={voiceSettings.muted ? "Unmute voice replies" : "Mute voice replies"}
-                        className={`rounded-md border p-1 hover:text-white cursor-pointer ${overlayChipClass}`}
-                      >
-                        {voiceSettings.muted ? (
-                          <VolumeX className="h-3 w-3 text-neutral-400" />
-                        ) : (
-                          <Volume2 className="h-3 w-3 text-sky-300" />
-                        )}
-                      </button>
-                    )}
-
-                    {/* Immediate Size & Visibility Quick Controls */}
-                    <button
-                      type="button"
-                      data-testid="stage-overlay-size-btn"
-                      onClick={() =>
-                        setOverlaySize((prev) => (prev === "normal" ? "compact" : "normal"))
-                      }
-                      title={
-                        isCompactOverlay
-                          ? "Switch overlay to Normal size"
-                          : "Switch overlay to Compact size"
-                      }
-                      aria-label={
-                        isCompactOverlay
-                          ? "Switch overlay to Normal size"
-                          : "Switch overlay to Compact size"
-                      }
-                      className={`rounded-md border p-1 hover:text-white cursor-pointer ${overlayChipClass}`}
-                    >
-                      {isCompactOverlay ? (
-                        <Maximize2 className="h-3 w-3 text-sky-300" />
-                      ) : (
-                        <Minimize2 className="h-3 w-3" />
-                      )}
-                    </button>
-
-                    <button
-                      type="button"
-                      data-testid="stage-overlay-visibility-btn"
-                      onClick={cycleVisibility}
-                      title={`Overlay: ${visibilityLabel} (tap to switch)`}
-                      aria-label={`Overlay visibility: ${visibilityLabel}`}
-                      className={`rounded-md border p-1 hover:text-white cursor-pointer ${overlayChipClass}`}
-                    >
-                      <Eye
-                        className={`h-3 w-3 ${
-                          overlayVisibility === "full"
-                            ? "text-sky-300"
-                            : overlayVisibility === "clear"
-                            ? "text-neutral-300"
-                            : "text-emerald-300"
-                        }`}
-                      />
-                    </button>
-                  </div>
                 </div>
-              </div>
+              ) : latestSyncedReply && !replyCaptionOpen ? (
+                <div className="flex justify-start">
+                  <button
+                    type="button"
+                    data-testid="stage-show-reply-btn"
+                    onClick={() => setReplyCaptionOpen(true)}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium text-sky-200 hover:border-sky-400 cursor-pointer ${overlayChipClass}`}
+                  >
+                    <ChevronUp className="h-3.5 w-3.5" />
+                    <span>Show Reply</span>
+                  </button>
+                </div>
+              ) : null}
 
-              {/* Direct Text + Voice Input Form */}
+              {/* Direct Text + Independent Mic & Speaker Input Bar */}
               <form
                 onSubmit={handleStageTextSubmit}
                 className={`flex items-center gap-1.5 rounded-2xl border p-1.5 ${
@@ -1179,9 +1228,11 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                     interactionSettings.micMode === "disabled"
                       ? "Microphone disabled in settings"
                       : micActive
-                      ? "Stop microphone"
-                      : "Start microphone"
+                      ? "Turn microphone off"
+                      : "Turn microphone on"
                   }
+                  aria-label={micActive ? "Turn microphone off" : "Turn microphone on"}
+                  aria-pressed={micActive}
                   className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                     micActive
                       ? "border-emerald-400/70 bg-emerald-600/25 text-emerald-200"
@@ -1195,6 +1246,41 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                   )}
                 </button>
 
+                {voiceSettings && onUpdateVoiceSettings && (
+                  <button
+                    type="button"
+                    data-testid="stage-speaker-btn"
+                    onClick={() => {
+                      const enableNext = !speakerEnabled;
+                      if (!enableNext) {
+                        voiceAudioController.stop(false);
+                        onSpeechAmplitude?.(0);
+                        onActivityChange?.("idle");
+                      }
+                      onUpdateVoiceSettings({
+                        ...voiceSettings,
+                        muted: !enableNext,
+                        autoSpeakReplies: enableNext,
+                        updatedAt: Date.now(),
+                      });
+                    }}
+                    title={speakerEnabled ? "Mute spoken replies" : "Enable spoken replies"}
+                    aria-label={speakerEnabled ? "Mute spoken replies" : "Enable spoken replies"}
+                    aria-pressed={speakerEnabled}
+                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition-colors cursor-pointer ${
+                      speakerEnabled
+                        ? "border-sky-400/70 bg-sky-600/25 text-sky-200"
+                        : "border-neutral-800 bg-black/80 text-neutral-400 hover:border-sky-400 hover:text-white"
+                    }`}
+                  >
+                    {speakerEnabled ? (
+                      <Volume2 className="h-4 w-4" />
+                    ) : (
+                      <VolumeX className="h-4 w-4" />
+                    )}
+                  </button>
+                )}
+
                 <input
                   type="text"
                   data-testid="stage-chat-input"
@@ -1204,8 +1290,8 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                     interactionSettings.paused
                       ? "Conversation paused — type to resume..."
                       : isHologram
-                      ? "Talk or type with AERIS..."
-                      : "Ask AETHER directly..."
+                      ? `Talk or type with ${activeCharacterLabel}...`
+                      : `Ask ${activeCharacterLabel} directly...`
                   }
                   className="min-w-0 flex-1 rounded-xl border border-neutral-800 bg-black/85 px-3 py-2 text-xs text-white placeholder:text-neutral-500 focus:border-sky-400/60 focus:outline-none"
                 />

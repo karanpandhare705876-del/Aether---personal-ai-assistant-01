@@ -38,18 +38,154 @@ export type ParsedVoiceCommand =
   | { kind: "spatial"; command: AerisCommandType }
   | { kind: "app"; command: AppVoiceCommandType; arg?: string };
 
+export interface NormalizedTranscriptResult {
+  cleaned: string;
+  correctionsApplied: string[];
+  looksIncomplete: boolean;
+}
+
+export function normalizeVoiceTranscript(raw: string): NormalizedTranscriptResult {
+  let out = raw.trim().replace(/\s+/g, " ");
+  const correctionsApplied: string[] = [];
+  const rules: Array<[RegExp, string, string]> = [
+    [/\b(?:either|eather|aither|ethar)\b/gi, "AETHER", "AETHER name"],
+    [/\b(?:heiress|aris|aerys|earis|airis)\b/gi, "AERIS", "AERIS name"],
+    [/\b(?:eye\s+rah|air\s+a|ira)\b/gi, "AIRA", "AIRA persona"],
+    [/\b(?:at\s+less|atlus)\b/gi, "ATLAS", "ATLAS persona"],
+    [/\b(?:three\s*d|3\s*dee|tree\s*d)\b/gi, "3D", "3D term"],
+    [/\b(?:g\s*l\s*b|j\s*l\s*b|glb\s*file)\b/gi, "GLB", "GLB format"],
+    [/\b(?:v\s*s\s*code|visual studio code)\b/gi, "VS Code", "VS Code"],
+    [/\b(?:n\s*8\s*n|nate\s*n|n\s+eight\s+n)\b/gi, "n8n", "n8n"],
+  ];
+  for (const [rx, replacement, label] of rules) {
+    if (rx.test(out)) {
+      out = out.replace(rx, replacement);
+      correctionsApplied.push(label);
+    }
+  }
+  const looksIncomplete =
+    /\b(and|or|to|with|for|because|like|uh|um|aur|ki|ke|mein|ya|par)$/i.test(out) ||
+    /[,—-]$/.test(out);
+  return { cleaned: out, correctionsApplied, looksIncomplete };
+}
+
+export type VoiceAutomationAction =
+  | "open_app"
+  | "send_message"
+  | "search_web"
+  | "manage_files"
+  | "create_reminder"
+  | "generate_image"
+  | "generate_3d"
+  | "navigate_aether";
+
+export interface ParsedAutomationVoiceCommand {
+  action: VoiceAutomationAction;
+  query: string;
+  requiresConfirmation: boolean;
+}
+
+export function classifyAutomationVoiceCommand(
+  rawText: string
+): ParsedAutomationVoiceCommand | null {
+  const { cleaned } = normalizeVoiceTranscript(rawText);
+  if (!cleaned) return null;
+  const lower = cleaned.toLowerCase();
+
+  // 3D generation (EN/HI/Hinglish/MR/JA/KO)
+  if (
+    /\b(create|generate|make|build|banao|banado|banav|tayyar)\b.*\b(3d|model|mesh|glb)\b/i.test(lower) ||
+    /(3d\s*मॉडल|3Dモデル|3d\s*모델)/i.test(cleaned)
+  ) {
+    return { action: "generate_3d", query: cleaned, requiresConfirmation: false };
+  }
+
+  // Image generation (EN/HI/Hinglish/MR/JA/KO)
+  if (
+    /\b(create|generate|draw|make|banao|banado|banav)\b.*\b(image|photo|picture|poster|logo|artwork|tasveer|chitra)\b/i.test(
+      lower
+    ) ||
+    /(इमेज\s*बना|फोटो\s*बना|चित्र\s*बना|画像を作成|画像を生成|이미지\s*생성|그림\s*그려)/i.test(cleaned)
+  ) {
+    return { action: "generate_image", query: cleaned, requiresConfirmation: false };
+  }
+
+  // Send message (sensitive -> requiresConfirmation)
+  if (
+    /\b(send\s+(?:a\s+)?(?:message|email|mail|whatsapp|sms)|message\s+(?:bhejo|pathav)|mail\s+bhejo)\b/i.test(
+      lower
+    ) ||
+    /(मॅसेज\s*पाठव|संदेश\s*भेज|メールを送|メッセージを送|메시지\s*보내)/i.test(cleaned)
+  ) {
+    return { action: "send_message", query: cleaned, requiresConfirmation: true };
+  }
+
+  // Create reminder (EN/HI/Hinglish/MR/JA/KO)
+  if (
+    /\b(remind\s+me|create\s+(?:a\s+)?reminder|set\s+(?:a\s+)?(?:reminder|alarm)|yaad\s+dila|athvan\s+kar)\b/i.test(
+      lower
+    ) ||
+    /(रिमाइंडर\s*सेट|याद\s*दिला|आठवण\s*करून|リマインダー|알림\s*설정)/i.test(cleaned)
+  ) {
+    return { action: "create_reminder", query: cleaned, requiresConfirmation: false };
+  }
+
+  // File management (destructive delete -> requiresConfirmation)
+  if (
+    /\b(delete\s+(?:the\s+)?file|remove\s+(?:the\s+)?file|file\s+delete|open\s+(?:the\s+)?file|manage\s+files|list\s+files|file\s+kholo)\b/i.test(
+      lower
+    ) ||
+    /(फाइल\s*डिलीट|फाइल\s*हटवा|फाइल\s*खोलो|ファイルを開|ファイルを削除|파일\s*열|파일\s*삭제)/i.test(cleaned)
+  ) {
+    const destructive = /\b(delete|remove)\b|डिलीट|हटवा|削除|삭제/i.test(cleaned);
+    return { action: "manage_files", query: cleaned, requiresConfirmation: destructive };
+  }
+
+  // Web search (EN/HI/Hinglish/MR/JA/KO)
+  if (
+    /\b(search\s+(?:the\s+)?(?:web|google|for)|look\s+up|google\s+pe\s+search|web\s+par\s+dhundo|search\s+karo|shodha)\b/i.test(
+      lower
+    ) ||
+    /(सर्च\s*कर|शोधा|検索して|검색해)/i.test(cleaned)
+  ) {
+    return { action: "search_web", query: cleaned, requiresConfirmation: false };
+  }
+
+  // Open apps (EN/HI/Hinglish/MR/JA/KO)
+  if (
+    /\b(open|launch|start|kholo|chalu\s+karo|ughad)\b\s+(vscode|vs\s*code|youtube|spotify|gmail|calendar|drive|sheets|n8n|chrome|settings|camera|notes|studio|calculator)\b/i.test(
+      lower
+    ) ||
+    /(खोलो|उघडा|を開いて|열어줘)/i.test(cleaned)
+  ) {
+    return { action: "open_app", query: cleaned, requiresConfirmation: false };
+  }
+
+  // Navigate AETHER features
+  if (
+    /\b(open|go\s+to|show|switch\s+to|navigate\s+to)\b\s+(?:the\s+)?(image\s*studio|3d\s*studio|creation\s*studio|voice\s*settings|integrations|plugins|memory|workflows|ide)\b/i.test(
+      lower
+    )
+  ) {
+    return { action: "navigate_aether", query: cleaned, requiresConfirmation: false };
+  }
+
+  return null;
+}
+
 export function parseVoiceSwitchTarget(rawText: string): "aether" | "aeris" | "lyra" | "sera" | "orion" | null {
-  const lower = rawText.trim().toLowerCase();
+  const { cleaned } = normalizeVoiceTranscript(rawText);
+  const lower = cleaned.trim().toLowerCase();
   if (!lower) return null;
   const hasVoiceIntent =
-    /\b(voice|aawaz|awaz|avaj|bol|bolo|bola|speak|switch|change|use|set|select)\b/i.test(lower) ||
-    /(आवाज|वॉइस|बोलो|बोला)/.test(rawText);
+    /\b(voice|aawaz|awaz|avaj|bol|bolo|bola|speak|switch|change|use|set|select|persona|back to)\b/i.test(lower) ||
+    /(आवाज|वॉइस|बोलो|बोला|声|목소리)/.test(cleaned);
   if (!hasVoiceIntent) return null;
-  if (/\borion\b/.test(lower) || /ओरियन/.test(rawText)) return "orion";
-  if (/\bsera\b/.test(lower) || /सेरा/.test(rawText)) return "sera";
-  if (/\blyra\b/.test(lower) || /लायरा|लीरा/.test(rawText)) return "lyra";
-  if (/\baether\b/.test(lower) || /ईथर/.test(rawText)) return "aether";
-  if (/\baeris\b/.test(lower) || /एरिस/.test(rawText)) return "aeris";
+  if (/\b(itachi|orion)\b/.test(lower) || /इटाची|ओरियन|イタチ|이타치/.test(cleaned)) return "orion";
+  if (/\b(hinata|sera)\b/.test(lower) || /हिनाता|सेरा|ヒナタ|히나타/.test(cleaned)) return "sera";
+  if (/\b(mikasa|lyra)\b/.test(lower) || /मिकासा|लायरा|लीरा|ミカサ|미카사/.test(cleaned)) return "lyra";
+  if (/\b(aether|atlas)\b/.test(lower) || /ईथर|एटलस|アトラ/.test(cleaned)) return "aether";
+  if (/\b(aeris|aira)\b/.test(lower) || /एरिस|आइरा|आयरा|アイラ/.test(cleaned)) return "aeris";
   return null;
 }
 
@@ -159,10 +295,10 @@ export function classifyVoiceCommand(rawText: string): ParsedVoiceCommand | null
   const lower = clean.toLowerCase();
   if (!lower) return null;
 
-  if (/^(hey|hi|hello|yo)\s+aether[!.\s]*$/i.test(lower) || /\bwake aether\b/.test(lower)) {
+  if (/^(hey|hi|hello|yo)\s+(?:aether|atlas)[!.\s]*$/i.test(lower) || /\bwake (?:aether|atlas)\b/.test(lower)) {
     return { kind: "app", command: "hey_aether" };
   }
-  if (/^(hey|hi|hello|yo)\s+aeris[!.\s]*$/i.test(lower) || /\bwake aeris\b/.test(lower)) {
+  if (/^(hey|hi|hello|yo)\s+(?:aeris|aira)[!.\s]*$/i.test(lower) || /\bwake (?:aeris|aira)\b/.test(lower)) {
     return { kind: "app", command: "hey_aeris" };
   }
 
@@ -383,3 +519,61 @@ export function applyAerisCommand(
       };
   }
 }
+
+export interface ParsedLanguageSwitchCommand {
+  locale: "hi-IN" | "en-US" | "ja-JP" | "mr-IN" | "ko-KR";
+  label: "Hindi" | "English" | "Japanese" | "Marathi" | "Korean";
+  confirmation: string;
+}
+
+export function parseLanguageSwitchCommand(
+  rawText: string
+): ParsedLanguageSwitchCommand | null {
+  const text = rawText.trim();
+  if (!text) return null;
+  const lower = text.toLowerCase();
+
+  const hasSwitchIntent =
+    /\b(speak|reply|talk|respond|answer|switch|change|bolo|bol|bat karo|baat karo|bolun)\b/i.test(
+      lower
+    ) || /(बोलो|बोल|मराठीत|हिंदीत|हिंदी में|日本語で|話して|한국어로|말해)/.test(text);
+  if (!hasSwitchIntent) return null;
+
+  if (/\bmarathi\b/i.test(lower) || /मराठी/.test(text)) {
+    return {
+      locale: "mr-IN",
+      label: "Marathi",
+      confirmation: "ठीक आहे, आता मी मराठीत बोलेन.",
+    };
+  }
+  if (/\bhindi\b|\bhinglish\b/i.test(lower) || /हिंदी|हिन्दी/.test(text)) {
+    return {
+      locale: "hi-IN",
+      label: "Hindi",
+      confirmation: "ठीक है, अब मैं हिंदी में बात करूँगा/करूँगी।",
+    };
+  }
+  if (/\bjapanese\b|\bnihongo\b/i.test(lower) || /日本語/.test(text)) {
+    return {
+      locale: "ja-JP",
+      label: "Japanese",
+      confirmation: "分かりました。これからは日本語で話します。",
+    };
+  }
+  if (/\bkorean\b|\bhanguk\b/i.test(lower) || /한국어/.test(text)) {
+    return {
+      locale: "ko-KR",
+      label: "Korean",
+      confirmation: "알겠습니다. 이제 한국어로 말할게요.",
+    };
+  }
+  if (/\benglish\b/i.test(lower) || /इंग्लिश|अंग्रेजी|英語|영어/.test(text)) {
+    return {
+      locale: "en-US",
+      label: "English",
+      confirmation: "Got it — I will speak in English now.",
+    };
+  }
+  return null;
+}
+
