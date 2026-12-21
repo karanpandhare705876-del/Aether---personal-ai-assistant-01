@@ -100,10 +100,20 @@ export function resolveAnimationBudget(
   isSoftwareGl: boolean
 ): ResolvedAnimationBudget {
   let tier: AnimationQualityTier = settings.quality;
+  const deviceMem =
+    typeof navigator !== "undefined"
+      ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory
+      : undefined;
+  const isLowRamDevice = typeof deviceMem === "number" && deviceMem > 0 && deviceMem <= 3;
+
   if (isSoftwareGl && tier === "high") {
     tier = "medium";
-  } else if (settings.autoAdaptMobile && isMobileViewport && tier === "high") {
-    tier = "medium";
+  } else if (settings.autoAdaptMobile && isMobileViewport) {
+    if (isLowRamDevice) {
+      tier = "low";
+    } else if (tier === "high") {
+      tier = "medium";
+    }
   }
 
   const fx = settings.effects;

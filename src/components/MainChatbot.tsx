@@ -611,7 +611,12 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
   const isStartingMicRef = useRef(false);
   const finalizedIndexRef = useRef(0);
   const voiceLoopRef = useRef(false);
-  const lastSpokenAssistantIdRef = useRef<string | null>(null);
+  const lastSpokenAssistantIdRef = useRef<string | null>(
+    !isStreaming && messages.length > 0 && messages[messages.length - 1]?.role === "assistant"
+      ? messages[messages.length - 1].id
+      : null
+  );
+  const lastAutoSpeakConvIdRef = useRef<string>(activeConversationId);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const submitLockRef = useRef(false);
   const lastDispatchedRef = useRef<{ text: string; at: number }>({ text: "", at: 0 });
@@ -946,6 +951,14 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
 
   // Automatically speak completed AI replies (skipping muted, empty, & error messages) when Voice Mode or Auto-Speak is active
   useEffect(() => {
+    if (lastAutoSpeakConvIdRef.current !== activeConversationId) {
+      lastAutoSpeakConvIdRef.current = activeConversationId;
+      const tail = messages[messages.length - 1];
+      if (!isStreaming && tail && tail.role === "assistant" && !tail.isStreaming) {
+        lastSpokenAssistantIdRef.current = tail.id;
+      }
+      return;
+    }
     if (
       voiceSettings.muted ||
       (!voiceConversationMode && !voiceSettings.autoSpeakReplies) ||
@@ -969,7 +982,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
         }
       });
     }
-  }, [voiceConversationMode, voiceSettings.autoSpeakReplies, voiceSettings.muted, isStreaming, messages]);
+  }, [activeConversationId, voiceConversationMode, voiceSettings.autoSpeakReplies, voiceSettings.muted, isStreaming, messages]);
 
   const { activeConversationsList, archivedConversationsList } = useMemo(() => {
     const active = conversations
@@ -1181,7 +1194,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
       .replace(/\s+/g, " ")
       .trim();
 
-    const profile = getActiveVoiceProfile(voiceSettings, msg.voiceIdentity);
+    const profile = getActiveVoiceProfile(voiceSettings);
     setLoadingTtsId(msg.id);
     setSpeechProgress({ msgId: msg.id, ratio: 0, spokenSnippet: "" });
     onActivityChange("speaking");
@@ -1191,6 +1204,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
       profile,
       provider: voiceSettings.provider,
       muted: voiceSettings.muted,
+      streamingTts: voiceSettings.streamingTts,
       onStatusChange: (status) => {
         setPlaybackStatus(status);
         if (status === "playing") {
@@ -1216,6 +1230,10 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
         });
       },
       onAmplitude: onSpeechAmplitude,
+      onWarning: (warningMsg) => {
+        setVoiceBanner(warningMsg);
+        setTimeout(() => setVoiceBanner(null), 4200);
+      },
       onError: (errMsg) => {
         setVoiceBanner(errMsg);
         setTimeout(() => setVoiceBanner(null), 3200);
@@ -1244,6 +1262,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
         stopVoicePlayback();
         return;
       }
+      voiceAudioController.unlock(false);
       await playSpeechRef.current(msg);
     },
     [stopVoicePlayback]
@@ -1598,6 +1617,10 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
         await onGenerateInlineImage(prompt);
         return;
       }
+    }
+
+    if (!voiceSettings.muted && voiceSettings.autoSpeakReplies) {
+      voiceAudioController.unlock(true);
     }
 
     await onSendMessage(
@@ -2530,6 +2553,24 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
           >
             <div className="mx-auto w-full max-w-3xl space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  data-testid="more-open-voice-studio-btn"
+                  onClick={onOpenVoiceSettings}
+                  className="flex items-start gap-3 rounded-2xl border border-sky-500/40 bg-[#071024] p-4 text-left hover:border-sky-400 hover:bg-[#0d1832] transition-colors cursor-pointer sm:col-span-2"
+                >
+                  <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-sky-500/40 bg-sky-500/15 text-sky-300 shrink-0">
+                    <Sliders className="h-5 w-5" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="font-display text-sm font-semibold text-white">
+                      Voice &amp; Character Studio
+                    </div>
+                    <p className="mt-1 text-xs text-sky-200/80 leading-relaxed">
+                      ORION (AETHER) · LYRA &amp; SERA (AERIS) — Select voices, Hindi/English/Japanese &amp; recordings.
+                    </p>
+                  </div>
+                </button>
                 {(
                   [
                     {
@@ -2568,24 +2609,6 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                     </button>
                   );
                 })}
-
-                <button
-                  type="button"
-                  onClick={() => onOpenVoiceSettings()}
-                  className="flex items-start gap-3 rounded-2xl border border-neutral-800 bg-[#09090b] p-4 text-left hover:border-purple-500/50 hover:bg-[#100b1a] transition-colors cursor-pointer"
-                >
-                  <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-purple-500/30 bg-purple-500/10 text-purple-300 shrink-0">
-                    <Sliders className="h-5 w-5" />
-                  </span>
-                  <div className="min-w-0">
-                    <div className="font-display text-sm font-semibold text-white">
-                      Voice &amp; Character Studio
-                    </div>
-                    <p className="mt-1 text-xs text-neutral-400 leading-relaxed">
-                      Tune AERIS, AETHER, Mikasa, Hinata, and Itachi voices, pitch, speed, and TTS provider.
-                    </p>
-                  </div>
-                </button>
               </div>
             </div>
           </div>
@@ -2800,6 +2823,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                         isSpeakingThis={speakingId === msg.id}
                         isLoadingTtsThis={loadingTtsId === msg.id}
                         playbackStatus={speakingId === msg.id ? playbackStatus : "idle"}
+                        activeVoiceLabel={getActiveVoiceProfile(voiceSettings).name}
                         speechProgress={
                           speechProgress?.msgId === msg.id ? speechProgress : null
                         }

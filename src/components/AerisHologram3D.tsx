@@ -1459,6 +1459,7 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
     proceduralRig.root.add(externalGroup);
     let activeVrm: VRM | null = null;
     let activeMixer: THREE.AnimationMixer | null = null;
+    let activeHoloImageMat: THREE.ShaderMaterial | null = null;
     let loadedKind: "procedural" | "vrm" | "glb" | "image" = "procedural";
 
     const loadExternalModel = async (modelData: StoredAerisModel | null) => {
@@ -1553,6 +1554,7 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
 
           fitObjectIntoBounds(holoGroup, 1.78, 1.5, -0.88);
           externalGroup.add(holoGroup);
+          activeHoloImageMat = holoImageMat;
           proceduralRig.bodyGroup.visible = false;
           loadedKind = "image";
           setModelTypeAttr("image");
@@ -1581,13 +1583,14 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
         // Auto-fit proportionally within X, Y, Z hologram boundaries above Core projector
         fitObjectIntoBounds(modelRoot, 1.84, 1.52, -0.9);
 
+        const modelEmissiveTint = new THREE.Color(0x0c4a6e);
         modelRoot.traverse((node) => {
           const m = node as THREE.Mesh;
           if (m.isMesh && m.material) {
             const mats = Array.isArray(m.material) ? m.material : [m.material];
             for (const mat of mats) {
               if ("emissive" in mat && mat instanceof THREE.MeshStandardMaterial) {
-                mat.emissive.lerp(new THREE.Color(0x0c4a6e), 0.16);
+                mat.emissive.lerp(modelEmissiveTint, 0.16);
                 mat.emissiveIntensity = Math.max(mat.emissiveIntensity ?? 0, 0.2);
               }
             }
@@ -2362,13 +2365,12 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
           Math.sin(elapsed * stateParams.hoverSpeed) * stateParams.hoverAmp +
           smoothAmp * 0.022 +
           Math.sin(completionPulse * Math.PI) * 0.03;
-        externalGroup.traverse((child) => {
-          const m = child as THREE.Mesh;
-          if (m.isMesh && m.material instanceof THREE.ShaderMaterial) {
-            if (m.material.uniforms.uTime) m.material.uniforms.uTime.value = elapsed;
-            if (m.material.uniforms.uAmp) m.material.uniforms.uAmp.value = smoothAmp + completionPulse * 0.25;
+        if (activeHoloImageMat) {
+          if (activeHoloImageMat.uniforms.uTime) activeHoloImageMat.uniforms.uTime.value = elapsed;
+          if (activeHoloImageMat.uniforms.uAmp) {
+            activeHoloImageMat.uniforms.uAmp.value = smoothAmp + completionPulse * 0.25;
           }
-        });
+        }
       } else if (activeVrm) {
         activeVrm.scene.rotation.y = currentRotOffset;
         const chest = activeVrm.humanoid?.getNormalizedBoneNode(

@@ -56,6 +56,7 @@ export interface ChatMessageRowProps {
   isSpeakingThis: boolean;
   isLoadingTtsThis: boolean;
   playbackStatus: VoicePlaybackStatus;
+  activeVoiceLabel?: string;
   speechProgress: { msgId: string; ratio: number; spokenSnippet: string } | null;
   isCopied: boolean;
   isEditing: boolean;
@@ -104,6 +105,7 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
   isSpeakingThis,
   isLoadingTtsThis,
   playbackStatus,
+  activeVoiceLabel,
   speechProgress,
   isCopied,
   isEditing,
@@ -450,11 +452,7 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
                     <span>
                       {playbackStatus === "paused"
                         ? "Speech paused"
-                        : `Speaking (${
-                            msg.voiceIdentity
-                              ? msg.voiceIdentity.toUpperCase()
-                              : "AERIS"
-                          })`}
+                        : `Speaking (${activeVoiceLabel || "ORION"})`}
                     </span>
                   </span>
                   <div className="flex items-center gap-1.5">
@@ -812,9 +810,9 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
             <>
               <button
                 type="button"
-                title={isSpeakingThis ? "Stop playback" : "Read aloud"}
+                title={isSpeakingThis ? "Stop playback" : "Speak reply"}
                 aria-label={
-                  isSpeakingThis ? "Stop playback" : "Read message aloud"
+                  isSpeakingThis ? "Stop playback" : "Speak reply"
                 }
                 onClick={() => onToggleVoicePlayback(msg)}
                 className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg p-1.5 text-neutral-400 hover:bg-neutral-900 hover:text-white transition-colors cursor-pointer"
@@ -920,7 +918,7 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
                       className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-white/10 cursor-pointer"
                     >
                       <Volume2 className="h-3.5 w-3.5 text-neutral-300" />
-                      <span>{isSpeakingThis ? "Stop playback" : "Read aloud"}</span>
+                      <span>{isSpeakingThis ? "Stop playback" : "Speak reply"}</span>
                     </button>
                     <button
                       type="button"

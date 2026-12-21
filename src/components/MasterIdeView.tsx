@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bot,
   Camera,
   CheckCircle2,
   Code2,
+  Columns2,
   Download,
   Eye,
   FileCode2,
@@ -16,6 +17,7 @@ import {
   GitCommit,
   History,
   Loader2,
+  PanelLeft,
   Play,
   Plus,
   RefreshCw,
@@ -29,10 +31,19 @@ import {
   X,
 } from "lucide-react";
 import { getAuthHeaders } from "../utils/apiClient";
+import {
+  CodeMirrorEditor,
+  type CodeMirrorEditorHandle,
+} from "./ide/CodeMirrorEditor";
+import {
+  buildSandboxedPreviewHtml,
+  LiveWebPreview,
+} from "./ide/LiveWebPreview";
 
 type IdeTemplateId = "web-starter" | "node-ts-cli" | "python-tool";
 type IdeRunMode = "node" | "tsx" | "python" | "diagnostics" | "test";
 type BottomDrawerTab = "output" | "tests" | "git" | "snapshots" | "tools" | "android";
+type IdeViewMode = "code" | "split" | "preview";
 
 interface IdeFileNode {
   path: string;
@@ -109,12 +120,18 @@ export const MasterIdeView: React.FC<MasterIdeViewProps> = ({
   const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
   const [savingFile, setSavingFile] = useState(false);
 
-  const [showPreview, setShowPreview] = useState(true);
+  const editorRef = useRef<CodeMirrorEditorHandle | null>(null);
+  const [mobileFilesOpen, setMobileFilesOpen] = useState(false);
+
+  const [viewMode, setViewMode] = useState<IdeViewMode>(() =>
+    typeof window !== "undefined" && window.innerWidth >= 1024 ? "split" : "code"
+  );
   const [previewNonce, setPreviewNonce] = useState(0);
   const [previewSrcDoc, setPreviewSrcDoc] = useState<string>("");
+  const [previewEntryLabel, setPreviewEntryLabel] = useState<string>("");
 
-  const [findOpen, setFindOpen] = useState(false);
-  const [findQuery, setFindQuery] = useState("");
+  const showEditorPane = viewMode === "code" || viewMode === "split";
+  const showPreviewPane = viewMode === "preview" || viewMode === "split";
 
   const [bottomTab, setBottomTab] = useState<BottomDrawerTab>("output");
   const [runningCmd, setRunningCmd] = useState(false);
@@ -282,15 +299,31 @@ export const MasterIdeView: React.FC<MasterIdeViewProps> = ({
     }
   }, [activeProject?.id]);
 
-  // Build sandboxed live HTML/CSS/JS srcDoc preview whenever HTML project files change
+  // Build sandboxed live HTML/CSS/JS/SVG preview whenever project files change
   const refreshLivePreview = useCallback(async () => {
     if (!activeProject) {
       setPreviewSrcDoc("");
+      setPreviewEntryLabel("");
       return;
     }
-    const hasHtml = activeProject.files.some((f) => f.path === "index.html");
-    if (!hasHtml) {
+    const filePaths = activeProject.files
+      .filter((f) => f.type === "file")
+      .map((f) => f.path);
+
+    const activePreviewCandidate =
+      activeFilePath && /\.(html?|svg)$/i.test(activeFilePath) && filePaths.includes(activeFilePath)
+        ? activeFilePath
+        : null;
+
+    const entryPath =
+      activePreviewCandidate ||
+      filePaths.find((p) => p === "index.html") ||
+      filePaths.find((p) => /\.html?$/i.test(p)) ||
+      filePaths.find((p) => /\.svg$/i.test(p));
+
+    if (!entryPath) {
       setPreviewSrcDoc("");
+      setPreviewEntryLabel("");
       return;
     }
 
@@ -309,46 +342,27 @@ export const MasterIdeView: React.FC<MasterIdeViewProps> = ({
       }
     };
 
-    const html = await readLatest("index.html");
-    if (!html) {
+    const bundled = await buildSandboxedPreviewHtml({
+      entryPath,
+      availableFilePaths: filePaths,
+      readFile: readLatest,
+    });
+    if (!bundled) {
       setPreviewSrcDoc("");
+      setPreviewEntryLabel("");
       return;
     }
-    const css = await readLatest("styles.css");
-    const js = await readLatest("app.js");
-
-    let composed = html;
-    if (css !== null) {
-      if (/<link[^>]+href=["'](?:\.\/)?styles\.css["'][^>]*>/i.test(composed)) {
-        composed = composed.replace(
-          /<link[^>]+href=["'](?:\.\/)?styles\.css["'][^>]*>/i,
-          `<style>\n${css}\n</style>`
-        );
-      } else {
-        composed = composed.replace("</head>", `<style>\n${css}\n</style>\n</head>`);
-      }
-    }
-    if (js !== null) {
-      const safeJs = js.replace(/<\/script>/gi, "<\\/script>");
-      if (/<script[^>]+src=["'](?:\.\/)?app\.js["'][^>]*>\s*<\/script>/i.test(composed)) {
-        composed = composed.replace(
-          /<script[^>]+src=["'](?:\.\/)?app\.js["'][^>]*>\s*<\/script>/i,
-          `<script>\n${safeJs}\n</script>`
-        );
-      } else {
-        composed = composed.replace("</body>", `<script>\n${safeJs}\n</script>\n</body>`);
-      }
-    }
-    setPreviewSrcDoc(composed);
-  }, [activeProject, openTabs]);
+    setPreviewSrcDoc(bundled.html);
+    setPreviewEntryLabel(bundled.label);
+  }, [activeProject, activeFilePath, openTabs]);
 
   useEffect(() => {
-    if (!showPreview) return;
+    if (!showPreviewPane) return;
     const timer = window.setTimeout(() => {
       void refreshLivePreview();
-    }, 220);
+    }, 240);
     return () => window.clearTimeout(timer);
-  }, [showPreview, refreshLivePreview, previewNonce]);
+  }, [showPreviewPane, refreshLivePreview, previewNonce]);
 
   const handleSaveFile = useCallback(
     async (tabToSave?: OpenIdeTab) => {
@@ -387,15 +401,15 @@ export const MasterIdeView: React.FC<MasterIdeViewProps> = ({
     [activeProject, activeTab]
   );
 
-  // Keyboard shortcuts: Cmd/Ctrl+S to save, Cmd/Ctrl+F to find
+  // Keyboard shortcuts: Cmd/Ctrl+S to save, Cmd/Ctrl+F to open CodeMirror search panel
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
         void handleSaveFile();
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f" && editorRef.current) {
         e.preventDefault();
-        setFindOpen((v) => !v);
+        editorRef.current.openFind();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -809,17 +823,6 @@ export const MasterIdeView: React.FC<MasterIdeViewProps> = ({
     }
   };
 
-  const lineCount = useMemo(() => {
-    if (!activeTab) return 1;
-    return Math.max(1, activeTab.content.split("\n").length);
-  }, [activeTab]);
-
-  const findMatchesCount = useMemo(() => {
-    if (!activeTab || !findQuery.trim()) return 0;
-    const escaped = findQuery.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const m = activeTab.content.match(new RegExp(escaped, "gi"));
-    return m ? m.length : 0;
-  }, [activeTab, findQuery]);
 
   const defaultRunMode: IdeRunMode = useMemo(() => {
     if (activeTab?.path.endsWith(".py") || activeProject?.template === "python-tool") return "python";
@@ -832,9 +835,19 @@ export const MasterIdeView: React.FC<MasterIdeViewProps> = ({
       {/* Top IDE Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-800 bg-[#09090b] px-3 py-2">
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setMobileFilesOpen((v) => !v)}
+            aria-label="Toggle files drawer"
+            className="inline-flex md:hidden min-h-[34px] items-center gap-1 rounded-lg border border-neutral-800 bg-black px-2.5 py-1 text-xs text-neutral-200 hover:border-neutral-600 cursor-pointer"
+          >
+            <PanelLeft className="h-3.5 w-3.5 text-sky-400" />
+            <span>Files</span>
+          </button>
+
           <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
             <Code2 className="h-4 w-4 text-sky-400" />
-            <span className="font-display">MASTER IDE 1.0</span>
+            <span className="font-display">MASTER IDE 2.0</span>
           </div>
 
           <select
@@ -946,18 +959,43 @@ export const MasterIdeView: React.FC<MasterIdeViewProps> = ({
             </a>
           )}
 
-          <button
-            type="button"
-            onClick={() => setShowPreview((v) => !v)}
-            className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 py-1 text-xs cursor-pointer ${
-              showPreview
-                ? "border-sky-500/40 bg-sky-950/30 text-sky-200"
-                : "border-neutral-800 bg-black text-neutral-300"
-            }`}
-          >
-            <Eye className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Preview</span>
-          </button>
+          <div className="inline-flex items-center rounded-lg border border-neutral-800 bg-black p-0.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setViewMode("code")}
+              title="Code Editor only"
+              className={`inline-flex min-h-[28px] items-center gap-1 rounded-md px-2 py-0.5 cursor-pointer ${
+                viewMode === "code" ? "bg-neutral-800 text-white font-medium" : "text-neutral-400 hover:text-white"
+              }`}
+            >
+              <Code2 className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Code</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("split")}
+              title="Split Code + Live Preview"
+              className={`hidden md:inline-flex min-h-[28px] items-center gap-1 rounded-md px-2 py-0.5 cursor-pointer ${
+                viewMode === "split" ? "bg-neutral-800 text-white font-medium" : "text-neutral-400 hover:text-white"
+              }`}
+            >
+              <Columns2 className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">Split</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("preview")}
+              title="Live Web Preview"
+              className={`inline-flex min-h-[28px] items-center gap-1 rounded-md px-2 py-0.5 cursor-pointer ${
+                viewMode === "preview"
+                  ? "bg-sky-950/60 text-sky-200 font-medium"
+                  : "text-neutral-400 hover:text-white"
+              }`}
+            >
+              <Eye className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Preview</span>
+            </button>
+          </div>
 
           <button
             type="button"
@@ -1036,9 +1074,24 @@ export const MasterIdeView: React.FC<MasterIdeViewProps> = ({
       )}
 
       {/* Main Split Workspace */}
-      <div className="flex flex-1 min-h-0 overflow-hidden">
-        {/* Left File Explorer */}
-        <aside className="w-56 shrink-0 border-r border-neutral-800 bg-[#09090b] flex flex-col">
+      <div className="relative flex flex-1 min-h-0 overflow-hidden">
+        {/* Mobile Backdrop for collapsible Files Drawer */}
+        {mobileFilesOpen && (
+          <div
+            aria-hidden="true"
+            onClick={() => setMobileFilesOpen(false)}
+            className="fixed inset-0 z-30 bg-black/60 md:hidden"
+          />
+        )}
+
+        {/* Left File Explorer (pinned on md+, slide-over drawer on mobile) */}
+        <aside
+          className={`${
+            mobileFilesOpen
+              ? "flex fixed inset-y-0 left-0 z-40 w-64 shadow-2xl md:static md:w-56 md:shadow-none"
+              : "hidden md:flex md:w-56"
+          } shrink-0 border-r border-neutral-800 bg-[#09090b] flex-col`}
+        >
           <div className="flex items-center justify-between border-b border-neutral-800 px-3 py-2 text-[11px] font-semibold text-neutral-400 uppercase tracking-wider">
             <span>Files</span>
             <div className="flex items-center gap-1">
@@ -1125,7 +1178,11 @@ export const MasterIdeView: React.FC<MasterIdeViewProps> = ({
                     <button
                       type="button"
                       disabled={node.type === "folder"}
-                      onClick={() => void openFileInEditor(activeProject.id, node.path)}
+                      onClick={() => {
+                        void openFileInEditor(activeProject.id, node.path);
+                        setMobileFilesOpen(false);
+                        if (viewMode === "preview") setViewMode("code");
+                      }}
                       className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer disabled:cursor-default"
                     >
                       {node.type === "folder" ? (
@@ -1196,95 +1253,59 @@ export const MasterIdeView: React.FC<MasterIdeViewProps> = ({
 
             <button
               type="button"
-              onClick={() => setFindOpen((v) => !v)}
-              title="Find in file (Ctrl+F)"
+              onClick={() => editorRef.current?.openFind()}
+              title="Find & Replace (Ctrl+F)"
+              aria-label="Find and replace in file"
               className="mr-1 rounded p-1.5 text-neutral-400 hover:text-white cursor-pointer"
             >
               <Search className="h-3.5 w-3.5" />
             </button>
           </div>
 
-          {findOpen && activeTab && (
-            <div className="flex items-center gap-2 border-b border-neutral-800 bg-[#0d0d0f] px-3 py-1.5 text-xs">
-              <Search className="h-3.5 w-3.5 text-neutral-400" />
-              <input
-                autoFocus
-                type="text"
-                value={findQuery}
-                onChange={(e) => setFindQuery(e.target.value)}
-                placeholder="Find text in active file..."
-                className="flex-1 bg-transparent text-white focus:outline-none"
-              />
-              <span className="font-mono text-[11px] text-neutral-400 tabular-nums">
-                {findMatchesCount} match(es)
-              </span>
-              <button
-                type="button"
-                onClick={() => setFindOpen(false)}
-                className="text-neutral-400 hover:text-white cursor-pointer"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
-
           {/* Editor & Live Preview Split */}
           <div className="flex flex-1 min-h-0 overflow-hidden">
-            {/* Code Editor Pane */}
-            <div className="flex flex-1 min-w-0 bg-[#04070f] overflow-hidden">
-              {activeTab ? (
-                <div className="flex flex-1 overflow-auto font-mono text-xs leading-6">
-                  <div
-                    aria-hidden="true"
-                    className="select-none border-r border-neutral-800/80 bg-[#090d16] px-2.5 py-3 text-right text-neutral-600 tabular-nums"
-                  >
-                    {Array.from({ length: lineCount }).map((_, idx) => (
-                      <div key={idx}>{idx + 1}</div>
-                    ))}
-                  </div>
-                  <textarea
-                    aria-label={`Code editor for ${activeTab.path}`}
-                    spellCheck={false}
+            {/* CodeMirror 6 Editor Pane */}
+            {showEditorPane && (
+              <div className="flex flex-1 min-w-0 min-h-0 bg-[#04070f] overflow-hidden">
+                {activeTab ? (
+                  <CodeMirrorEditor
+                    ref={editorRef}
+                    filePath={activeTab.path}
+                    language={activeTab.language}
                     value={activeTab.content}
-                    onChange={(e) => {
-                      const nextVal = e.target.value;
+                    onChange={(nextVal) => {
                       setOpenTabs((prev) =>
                         prev.map((t) =>
                           t.path === activeTab.path ? { ...t, content: nextVal } : t
                         )
                       );
                     }}
-                    className="flex-1 min-w-[260px] resize-none bg-transparent p-3 text-neutral-100 focus:outline-none leading-6"
+                    onSave={() => void handleSaveFile(activeTab)}
                   />
-                </div>
-              ) : (
-                <div className="flex flex-1 flex-col items-center justify-center p-6 text-center text-xs text-neutral-500">
-                  <Code2 className="h-8 w-8 mb-2 text-neutral-600" />
-                  <p>Select a file from the explorer to inspect or edit.</p>
-                </div>
-              )}
-            </div>
+                ) : (
+                  <div className="flex flex-1 flex-col items-center justify-center p-6 text-center text-xs text-neutral-500">
+                    <Code2 className="h-8 w-8 mb-2 text-neutral-600" />
+                    <p>Select a file from the explorer to inspect or edit.</p>
+                  </div>
+                )}
+              </div>
+            )}
 
-            {/* Live Web Preview Pane (strictly sandboxed iframe without allow-same-origin) */}
-            {showPreview && previewSrcDoc && (
-              <div className="hidden lg:flex w-[42%] flex-col border-l border-neutral-800 bg-black">
-                <div className="flex items-center justify-between border-b border-neutral-800 bg-[#09090b] px-3 py-1.5 text-[11px] text-neutral-300">
-                  <span className="font-mono">Live Web Preview (Sandboxed)</span>
-                  <button
-                    type="button"
-                    onClick={() => setPreviewNonce((n) => n + 1)}
-                    className="inline-flex items-center gap-1 text-neutral-400 hover:text-white cursor-pointer"
-                  >
-                    <RefreshCw className="h-3 w-3" />
-                    <span>Reload</span>
-                  </button>
-                </div>
-                <iframe
-                  key={`${activeProject?.id}-${previewNonce}`}
-                  title="MASTER IDE Live Preview"
-                  sandbox="allow-scripts"
+            {/* Sandboxed Live Web Preview Pane (Mobile + Desktop + Live Console) */}
+            {showPreviewPane && (
+              <div
+                className={`flex min-h-0 flex-col bg-black ${
+                  viewMode === "split"
+                    ? "w-[44%] min-w-[260px] border-l border-neutral-800"
+                    : "flex-1 min-w-0"
+                }`}
+              >
+                <LiveWebPreview
+                  projectId={activeProject?.id ?? "none"}
+                  previewKey={previewNonce}
                   srcDoc={previewSrcDoc}
-                  className="flex-1 w-full bg-[#050811]"
+                  entryLabel={previewEntryLabel}
+                  onReload={() => setPreviewNonce((n) => n + 1)}
                 />
               </div>
             )}

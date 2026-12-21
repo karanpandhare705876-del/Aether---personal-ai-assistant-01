@@ -131,7 +131,7 @@ export const VOICE_IDENTITY_METADATA: Record<VoiceIdentityId, VoiceIdentityMetad
     ],
     styleNotes: [
       "Calibrated from uploaded dialogue reference (F0 ~222 Hz, range 182–239 Hz, music excluded)",
-      "Speed 0.96× · Pitch 0.93 · Emotion: Calm · Distinct neural voice (Leda / sage)",
+      "Speed 0.96× · Pitch 0.94 · Emotion: Calm · Distinct neural voice (Leda / sage)",
       "Enter an authorized ElevenLabs Voice ID below only if you want a custom licensed clone",
     ],
     sampleEn:
@@ -161,7 +161,7 @@ export const VOICE_IDENTITY_METADATA: Record<VoiceIdentityId, VoiceIdentityMetad
     ],
     styleNotes: [
       "Calibrated from uploaded dialogue reference (F0 ~355 Hz, range 225–410 Hz, clean speech)",
-      "Speed 0.93× · Pitch 1.18 · Emotion: Warm · Distinct neural voice (Aoede / shimmer)",
+      "Speed 0.92× · Pitch 1.18 · Emotion: Warm · Distinct neural voice (Aoede / shimmer)",
       "Enter an authorized ElevenLabs Voice ID below only if you want a custom licensed clone",
     ],
     sampleEn:
@@ -191,7 +191,7 @@ export const VOICE_IDENTITY_METADATA: Record<VoiceIdentityId, VoiceIdentityMetad
     ],
     styleNotes: [
       "Calibrated from uploaded dialogue reference (F0 ~95 Hz, range 88–172 Hz, music excluded)",
-      "Speed 0.88× · Pitch 0.78 · Emotion: Serious · Distinct neural voice (Orus / ash)",
+      "Speed 0.88× · Pitch 0.72 · Emotion: Serious · Distinct neural voice (Orus / ash)",
       "Enter an authorized ElevenLabs Voice ID below only if you want a custom licensed clone",
     ],
     sampleEn:
@@ -273,7 +273,7 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettingsState = {
       belongsTo: "AERIS",
       voiceType: "Female",
       speed: 0.96,
-      pitch: 0.93,
+      pitch: 0.94,
       volume: 1.0,
       language: "auto",
       emotion: "calm",
@@ -285,7 +285,7 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettingsState = {
       personaName: "Hinata-inspired",
       belongsTo: "AERIS",
       voiceType: "Female",
-      speed: 0.93,
+      speed: 0.92,
       pitch: 1.18,
       volume: 1.0,
       language: "auto",
@@ -299,7 +299,7 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettingsState = {
       belongsTo: "AETHER",
       voiceType: "Male",
       speed: 0.88,
-      pitch: 0.78,
+      pitch: 0.72,
       volume: 1.0,
       language: "auto",
       emotion: "serious",
@@ -433,11 +433,15 @@ export async function hydrateVoiceSettingsFromServer(): Promise<VoiceSettingsSta
   }
 }
 
-export function detectClientSpeechLanguage(
-  text: string,
-  preferred: VoiceLanguage
-): Exclude<VoiceLanguage, "auto"> {
-  if (preferred && preferred !== "auto") return preferred;
+const STRONG_HINGLISH_REGEX =
+  /\b(namaste|dhanyavaad|shukriya|batao|bataiye|samjhao|samjha|samajh|achha|acha|theek|thik|bilkul|yaar|bhai|dost|arey|haan|nahi|karo|karna|karta|karti|karenge|karunga|karungi|banao|banavo|dikhao|chalo|sunao|suno|dekho|kyunki|lekin|sikhao|seekho|seekhna|sikhna|bolo|bolna|bolta|bolti|bolkar|aawaz|awaz|kaise|kaisa|kaisi|kya|kyun|kahan|kaunsa|konsa|mera|meri|mere|tera|teri|tere|tumhara|tumhari|tumhare|aapka|aapki|aapke|hamara|hamari|hamare|mujhe|tumhe|humein|aap|tum|main|hum|ham|mein|hain|hai|hoon|hu|raha|rahi|rahe|rha|rhi|gaya|gayi|gaye|chahiye|baare|cheez|jaanna|chah|baat|bahut|bohot|thoda|kaafi|zyada|jyada|sahi|galat|madad|zaroor|jarur|dalo|daalo|wala|wali|wale|matlab|jaise|wajah|pooch|pucho|sakte|sakta|sakti|hoga|hoti|hota|diya|liya|kiya|kaam|naam|kab|kuch|sab|sabi|sabhi|agar|toh|phir|abhi)\b/gi;
+
+const CLEAR_MARATHI_ROMAN_REGEX =
+  /\b(marathi|marathit|tula|mala|tumhala|aahe|aahet|aahes|yete|yeto|bolta|majha|majhi|tujha|tujhi|kasa|kashi|kase|aapan|sanga|saanga|nakki|madhe|karto|kartos|karte|kartes|tumhi|shikaycha|karu|shaktos|shaktes|naav|mhantat|shikav|samjav|zala|zale|zali|baddal)\b/gi;
+
+export function detectScriptLanguage(
+  text: string
+): Exclude<VoiceLanguage, "auto"> | null {
   if (/[\u3040-\u309F\u30A0-\u30FF]/.test(text)) return "ja-JP";
   if (/[\uAC00-\uD7AF\u1100-\u11FF]/.test(text)) return "ko-KR";
   if (/[\u4E00-\u9FFF]/.test(text)) return "zh-CN";
@@ -456,7 +460,7 @@ export function detectClientSpeechLanguage(
   }
   if (/[\u0900-\u097F]/.test(text)) {
     if (
-      /(मराठी|तुला|मला|आहे|येते|बोलता|माझं|तुझं|काय|आपण|नक्की|नमस्कार|सांगा|तुमचं|माझ्या|कशी|कसा)/.test(
+      /(मराठी|तुला|मला|आहे|आहेत|येते|बोलता|माझं|माझा|माझी|तुझं|तुझा|तुझी|काय|आपण|नक्की|नमस्कार|सांगा|तुमचं|माझ्या|कशी|कसा|कसे|करा|करतो|करते|शिकायचं|बोलूया)/.test(
         text
       )
     ) {
@@ -464,25 +468,43 @@ export function detectClientSpeechLanguage(
     }
     return "hi-IN";
   }
-  if (/[¿¡ñ]|(\bhola\b|\bgracias\b|\bespañol\b)/i.test(text)) return "es-ES";
-  if (/(\bbonjour\b|\bmerci\b|\bfrançais\b)/i.test(text)) return "fr-FR";
-  if (/[äöüß]|(\bhallo\b|\bdanke\b|\bdeutsch\b)/i.test(text)) return "de-DE";
-  if (/[ãõç]|(\bolá\b|\bobrigado\b|\bportuguês\b)/i.test(text)) return "pt-BR";
-  if (/(\bciao\b|\bgrazie\b|\bitaliano\b)/i.test(text)) return "it-IT";
-  if (
-    /\b(marathi|tula|mala|aahe|aahet|kasa|kashi|kay|majha|tujha|tumcha|aapan|nakki|krupa|karayla|bolayla|shikaycha)\b/i.test(
+  return null;
+}
+
+export function detectClientSpeechLanguage(
+  text: string,
+  preferred: VoiceLanguage
+): Exclude<VoiceLanguage, "auto"> {
+  // 1. Always honor unmistakable non-Latin scripts in the actual text so Japanese/Hindi/Marathi/etc.
+  //    never get read with a wrong English voice even if a profile dropdown was left on en-US.
+  const scriptLang = detectScriptLanguage(text);
+  if (scriptLang) return scriptLang;
+
+  // 2. Score Romanized Hinglish / Marathi / European languages from the actual sentence
+  const marathiMatches = text.match(CLEAR_MARATHI_ROMAN_REGEX) ?? [];
+  const hinglishMatches = text.match(STRONG_HINGLISH_REGEX) ?? [];
+  const mrCount = marathiMatches.length;
+  const hiCount = hinglishMatches.length;
+  const instantHinglish =
+    /\b(namaste|kaise ho|kya haal|dhanyavaad|shukriya|batao|bataiye|samjhao|hindi mein|hinglish|mera naam|aapka naam|kya hai|theek hai|thik hai|karo|banao|dikhao|chalo)\b/i.test(
       text
-    )
-  ) {
-    return "mr-IN";
-  }
-  if (
-    /\b(namaste|kaise ho|kya haal|dhanyavaad|shukriya|batao|samjhao|achha|theek hai|mera naam|hindi mein|yaar|bhai|karo|banao|dikhao|chalo|sunao|kyunki|lekin|samajh|sikhao|bolo|aawaz)\b/i.test(
-      text
-    )
-  ) {
-    return "hi-IN";
-  }
+    );
+
+  // If the sentence is unmistakably Hinglish or Marathi (2+ clear words or strong phrase),
+  // speak it with the matching Indian voice even if the user left the dropdown on en-US/en-IN.
+  if (mrCount > hiCount && mrCount >= 2) return "mr-IN";
+  if (hiCount >= 2 || (instantHinglish && hiCount >= 1)) return "hi-IN";
+
+  if (preferred && preferred !== "auto") return preferred;
+
+  if (/[¿¡ñ]|(\bhola\b|\bgracias\b|\bespañol\b|\bcómo estás\b)/i.test(text)) return "es-ES";
+  if (/(\bbonjour\b|\bmerci\b|\bfrançais\b|\bça va\b)/i.test(text)) return "fr-FR";
+  if (/[äöüß]|(\bhallo\b|\bdanke\b|\bdeutsch\b|\bwie geht\b)/i.test(text)) return "de-DE";
+  if (/[ãõç]|(\bolá\b|\bobrigado\b|\bobrigada\b|\bportuguês\b)/i.test(text)) return "pt-BR";
+  if (/(\bciao\b|\bgrazie\b|\bitaliano\b|\bcome stai\b)/i.test(text)) return "it-IT";
+  if (mrCount >= 1) return "mr-IN";
+  if (instantHinglish) return "hi-IN";
+
   return "en-IN";
 }
 
@@ -557,8 +579,16 @@ export function getActiveVoiceProfile(
   settings: VoiceSettingsState,
   overrideId?: VoiceIdentityId
 ): VoiceProfileConfig {
-  const id = normalizeVoiceId(overrideId ?? settings.activeVoice);
-  return settings.profiles[id] ?? settings.profiles.aeris;
+  const normalized = normalizeVoiceId(overrideId ?? settings.activeVoice);
+  const resolved: VoiceIdentityId =
+    normalized === "aether"
+      ? "orion"
+      : normalized === "aeris"
+      ? settings.aerisVoice === "sera"
+        ? "sera"
+        : "lyra"
+      : normalized;
+  return settings.profiles[resolved] ?? settings.profiles.orion ?? settings.profiles.lyra;
 }
 
 export function resolveVoiceForCompanion(

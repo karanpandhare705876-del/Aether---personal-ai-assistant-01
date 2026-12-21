@@ -166,7 +166,7 @@ export const DEFAULT_PERSISTED_VOICE_SETTINGS: PersistedVoiceSettings = {
       belongsTo: "AERIS",
       voiceType: "Female",
       speed: 0.96,
-      pitch: 0.93,
+      pitch: 0.94,
       volume: 1.0,
       language: "auto",
       emotion: "calm",
@@ -178,7 +178,7 @@ export const DEFAULT_PERSISTED_VOICE_SETTINGS: PersistedVoiceSettings = {
       personaName: "Hinata-inspired",
       belongsTo: "AERIS",
       voiceType: "Female",
-      speed: 0.93,
+      speed: 0.92,
       pitch: 1.18,
       volume: 1.0,
       language: "auto",
@@ -192,7 +192,7 @@ export const DEFAULT_PERSISTED_VOICE_SETTINGS: PersistedVoiceSettings = {
       belongsTo: "AETHER",
       voiceType: "Male",
       speed: 0.88,
-      pitch: 0.78,
+      pitch: 0.72,
       volume: 1.0,
       language: "auto",
       emotion: "serious",
@@ -513,11 +513,25 @@ export function detectLanguage(
   text: string,
   requested: VoiceLanguage = "auto"
 ): Exclude<SupportedSpeechLocale, "auto"> {
+  const detectedCode = detectTextLanguage(text);
+  const detectedLocale = mapLanguageCodeToSpeechLocale(detectedCode) as Exclude<
+    SupportedSpeechLocale,
+    "auto"
+  >;
+  // Always honor unmistakable non-Latin scripts in the spoken text even if a profile was pinned to en-US
+  if (/[\u0900-\u097F\u3040-\u30FF\uAC00-\uD7AF\u4E00-\u9FFF\u0980-\u09FF\u0B80-\u0BFF\u0C00-\u0C7F\u0A80-\u0AFF\u0A00-\u0A7F\u0400-\u04FF\u0600-\u06FF]/.test(text)) {
+    return detectedLocale;
+  }
+  if (
+    (detectedCode === "hinglish" || detectedCode === "mr") &&
+    (!requested || requested === "auto" || requested.startsWith("en"))
+  ) {
+    return detectedLocale;
+  }
   if (requested && requested !== "auto") {
     return requested as Exclude<SupportedSpeechLocale, "auto">;
   }
-  const detectedCode = detectTextLanguage(text);
-  return mapLanguageCodeToSpeechLocale(detectedCode) as Exclude<SupportedSpeechLocale, "auto">;
+  return detectedLocale;
 }
 
 export function cleanTextForSpeech(raw: string): string {
@@ -799,6 +813,51 @@ function wrapPcmAsWavIfNeeded(
   return { audioBase64: finalBase64, mimeType: finalMime };
 }
 
+const geminiModelCooldownUntil = new Map<string, number>();
+const GEMINI_TTS_MODELS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"] as const;
+
+function isRateLimitOrQuotaError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /429|rate limit|quota|resource_exhausted/i.test(msg);
+}
+
+function recordGeminiModelCooldown(model: string, err: unknown): void {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  // Keep per-model cooldown so a quota-limited model never blocks another working Gemini TTS model.
+  if (/per day|daily|limit:\s*\d+\s*requests\s*per\s*day/i.test(msg)) {
+    geminiModelCooldownUntil.set(model, Date.now() + 15 * 60 * 1000);
+  } else {
+    geminiModelCooldownUntil.set(model, Date.now() + 60 * 1000);
+  }
+}
+
+function isTimeoutError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /timed out|timeout/i.test(msg);
+}
+
+function isGeminiModelCoolingDown(model: string): boolean {
+  return Date.now() < (geminiModelCooldownUntil.get(model) ?? 0);
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(Object.assign(new Error(`${label} timed out after ${ms}ms.`), { statusCode: 504 }));
+    }, ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 export async function synthesizeVoiceSpeech(params: {
   text: string;
   voiceIdentity?: string;
@@ -863,6 +922,12 @@ export async function synthesizeVoiceSpeech(params: {
         errors.push("Primary neural TTS key is not configured.");
         continue;
       }
+      const ttsAi = getTtsAiClient();
+      const activeModels = GEMINI_TTS_MODELS.filter((m) => !isGeminiModelCoolingDown(m));
+      if (activeModels.length === 0) {
+        errors.push("Gemini TTS daily/rate quota reached — switching to local voice fallback.");
+        continue;
+      }
       const style = buildDynamicStyleInstruction({
         descriptor,
         language: detectedLanguage,
@@ -870,59 +935,66 @@ export async function synthesizeVoiceSpeech(params: {
         speed,
         pitch,
       });
-      const ttsAi = getTtsAiClient();
-      const interactionVoices: Record<VoiceIdentityId, "Charon" | "Kore" | "Zephyr" | "Aoede" | "Fenrir"> = {
-        aether: "Charon",
-        aeris: "Kore",
-        lyra: "Zephyr",
-        sera: "Aoede",
-        orion: "Fenrir",
-      };
-      try {
-        const interaction = await ttsAi.interactions.create({
-          model: "gemini-3.8-flash-lite-tts",
-          input: [
-            {
-              type: "text",
-              text: shapedText,
-              annotations: [
+      let synthesized = false;
+      for (const model of activeModels) {
+        try {
+          const interaction = await withTimeout(
+            ttsAi.interactions.create({
+              model,
+              input: [
                 {
-                  type: "speech_metadata",
-                  style,
+                  type: "text",
+                  text: shapedText,
+                  annotations: [
+                    {
+                      type: "speech_metadata",
+                      style,
+                    },
+                  ],
                 },
               ],
-            },
-          ],
-          response_format: { type: "audio" },
-          generation_config: {
-            speech_config: [
-              {
-                language: detectedLanguage,
-                voice: interactionVoices[identity] ?? "Kore",
+              response_format: { type: "audio" },
+              generation_config: {
+                speech_config: [
+                  {
+                    language: detectedLanguage,
+                    voice: descriptor.geminiVoice,
+                  },
+                ],
               },
-            ],
-          },
-          store: false,
-        });
-        const base64Audio = interaction.output_audio?.data;
-        if (base64Audio) {
-          return {
-            audioBase64: base64Audio,
-            mimeType: "audio/wav",
-            providerUsed: "gemini-tts",
-            voiceIdentity: identity,
-            detectedLanguage,
-            voiceModelTier: descriptor.voiceAuthenticity,
-          };
+              store: false,
+            }),
+            11500,
+            `Gemini TTS (${model})`
+          );
+          const base64Audio = interaction.output_audio?.data;
+          if (base64Audio) {
+            geminiModelCooldownUntil.delete(model);
+            synthesized = true;
+            return {
+              audioBase64: base64Audio,
+              mimeType: "audio/wav",
+              providerUsed: "gemini-tts",
+              voiceIdentity: identity,
+              detectedLanguage,
+              voiceModelTier: descriptor.voiceAuthenticity,
+            };
+          }
+          errors.push(`Gemini TTS (${model}) responded without audio.`);
+        } catch (err) {
+          if (isRateLimitOrQuotaError(err) || isTimeoutError(err)) {
+            recordGeminiModelCooldown(model, err);
+            errors.push(`Gemini TTS (${model}) unavailable/quota reached.`);
+          } else {
+            errors.push(
+              err instanceof Error ? err.message : `Gemini TTS (${model}) failed.`
+            );
+          }
         }
-        errors.push("Gemini Interactions TTS responded without audio.");
-      } catch (err) {
-        errors.push(
-          err instanceof Error ? err.message : "Gemini Interactions TTS failed."
-        );
       }
-
-      // gemini-3.8-flash-lite-tts via Interactions API is the primary Gemini TTS provider.
+      if (!synthesized) {
+        continue;
+      }
     }
 
     if (candidate === "openai-tts") {
@@ -1105,6 +1177,13 @@ export async function* synthesizeVoiceSpeechStream(params: {
       { statusCode: 503 }
     );
   }
+  const activeModels = GEMINI_TTS_MODELS.filter((m) => !isGeminiModelCoolingDown(m));
+  if (activeModels.length === 0) {
+    throw Object.assign(
+      new Error("Gemini TTS quota limit reached (429) — using local voice fallback."),
+      { statusCode: 429 }
+    );
+  }
   const identity = normalizeServerVoiceId(params.voiceIdentity);
   const descriptor = VOICE_IDENTITIES[identity];
   const savedSettings = loadPersistedVoiceSettings();
@@ -1129,53 +1208,108 @@ export async function* synthesizeVoiceSpeechStream(params: {
 
   const lowBandwidth = params.quality === "low";
   const ttsAi = getTtsAiClient();
-  const interactionVoices: Record<VoiceIdentityId, "Charon" | "Kore" | "Zephyr" | "Aoede" | "Fenrir"> = {
-    aether: "Charon",
-    aeris: "Kore",
-    lyra: "Zephyr",
-    sera: "Aoede",
-    orion: "Fenrir",
-  };
-  const stream = await ttsAi.interactions.create({
-    model: params.expressive && !lowBandwidth ? "gemini-3.8-flash-tts" : "gemini-3.8-flash-lite-tts",
-    input: [
-      {
-        type: "text",
-        text: shapedText,
-        annotations: [{ type: "speech_metadata", style }],
-      },
-    ],
-    response_format: { type: "audio" },
-    generation_config: {
-      speech_config: [
-        {
-          language: detectedLanguage,
-          voice: interactionVoices[identity] ?? "Kore",
-        },
-      ],
-    },
-    stream: true,
-    store: false,
-  });
+  let lastErr: unknown = null;
 
-  for await (const event of stream) {
-    if (event.event_type === "step.delta" && event.delta?.type === "audio" && event.delta.data) {
-      yield {
-        pcmBase64: lowBandwidth ? downsamplePcm24kTo16kBase64(event.delta.data) : event.delta.data,
-        sampleRate: lowBandwidth ? 16000 : 24000,
-        voiceIdentity: identity,
-        detectedLanguage,
-      };
-    } else if (event.event_type === "interaction.completed") {
-      break;
-    } else if (event.event_type === "error") {
-      const errMsg =
-        "error" in event && event.error && typeof event.error === "object" && "message" in event.error
-          ? String((event.error as { message?: unknown }).message || "Streaming TTS interaction failed.")
-          : "Streaming TTS interaction failed.";
-      throw Object.assign(new Error(errMsg), { statusCode: 502 });
+  for (const model of activeModels) {
+    let stream;
+    try {
+      stream = await withTimeout(
+        ttsAi.interactions.create({
+          model,
+          input: [
+            {
+              type: "text",
+              text: shapedText,
+              annotations: [{ type: "speech_metadata", style }],
+            },
+          ],
+          response_format: { type: "audio" },
+          generation_config: {
+            speech_config: [
+              {
+                language: detectedLanguage,
+                voice: descriptor.geminiVoice,
+              },
+            ],
+          },
+          stream: true,
+          store: false,
+        }),
+        11000,
+        `Streaming Gemini TTS (${model})`
+      );
+    } catch (err) {
+      lastErr = err;
+      if (isRateLimitOrQuotaError(err) || isTimeoutError(err)) {
+        recordGeminiModelCooldown(model, err);
+        continue;
+      }
+      continue;
+    }
+
+    let yieldedAny = false;
+    let shouldTryNextModel = false;
+    try {
+      for await (const event of stream) {
+        if (event.event_type === "step.delta" && event.delta?.type === "audio" && event.delta.data) {
+          if (!yieldedAny) {
+            yieldedAny = true;
+            geminiModelCooldownUntil.delete(model);
+          }
+          yield {
+            pcmBase64: lowBandwidth ? downsamplePcm24kTo16kBase64(event.delta.data) : event.delta.data,
+            sampleRate: lowBandwidth ? 16000 : 24000,
+            voiceIdentity: identity,
+            detectedLanguage,
+          };
+        } else if (event.event_type === "interaction.completed") {
+          break;
+        } else if (event.event_type === "error") {
+          const errMsg =
+            "error" in event && event.error && typeof event.error === "object" && "message" in event.error
+              ? String((event.error as { message?: unknown }).message || "Streaming TTS interaction failed.")
+              : "Streaming TTS interaction failed.";
+          lastErr = new Error(errMsg);
+          if (isRateLimitOrQuotaError(errMsg)) {
+            recordGeminiModelCooldown(model, errMsg);
+          }
+          if (!yieldedAny) {
+            shouldTryNextModel = true;
+            break;
+          }
+          throw Object.assign(new Error(errMsg), { statusCode: 502 });
+        }
+      }
+    } catch (err) {
+      lastErr = err;
+      if (!yieldedAny) {
+        if (isRateLimitOrQuotaError(err) || isTimeoutError(err)) {
+          recordGeminiModelCooldown(model, err);
+        }
+        shouldTryNextModel = true;
+      } else {
+        throw err;
+      }
+    }
+
+    if (yieldedAny) {
+      return;
+    }
+    if (!shouldTryNextModel) {
+      continue;
     }
   }
+
+  if (lastErr && isRateLimitOrQuotaError(lastErr)) {
+    throw Object.assign(
+      new Error("Gemini TTS quota limit reached (429) — using local voice fallback."),
+      { statusCode: 429 }
+    );
+  }
+  throw Object.assign(
+    new Error(lastErr instanceof Error ? lastErr.message : "Streaming TTS unavailable."),
+    { statusCode: 502 }
+  );
 }
 
 export async function verifyVoiceOutput(params: {

@@ -168,6 +168,11 @@ export class Pcm24kStreamPlayer {
   private onAmp?: (amp: number) => void;
   private ampTimer: number | null = null;
   private currentAmp = 0;
+  private paused = false;
+  private pausedAtCtxTime = 0;
+  private pausedDurationMs = 0;
+  private streamStartCtxTime: number | null = null;
+  private scheduledDurationSec = 0;
 
   constructor(opts?: { volume?: number; muted?: boolean; onAmplitude?: (amp: number) => void }) {
     if (typeof opts?.volume === "number") this.volume = opts.volume;
@@ -204,10 +209,31 @@ export class Pcm24kStreamPlayer {
       this.gainNode.connect(this.ctx.destination);
       this.nextStartTime = this.ctx.currentTime;
     }
-    if (this.ctx.state === "suspended") {
+    if (!this.paused && this.ctx.state === "suspended") {
       void this.ctx.resume().catch(() => {});
     }
     return this.ctx;
+  }
+
+  public unlock(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    try {
+      if (ctx.state === "suspended") {
+        void ctx.resume().catch(() => {});
+      }
+      const silent = ctx.createBuffer(1, 1, ctx.sampleRate);
+      const src = ctx.createBufferSource();
+      src.buffer = silent;
+      src.connect(ctx.destination);
+      src.start(0);
+    } catch {
+      // Ignore unlock failures on restricted browsers
+    }
+  }
+
+  public isContextRunning(): boolean {
+    return Boolean(this.ctx && this.ctx.state === "running");
   }
 
   public enqueuePcmBase64(pcmBase64: string, sampleRate = 24000): boolean {
@@ -240,8 +266,12 @@ export class Pcm24kStreamPlayer {
       src.connect(this.gainNode);
 
       const startAt = Math.max(ctx.currentTime + 0.015, this.nextStartTime);
+      if (this.streamStartCtxTime === null) {
+        this.streamStartCtxTime = startAt;
+      }
       src.start(startAt);
       this.nextStartTime = startAt + audioBuffer.duration;
+      this.scheduledDurationSec += audioBuffer.duration;
       this.scheduledSources.add(src);
       src.onended = () => {
         this.scheduledSources.delete(src);
@@ -261,6 +291,10 @@ export class Pcm24kStreamPlayer {
             this.onAmp?.(0);
             return;
           }
+          if (this.paused) {
+            this.onAmp?.(0);
+            return;
+          }
           this.onAmp?.(this.muted ? 0 : this.currentAmp);
         }, 65);
       }
@@ -274,9 +308,44 @@ export class Pcm24kStreamPlayer {
     return this.scheduledSources.size > 0;
   }
 
+  public isPaused(): boolean {
+    return this.paused;
+  }
+
+  public pause(): boolean {
+    if (!this.ctx || this.paused || this.scheduledSources.size === 0) return false;
+    this.paused = true;
+    this.pausedAtCtxTime = this.ctx.currentTime;
+    void this.ctx.suspend().catch(() => {});
+    this.onAmp?.(0);
+    return true;
+  }
+
+  public resume(): boolean {
+    if (!this.ctx || !this.paused) return false;
+    this.paused = false;
+    if (this.pausedAtCtxTime > 0) {
+      this.pausedDurationMs += Math.max(0, Math.round((this.ctx.currentTime - this.pausedAtCtxTime) * 1000));
+      this.pausedAtCtxTime = 0;
+    }
+    void this.ctx.resume().catch(() => {});
+    return true;
+  }
+
+  public elapsedMs(): number {
+    if (!this.ctx || this.streamStartCtxTime === null) return 0;
+    const nowTime = this.paused && this.pausedAtCtxTime > 0 ? this.pausedAtCtxTime : this.ctx.currentTime;
+    return Math.max(0, Math.round((nowTime - this.streamStartCtxTime) * 1000) - this.pausedDurationMs);
+  }
+
+  public totalScheduledMs(): number {
+    return Math.max(0, Math.round(this.scheduledDurationSec * 1000));
+  }
+
   public remainingMs(): number {
     if (!this.ctx) return 0;
-    return Math.max(0, Math.round((this.nextStartTime - this.ctx.currentTime) * 1000));
+    const refTime = this.paused && this.pausedAtCtxTime > 0 ? this.pausedAtCtxTime : this.ctx.currentTime;
+    return Math.max(0, Math.round((this.nextStartTime - refTime) * 1000));
   }
 
   public stopAndClear(): void {
@@ -294,7 +363,15 @@ export class Pcm24kStreamPlayer {
       }
     }
     this.scheduledSources.clear();
+    this.paused = false;
+    this.pausedAtCtxTime = 0;
+    this.pausedDurationMs = 0;
+    this.streamStartCtxTime = null;
+    this.scheduledDurationSec = 0;
     if (this.ctx) {
+      if (this.ctx.state === "suspended") {
+        void this.ctx.resume().catch(() => {});
+      }
       this.nextStartTime = this.ctx.currentTime;
     }
     this.currentAmp = 0;

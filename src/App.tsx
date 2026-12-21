@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   type FirebaseUser,
   signInWithGooglePopup,
@@ -98,7 +98,6 @@ import { TopBar } from "./components/TopBar";
 import { AetherCoreStage } from "./components/AetherCoreStage";
 import { MainChatbot } from "./components/MainChatbot";
 import { FloatingAetherWidget } from "./components/FloatingAetherWidget";
-import { AetherLogo } from "./components/AetherLogo";
 import {
   generateWithWebLlmStream,
   interruptWebLlmGeneration,
@@ -110,12 +109,6 @@ import {
   safeParseSseJson,
   shouldApplyInitialSessionHydration,
 } from "./utils/chatStreamUtils";
-
-const VoiceSettingsView = lazy(() =>
-  import("./components/VoiceSettingsView").then((m) => ({
-    default: m.VoiceSettingsView,
-  }))
-);
 
 const CONVS_STORAGE_KEY = "aether-conversations-v2";
 const LEGACY_CHAT_KEY = "aether-main-chat-v1";
@@ -181,13 +174,6 @@ function createEmptyConversation(
   };
 }
 
-const PageLoader = () => (
-  <div className="flex h-[calc(100dvh-56px)] items-center justify-center bg-black text-xs text-neutral-400">
-    <AetherLogo className="mr-2.5 h-6 w-6" animated />
-    <span>Loading workspace module...</span>
-  </div>
-);
-
 export default function App() {
   const initialRoute = useMemo(
     () => parseLocationHash(window.location.hash),
@@ -223,6 +209,20 @@ export default function App() {
   const [searchTriggerTick, setSearchTriggerTick] = useState(0);
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [dashboardSettingsOpen, setDashboardSettingsOpen] = useState(false);
+  const [dashboardSettingsView, setDashboardSettingsView] = useState<"main" | "voice">("main");
+
+  const openVoiceStudioInSettings = useCallback(() => {
+    setDashboardSettingsView("voice");
+    setDashboardSettingsOpen(true);
+    setActivePage("dashboard");
+  }, []);
+
+  useEffect(() => {
+    if (activePage === "voice") {
+      openVoiceStudioInSettings();
+    }
+  }, [activePage, openVoiceStudioInSettings]);
+
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [syncStatus, setSyncStatus] = useState<HybridSyncStatus>(() => {
     const meta = loadSavedSyncMeta();
@@ -250,6 +250,27 @@ export default function App() {
     };
     document.addEventListener("fullscreenchange", syncNativeFs);
     return () => document.removeEventListener("fullscreenchange", syncNativeFs);
+  }, []);
+
+  // Automatically unlock Web Audio & SpeechSynthesis on the user's very first tap
+  // so Android Chrome / iOS Safari allow spoken replies without toggling Speaker off-on.
+  useEffect(() => {
+    let unlocked = false;
+    const handleFirstGesture = () => {
+      if (unlocked) return;
+      unlocked = true;
+      if (!voiceSettingsRef.current.muted) {
+        voiceAudioController.unlock(true);
+      }
+      window.removeEventListener("pointerdown", handleFirstGesture, true);
+      window.removeEventListener("touchstart", handleFirstGesture, true);
+    };
+    window.addEventListener("pointerdown", handleFirstGesture, { capture: true, passive: true });
+    window.addEventListener("touchstart", handleFirstGesture, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener("pointerdown", handleFirstGesture, true);
+      window.removeEventListener("touchstart", handleFirstGesture, true);
+    };
   }, []);
 
   const handleToggleFullScreen = useCallback(async () => {
@@ -964,6 +985,7 @@ export default function App() {
   }, [firebaseUser]);
 
   const handleUpdateVoiceSettings = useCallback((next: VoiceSettingsState) => {
+    const prev = voiceSettingsRef.current;
     const aerisChoice: "lyra" | "sera" =
       next.activeVoice === "sera"
         ? "sera"
@@ -978,6 +1000,26 @@ export default function App() {
       aerisVoice: aerisChoice,
       updatedAt: Date.now(),
     };
+    const voiceChanged =
+      prev.activeVoice !== stamped.activeVoice ||
+      prev.aerisVoice !== stamped.aerisVoice ||
+      prev.provider !== stamped.provider ||
+      (!prev.muted && stamped.muted);
+    if (voiceChanged && voiceAudioController.isPlaying()) {
+      voiceAudioController.stop(false);
+    } else if (prev.muted !== stamped.muted) {
+      const prof = getActiveVoiceProfile(stamped);
+      voiceAudioController.updateGain(prof.volume, stamped.muted);
+    } else {
+      const prevProf = getActiveVoiceProfile(prev);
+      const nextProf = getActiveVoiceProfile(stamped);
+      if (prevProf.volume !== nextProf.volume) {
+        voiceAudioController.updateGain(nextProf.volume, stamped.muted);
+      }
+    }
+    if (!stamped.muted && stamped.autoSpeakReplies && (prev.muted || !prev.autoSpeakReplies)) {
+      voiceAudioController.unlock();
+    }
     setVoiceSettings(stamped);
     voiceSettingsRef.current = stamped;
     saveVoiceSettings(stamped);
@@ -1006,6 +1048,9 @@ export default function App() {
               : "lyra"
             : "orion";
         if (curVoice.activeVoice !== syncedVoice) {
+          if (voiceAudioController.isPlaying()) {
+            voiceAudioController.stop(false);
+          }
           const updated: VoiceSettingsState = {
             ...curVoice,
             activeVoice: syncedVoice,
@@ -2836,6 +2881,7 @@ export default function App() {
             profile,
             provider: updatedVoice.provider,
             muted: false,
+            streamingTts: updatedVoice.streamingTts,
             onAmplitude: setSpeechAmplitude,
             onDone: () => {
               setSpeechAmplitude(0);
@@ -2930,6 +2976,7 @@ export default function App() {
           profile,
           provider: latestVoice.provider,
           muted: false,
+          streamingTts: latestVoice.streamingTts,
           onAmplitude: setSpeechAmplitude,
           onDone: () => {
             setSpeechAmplitude(0);
@@ -3102,7 +3149,10 @@ export default function App() {
         }
         onOpenDashboardSettings={
           activePage === "dashboard"
-            ? () => setDashboardSettingsOpen(true)
+            ? () => {
+                setDashboardSettingsView("main");
+                setDashboardSettingsOpen(true);
+              }
             : undefined
         }
       />
@@ -3114,9 +3164,13 @@ export default function App() {
             onModeChange={handleCoreModeChange}
             onOpenChatbot={() => navigateTo("chatbot", "chat")}
             onOpenWorkspaceTab={(tab) => navigateTo("chatbot", tab)}
-            onOpenVoiceSettings={() => navigateTo("voice")}
+            onOpenVoiceSettings={openVoiceStudioInSettings}
             settingsOpen={dashboardSettingsOpen}
-            onSettingsOpenChange={setDashboardSettingsOpen}
+            initialSettingsView={dashboardSettingsView}
+            onSettingsOpenChange={(open) => {
+              setDashboardSettingsOpen(open);
+              if (!open) setDashboardSettingsView("main");
+            }}
             activity={activity}
             onActivityChange={setActivity}
             expression={mapActivityAndTextToExpression(
@@ -3146,22 +3200,6 @@ export default function App() {
         </main>
       )}
 
-      {activePage === "voice" && (
-        <main
-          style={{ WebkitOverflowScrolling: "touch" }}
-          className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y scroll-smooth pb-[calc(1.5rem+env(safe-area-inset-bottom))]"
-        >
-          <Suspense fallback={<PageLoader />}>
-            <VoiceSettingsView
-              settings={voiceSettings}
-              onUpdateSettings={handleUpdateVoiceSettings}
-              onAmplitudeChange={setSpeechAmplitude}
-              onActivityChange={(busy) => setActivity(busy)}
-              onOpenIntegrations={() => navigateTo("chatbot", "integrations")}
-            />
-          </Suspense>
-        </main>
-      )}
 
       {activePage === "chatbot" && (
         <MainChatbot
@@ -3205,7 +3243,7 @@ export default function App() {
           onReportMessage={handleReportMessage}
           onDeleteFeedbackEntry={handleDeleteFeedbackEntry}
           onClearFeedback={handleClearFeedback}
-          onOpenVoiceSettings={() => navigateTo("voice")}
+          onOpenVoiceSettings={openVoiceStudioInSettings}
           onSpeechAmplitude={setSpeechAmplitude}
           onAerisVoiceCommand={handleAerisVoiceCommand}
           onAppVoiceCommand={handleAppVoiceCommand}

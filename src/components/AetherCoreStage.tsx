@@ -1,19 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeft,
   Boxes,
   ChevronDown,
   ChevronUp,
   Code2,
   Database,
-  Eye,
   Loader2,
   Maximize2,
   MessageSquare,
   Mic,
   MicOff,
   Minimize2,
-  Pause,
-  Play,
   Search,
   Send,
   Sliders,
@@ -72,6 +70,17 @@ import { getActiveVoiceProfile } from "../utils/voiceProfiles";
 import { AetherCoreOrb3D } from "./AetherCoreOrb3D";
 import { AerisHologram3D } from "./AerisHologram3D";
 import { DeviceAutomationCard } from "./DeviceAutomationCard";
+import { DisplayAppearanceCard } from "./DisplayAppearanceCard";
+import {
+  describeChatbotDisplayLevel,
+  getChatbotInputBackgroundStyle,
+  getChatbotPanelBackgroundStyle,
+  loadChatbotDisplayLevel,
+  loadChatbotOpacity,
+  saveChatbotDisplayLevel,
+  saveChatbotOpacity,
+} from "../utils/chatbotAppearance";
+import { VoiceSettingsView } from "./VoiceSettingsView";
 
 interface AetherCoreStageProps {
   mode?: CoreVisualMode;
@@ -80,6 +89,7 @@ interface AetherCoreStageProps {
   onOpenWorkspaceTab?: (tab: ChatbotWorkspaceTab) => void;
   onOpenVoiceSettings?: () => void;
   settingsOpen?: boolean;
+  initialSettingsView?: "main" | "voice";
   onSettingsOpenChange?: (open: boolean) => void;
   activity: AetherActivityState;
   onActivityChange?: (state: AetherActivityState) => void;
@@ -125,6 +135,7 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
   onOpenWorkspaceTab,
   onOpenVoiceSettings,
   settingsOpen: controlledSettingsOpen,
+  initialSettingsView = "main",
   onSettingsOpenChange,
   activity,
   onActivityChange,
@@ -160,42 +171,20 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
   const [replyCaptionOpen, setReplyCaptionOpen] = useState(true);
   const [replyExpanded, setReplyExpanded] = useState(false);
 
-  type StageOverlaySize = "normal" | "compact";
-  type StageOverlayVisibility = "transparent" | "full" | "clear";
+  const [chatbotDisplayLevel, setChatbotDisplayLevel] = useState<number>(() =>
+    loadChatbotDisplayLevel()
+  );
+  const [chatbotBgOpacity, setChatbotBgOpacity] = useState<number>(() =>
+    loadChatbotOpacity()
+  );
 
-  const [overlaySize, setOverlaySize] = useState<StageOverlaySize>(() => {
-    try {
-      const saved = localStorage.getItem("aether_stage_overlay_size");
-      return saved === "compact" ? "compact" : "normal";
-    } catch {
-      return "normal";
-    }
-  });
-  const [overlayVisibility, setOverlayVisibility] = useState<StageOverlayVisibility>(() => {
-    try {
-      const saved = localStorage.getItem("aether_stage_overlay_visibility");
-      if (saved === "full" || saved === "clear" || saved === "transparent") return saved;
-    } catch {
-      // Ignore storage failures
-    }
-    return "transparent";
-  });
+  const handleChatbotDisplayLevelChange = (next: number) => {
+    setChatbotDisplayLevel(saveChatbotDisplayLevel(next));
+  };
 
-  useEffect(() => {
-    try {
-      localStorage.setItem("aether_stage_overlay_size", overlaySize);
-    } catch {
-      // Ignore
-    }
-  }, [overlaySize]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem("aether_stage_overlay_visibility", overlayVisibility);
-    } catch {
-      // Ignore
-    }
-  }, [overlayVisibility]);
+  const handleChatbotOpacityChange = (next: number) => {
+    setChatbotBgOpacity(saveChatbotOpacity(next));
+  };
 
   const [customAerisModel, setCustomAerisModel] = useState<StoredAerisModel | null>(null);
   const [customCoreVisual, setCustomCoreVisual] = useState<StoredCoreVisual | null>(null);
@@ -211,12 +200,21 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
 
   // Settings Panel state (opened via TopBar Settings icon)
   const [internalSettingsOpen, setInternalSettingsOpen] = useState(false);
+  const [settingsView, setSettingsView] = useState<"main" | "voice">(initialSettingsView);
   const settingsOpen = controlledSettingsOpen ?? internalSettingsOpen;
   const setSettingsOpen = (open: boolean) => {
-    if (!open) setSettingsQuery("");
+    if (!open) {
+      setSettingsQuery("");
+      setSettingsView("main");
+    }
     setInternalSettingsOpen(open);
     onSettingsOpenChange?.(open);
   };
+  useEffect(() => {
+    if (settingsOpen && initialSettingsView === "voice") {
+      setSettingsView("voice");
+    }
+  }, [settingsOpen, initialSettingsView]);
   const [settingsQuery, setSettingsQuery] = useState("");
 
   // Character Mic ON/OFF state — controls Core & Hologram voice & live mic listening
@@ -232,6 +230,22 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
   const micActiveRef = useRef(false);
   const quickAskInFlightRef = useRef(false);
   const lastSpokenTextRef = useRef("");
+  const bargeInFramesRef = useRef(0);
+  const [stageVoiceNotice, setStageVoiceNotice] = useState<string | null>(null);
+  useEffect(() => {
+    let clearTimer: number | null = null;
+    const unsub = voiceAudioController.onNotice((msg) => {
+      setStageVoiceNotice(msg);
+      if (clearTimer !== null) window.clearTimeout(clearTimer);
+      clearTimer = window.setTimeout(() => {
+        setStageVoiceNotice(null);
+      }, 4500);
+    });
+    return () => {
+      unsub();
+      if (clearTimer !== null) window.clearTimeout(clearTimer);
+    };
+  }, []);
   micActiveRef.current = micActive;
   const STAGE_MIC_OWNER = "aether-core-stage-mic";
 
@@ -443,6 +457,7 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
               profile: updatedProf,
               provider: voiceSettings.provider,
               muted: false,
+              streamingTts: voiceSettings.streamingTts,
               onAmplitude: onSpeechAmplitude,
               onDone: () => {
                 onSpeechAmplitude?.(0);
@@ -581,10 +596,20 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
             Date.now(),
             voiceAudioController.isPlaying()
           );
-          if (vadRes.bargeIn && voiceSettings?.bargeInEnabled !== false) {
-            voiceAudioController.stop(false);
-            onSpeechAmplitude?.(0);
-            onActivityChange?.("listening");
+          if (
+            vadRes.bargeIn &&
+            voiceSettings?.bargeInEnabled !== false &&
+            voiceAudioController.playingDurationMs() > 900
+          ) {
+            bargeInFramesRef.current += 1;
+            if (bargeInFramesRef.current >= 3) {
+              bargeInFramesRef.current = 0;
+              voiceAudioController.stop(false);
+              onSpeechAmplitude?.(0);
+              onActivityChange?.("listening");
+            }
+          } else if (!vadRes.bargeIn) {
+            bargeInFramesRef.current = 0;
           }
           setMicAmp(vadRes.normalizedLevel);
           micRafRef.current = requestAnimationFrame(sampleMic);
@@ -604,13 +629,18 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
       return;
     }
 
-    // Turn Character Mic ON and unmute Hologram & Core voice immediately
+    // Unlock Web Audio & SpeechSynthesis synchronously inside user tap gesture for Android Chrome / iOS Safari
+    voiceAudioController.unlock();
+
+    // Turn Character Mic ON and unmute + enable spoken replies immediately
     setMicActive(true);
+    setStageVoiceNotice(null);
     const activeProf = voiceSettings ? getActiveVoiceProfile(voiceSettings) : undefined;
     if (voiceSettings && onUpdateVoiceSettings && activeProf) {
       const updated: VoiceSettingsState = {
         ...voiceSettings,
         muted: false,
+        autoSpeakReplies: true,
         activeVoice: activeProf.id,
       };
       onUpdateVoiceSettings(updated);
@@ -708,6 +738,10 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
       return;
     }
 
+    // Unlock Web Audio & SpeechSynthesis inside the Send tap gesture so async reply speech is allowed on mobile
+    if (voiceSettings && !voiceSettings.muted && voiceSettings.autoSpeakReplies) {
+      voiceAudioController.unlock();
+    }
     setStageInput("");
     setStageSending(true);
     setReplyCaptionOpen(true);
@@ -1021,61 +1055,39 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
           />
         )}
 
-        {/* Unified Direct Conversation & Interface Bar (No backdrop-blur over WebGL) */}
+        {/* Unified First-Page Chatbot & Voice Controls (Opaque Dark Blue/Black AETHER Styling) */}
         {(() => {
-          const isCompactOverlay = overlaySize === "compact";
-          const overlaySurfaceClass =
-            overlayVisibility === "full"
-              ? "border-sky-500/35 bg-[#060914]/95 shadow-[0_8px_28px_rgba(0,0,0,0.8)]"
-              : overlayVisibility === "clear"
-              ? "border-transparent bg-transparent shadow-none opacity-45 hover:opacity-100 focus-within:opacity-100 transition-opacity"
-              : "border-sky-400/20 bg-black/20 shadow-[0_4px_18px_rgba(0,0,0,0.28)]";
-          const overlayPillGroupClass =
-            overlayVisibility === "full"
-              ? "border-neutral-800 bg-black"
-              : overlayVisibility === "clear"
-              ? "border-white/15 bg-black/15"
-              : "border-sky-400/20 bg-black/30";
-          const overlayChipClass =
-            overlayVisibility === "full"
-              ? "border-neutral-800 bg-black text-neutral-300"
-              : overlayVisibility === "clear"
-              ? "border-white/15 bg-black/20 text-white/85"
-              : "border-sky-400/20 bg-black/30 text-neutral-200";
-          const cycleVisibility = () => {
-            setOverlayVisibility((prev) =>
-              prev === "transparent" ? "full" : prev === "full" ? "clear" : "transparent"
-            );
-          };
-          const visibilityLabel =
-            overlayVisibility === "full"
-              ? "Full Visibility"
-              : overlayVisibility === "clear"
-              ? "Full Transparency"
-              : "Transparent";
+          const displayModeLabel = describeChatbotDisplayLevel(chatbotDisplayLevel);
+          // Map 0..100 slider smoothly to reply panel height: compact 12vh -> medium 36vh -> full-screen 72vh
+          const replyHeightVh = Math.round(12 + (chatbotDisplayLevel / 100) * 60);
+          const isWideDisplay = chatbotDisplayLevel >= 65;
+          const isFullDisplay = chatbotDisplayLevel >= 86;
+          const isCompactDisplay = chatbotDisplayLevel <= 20;
 
-          const activeCharacterLabel =
-            voiceSettings?.activeVoice === "sera"
-              ? "Hinata"
-              : voiceSettings?.activeVoice === "lyra"
-              ? "Mikasa"
-              : "Itachi";
           const speakerEnabled = voiceSettings
             ? !voiceSettings.muted && voiceSettings.autoSpeakReplies
             : false;
 
+          const panelBackgroundStyle = getChatbotPanelBackgroundStyle(chatbotBgOpacity);
+          const inputBackgroundStyle = getChatbotInputBackgroundStyle(chatbotBgOpacity);
+          const lowOpacityTextShadow =
+            chatbotBgOpacity < 45 ? "[text-shadow:0_1px_4px_rgba(0,0,0,0.95)]" : "";
+
           return (
             <div
               data-testid="unified-stage-bar"
-              data-overlay-size={overlaySize}
-              data-overlay-visibility={overlayVisibility}
-              className={`pointer-events-auto absolute inset-x-0 bottom-0 z-30 mx-auto w-full ${
-                replyExpanded
+              data-chatbot-display-level={chatbotDisplayLevel}
+              data-chatbot-display-mode={displayModeLabel.toLowerCase()}
+              data-chatbot-bg-opacity={chatbotBgOpacity}
+              className={`pointer-events-auto absolute inset-x-0 bottom-0 z-30 mx-auto w-full transition-[max-width,padding] duration-150 ${
+                replyExpanded || isFullDisplay
+                  ? "max-w-4xl space-y-2"
+                  : isWideDisplay
                   ? "max-w-2xl space-y-1.5"
-                  : isCompactOverlay
+                  : isCompactDisplay
                   ? "max-w-lg space-y-1"
                   : "max-w-xl space-y-1.5"
-              } px-3 pb-[calc(0.65rem+env(safe-area-inset-bottom))] pt-1`}
+              } px-2.5 sm:px-3 pb-[calc(0.65rem+env(safe-area-inset-bottom))] pt-1`}
             >
               {modelStatus.error && (
                 <div className="rounded-lg border border-rose-500/40 bg-rose-950/95 px-3 py-1 text-center text-[11px] text-rose-200">
@@ -1083,38 +1095,43 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                 </div>
               )}
 
-              {/* Expandable Reply Caption (Red-marked utility row removed for clean view) */}
+              {stageVoiceNotice && (
+                <div
+                  data-testid="stage-voice-notice"
+                  className="rounded-lg border border-sky-500/35 bg-[#061124]/95 px-3 py-1 text-center text-[11px] text-sky-200"
+                >
+                  {stageVoiceNotice}
+                </div>
+              )}
+
+              {/* Smoothly Resizable Readable First-Page Reply Panel */}
               {(latestSyncedReply || latestAutomation) && replyCaptionOpen ? (
                 <div
-                  data-testid="stage-pink-overlay"
-                  className={`rounded-2xl border ${
-                    replyExpanded
-                      ? "border-sky-500/45 bg-[#060914]/95 shadow-[0_12px_36px_rgba(0,0,0,0.85)]"
-                      : overlaySurfaceClass
-                  } px-3 py-2`}
+                  data-testid="stage-reply-panel"
+                  style={panelBackgroundStyle}
+                  className="rounded-2xl border px-3.5 py-2.5 transition-[padding,background-color,border-color,box-shadow] duration-150"
                 >
                   <div
                     data-testid="stage-latest-reply"
-                    className={`${
-                      replyExpanded
-                        ? "max-h-[56vh] text-sm"
-                        : isCompactOverlay
-                        ? "max-h-[24vh] text-[11px]"
-                        : "max-h-[38vh] text-xs"
-                    } overflow-y-auto overscroll-contain text-neutral-100`}
+                    style={{
+                      maxHeight: replyExpanded ? "68dvh" : `${replyHeightVh}dvh`,
+                    }}
+                    className={`overflow-y-auto overscroll-contain text-neutral-100 transition-[max-height] duration-150 ${
+                      isCompactDisplay ? "text-xs" : "text-[13px] sm:text-sm"
+                    } ${lowOpacityTextShadow}`}
                   >
-                    <div className="mb-1 flex items-center justify-between gap-2 text-[11px] font-medium text-sky-300">
-                      <span>
-                        {isHologram ? "AERIS" : "AETHER"} · {activeCharacterLabel} · {effectiveActivity}
+                    <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] font-medium text-sky-300">
+                      <span className="truncate">
+                        {isHologram ? "AERIS" : "AETHER"}
                       </span>
-                      <div className="flex items-center gap-1">
+                      <div className="flex items-center gap-1 shrink-0">
                         {activity === "speaking" && onInterruptSpeech && (
                           <button
                             type="button"
                             data-testid="stage-interrupt-btn"
                             onClick={onInterruptSpeech}
                             title="Stop speaking"
-                            className="inline-flex items-center gap-1 rounded-md border border-rose-500/40 bg-rose-950/80 px-1.5 py-0.5 text-[10px] text-rose-200 hover:bg-rose-900 cursor-pointer"
+                            className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-sky-950/80 px-2 py-0.5 text-[10px] text-sky-100 hover:bg-sky-900 cursor-pointer"
                           >
                             <Square className="h-2.5 w-2.5 fill-current" />
                             <span>Stop</span>
@@ -1124,8 +1141,8 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                           type="button"
                           data-testid="stage-reply-expand-btn"
                           onClick={() => setReplyExpanded((prev) => !prev)}
-                          title={replyExpanded ? "Collapse reply" : "Expand full reply"}
-                          aria-label={replyExpanded ? "Collapse reply" : "Expand full reply"}
+                          title={replyExpanded ? "Restore panel size" : "Expand full reply"}
+                          aria-label={replyExpanded ? "Restore panel size" : "Expand full reply"}
                           className="rounded-md p-1 text-neutral-300 hover:bg-white/10 hover:text-white cursor-pointer"
                         >
                           {replyExpanded ? (
@@ -1133,24 +1150,6 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                           ) : (
                             <Maximize2 className="h-3.5 w-3.5" />
                           )}
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="stage-overlay-visibility-btn"
-                          onClick={cycleVisibility}
-                          title={`Surface: ${visibilityLabel}`}
-                          aria-label={`Surface visibility: ${visibilityLabel}`}
-                          className="rounded-md p-1 text-neutral-300 hover:bg-white/10 hover:text-white cursor-pointer"
-                        >
-                          <Eye
-                            className={`h-3.5 w-3.5 ${
-                              overlayVisibility === "full"
-                                ? "text-sky-300"
-                                : overlayVisibility === "clear"
-                                ? "text-neutral-300"
-                                : "text-emerald-300"
-                            }`}
-                          />
                         </button>
                         <button
                           type="button"
@@ -1165,12 +1164,10 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                     {latestSyncedReply && (
                       <p
                         className={`${
-                          replyExpanded
+                          replyExpanded || chatbotDisplayLevel >= 35
                             ? "line-clamp-none whitespace-pre-wrap"
-                            : isCompactOverlay
-                            ? "line-clamp-2"
                             : "line-clamp-3"
-                        } leading-relaxed text-neutral-100 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]`}
+                        } leading-relaxed text-slate-100`}
                       >
                         {latestSyncedReply}
                       </p>
@@ -1200,7 +1197,7 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                     type="button"
                     data-testid="stage-show-reply-btn"
                     onClick={() => setReplyCaptionOpen(true)}
-                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium text-sky-200 hover:border-sky-400 cursor-pointer ${overlayChipClass}`}
+                    className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-[#050a16]/95 px-2.5 py-1 text-[11px] font-medium text-sky-200 hover:border-sky-400 cursor-pointer"
                   >
                     <ChevronUp className="h-3.5 w-3.5" />
                     <span>Show Reply</span>
@@ -1208,16 +1205,12 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                 </div>
               ) : null}
 
-              {/* Direct Text + Independent Mic & Speaker Input Bar */}
+              {/* Clean First-Page Conversation Bar (Mic, Speaker, Input, Send) */}
               <form
+                data-testid="stage-chat-form"
                 onSubmit={handleStageTextSubmit}
-                className={`flex items-center gap-1.5 rounded-2xl border p-1.5 ${
-                  overlayVisibility === "clear"
-                    ? "border-white/15 bg-black/25"
-                    : overlayVisibility === "transparent"
-                    ? "border-sky-500/25 bg-[#060914]/75"
-                    : "border-sky-500/30 bg-[#060914]/95 shadow-[0_8px_32px_rgba(0,0,0,0.75)]"
-                }`}
+                style={panelBackgroundStyle}
+                className="flex items-center gap-1.5 rounded-2xl border p-1.5 transition-[background-color,border-color,box-shadow] duration-150"
               >
                 <button
                   type="button"
@@ -1233,16 +1226,16 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                   }
                   aria-label={micActive ? "Turn microphone off" : "Turn microphone on"}
                   aria-pressed={micActive}
-                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                     micActive
                       ? "border-emerald-400/70 bg-emerald-600/25 text-emerald-200"
-                      : "border-neutral-800 bg-black/80 text-neutral-300 hover:border-sky-400 hover:text-white"
+                      : "border-neutral-800 bg-black/85 text-neutral-200 hover:border-sky-400 hover:text-white"
                   }`}
                 >
                   {micActive ? (
-                    <Mic className="h-4 w-4 animate-pulse" />
+                    <Mic className="h-[18px] w-[18px] animate-pulse" />
                   ) : (
-                    <MicOff className="h-4 w-4" />
+                    <MicOff className="h-[18px] w-[18px]" />
                   )}
                 </button>
 
@@ -1252,7 +1245,10 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                     data-testid="stage-speaker-btn"
                     onClick={() => {
                       const enableNext = !speakerEnabled;
-                      if (!enableNext) {
+                      if (enableNext) {
+                        voiceAudioController.unlock();
+                        setStageVoiceNotice(null);
+                      } else {
                         voiceAudioController.stop(false);
                         onSpeechAmplitude?.(0);
                         onActivityChange?.("idle");
@@ -1267,16 +1263,16 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                     title={speakerEnabled ? "Mute spoken replies" : "Enable spoken replies"}
                     aria-label={speakerEnabled ? "Mute spoken replies" : "Enable spoken replies"}
                     aria-pressed={speakerEnabled}
-                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition-colors cursor-pointer ${
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition-colors cursor-pointer ${
                       speakerEnabled
                         ? "border-sky-400/70 bg-sky-600/25 text-sky-200"
-                        : "border-neutral-800 bg-black/80 text-neutral-400 hover:border-sky-400 hover:text-white"
+                        : "border-neutral-800 bg-black/85 text-neutral-300 hover:border-sky-400 hover:text-white"
                     }`}
                   >
                     {speakerEnabled ? (
-                      <Volume2 className="h-4 w-4" />
+                      <Volume2 className="h-[18px] w-[18px]" />
                     ) : (
-                      <VolumeX className="h-4 w-4" />
+                      <VolumeX className="h-[18px] w-[18px]" />
                     )}
                   </button>
                 )}
@@ -1286,27 +1282,28 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                   data-testid="stage-chat-input"
                   value={stageInput}
                   onChange={(e) => setStageInput(e.target.value)}
+                  style={inputBackgroundStyle}
                   placeholder={
                     interactionSettings.paused
-                      ? "Conversation paused — type to resume..."
+                      ? "Paused — type to resume..."
                       : isHologram
-                      ? `Talk or type with ${activeCharacterLabel}...`
-                      : `Ask ${activeCharacterLabel} directly...`
+                      ? "Ask AERIS..."
+                      : "Ask AETHER..."
                   }
-                  className="min-w-0 flex-1 rounded-xl border border-neutral-800 bg-black/85 px-3 py-2 text-xs text-white placeholder:text-neutral-500 focus:border-sky-400/60 focus:outline-none"
+                  className={`min-w-0 flex-1 rounded-xl border border-neutral-800/90 px-3 py-2.5 text-xs sm:text-sm text-white placeholder:text-neutral-400 focus:border-sky-400/70 focus:outline-none ${lowOpacityTextShadow}`}
                 />
 
                 <button
                   type="submit"
                   data-testid="stage-chat-send"
                   disabled={!stageInput.trim() || stageSending || isChatStreaming}
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-sky-500 text-white hover:bg-sky-400 disabled:opacity-40 cursor-pointer transition-colors"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sky-500 text-white hover:bg-sky-400 disabled:opacity-40 cursor-pointer transition-colors"
                   aria-label="Send message"
                 >
                   {stageSending || isChatStreaming ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <Loader2 className="h-[18px] w-[18px] animate-spin" />
                   ) : (
-                    <Send className="h-4 w-4" />
+                    <Send className="h-[18px] w-[18px]" />
                   )}
                 </button>
               </form>
@@ -1323,14 +1320,27 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
           "upload or change hologram".includes(q) ||
           "aeris hologram".includes(q) ||
           "aether hologram".includes(q);
-        const showOverlayCard =
+        const showDisplayAppearanceCard =
           !q ||
-          "overlay".includes(q) ||
-          "size".includes(q) ||
-          "compact".includes(q) ||
+          "display".includes(q) ||
+          "appearance".includes(q) ||
           "visibility".includes(q) ||
+          "opacity".includes(q) ||
           "transparent".includes(q) ||
-          "transparency".includes(q);
+          "transparency".includes(q) ||
+          "dark".includes(q) ||
+          "size".includes(q) ||
+          "chatbot".includes(q) ||
+          "preview".includes(q);
+        const showVoiceStudioBtn =
+          !q ||
+          "voice & character studio".includes(q) ||
+          "orion".includes(q) ||
+          "lyra".includes(q) ||
+          "sera".includes(q) ||
+          "itachi".includes(q) ||
+          "mikasa".includes(q) ||
+          "hinata".includes(q);
         const systemItems: Array<{
           key: string;
           label: string;
@@ -1338,15 +1348,6 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
           spanTwo?: boolean;
           onClick: () => void;
         }> = [
-          {
-            key: "voice",
-            label: "Voice & Character",
-            icon: Sliders,
-            onClick: () => {
-              setSettingsOpen(false);
-              onOpenVoiceSettings?.();
-            },
-          },
           {
             key: "datacenter",
             label: "Data & Profile",
@@ -1396,7 +1397,14 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
           (item) =>
             !q ||
             item.label.toLowerCase().includes(q) ||
-            "system & workspace".includes(q)
+            "system & workspace".includes(q) ||
+            (item.key === "voice" &&
+              ("orion".includes(q) ||
+                "lyra".includes(q) ||
+                "sera".includes(q) ||
+                "itachi".includes(q) ||
+                "mikasa".includes(q) ||
+                "hinata".includes(q)))
         );
         const showCharMic = !q || "character mic".includes(q) || "microphone".includes(q);
         const showChatbot = !q || "switch to chatbot".includes(q) || "chat".includes(q);
@@ -1404,7 +1412,8 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
         const showSwitchMode = !q || switchModeLabel.toLowerCase().includes(q);
         const noMatches =
           !showHologramCard &&
-          !showOverlayCard &&
+          !showDisplayAppearanceCard &&
+          !showVoiceStudioBtn &&
           systemItems.length === 0 &&
           !showCharMic &&
           !showChatbot &&
@@ -1418,264 +1427,261 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
             <div
               data-testid="core-hold-settings-panel"
               onClick={(e) => e.stopPropagation()}
-              className="flex w-full max-w-md max-h-[min(86dvh,calc(100dvh-1.5rem))] flex-col overflow-hidden rounded-2xl border border-purple-500/40 bg-[#090714] shadow-[0_0_50px_rgba(168,85,247,0.22)] aether-fade-in"
+              className={`flex w-full ${
+                settingsView === "voice" ? "max-w-3xl" : "max-w-md"
+              } max-h-[min(88dvh,calc(100dvh-1.5rem))] flex-col overflow-hidden rounded-2xl border border-purple-500/40 bg-[#090714] shadow-[0_0_50px_rgba(168,85,247,0.22)] aether-fade-in`}
             >
-              {/* Fixed Top Header: "Settings" + Search Bar */}
+              {/* Fixed Top Header */}
               <div className="shrink-0 space-y-2.5 border-b border-purple-500/25 p-4 sm:px-5 sm:pt-4 sm:pb-3.5">
-                <div className="flex items-center justify-between">
-                  <h2 className="font-display text-base font-semibold text-white">
-                    Settings
-                  </h2>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    {settingsView === "voice" && (
+                      <button
+                        type="button"
+                        data-testid="settings-back-from-voice"
+                        onClick={() => setSettingsView("main")}
+                        aria-label="Back to Settings"
+                        className="flex h-8 w-8 items-center justify-center rounded-lg border border-purple-500/30 bg-black text-neutral-300 hover:text-white cursor-pointer shrink-0"
+                      >
+                        <ArrowLeft className="h-4 w-4" />
+                      </button>
+                    )}
+                    <h2 className="font-display text-base font-semibold text-white truncate">
+                      {settingsView === "voice" ? "Voice & Character Studio" : "Settings"}
+                    </h2>
+                  </div>
                   <button
                     type="button"
                     onClick={() => setSettingsOpen(false)}
                     aria-label="Close settings"
-                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-purple-500/30 bg-black text-neutral-300 hover:text-white cursor-pointer"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-purple-500/30 bg-black text-neutral-300 hover:text-white cursor-pointer shrink-0"
                   >
                     <X className="h-4 w-4" />
                   </button>
                 </div>
 
-                <div className="flex items-center gap-2 rounded-xl border border-neutral-800 bg-black px-3 py-2 focus-within:border-purple-400/60 transition-colors">
-                  <Search className="h-3.5 w-3.5 text-neutral-500 shrink-0" />
-                  <input
-                    type="text"
-                    value={settingsQuery}
-                    onChange={(e) => setSettingsQuery(e.target.value)}
-                    placeholder="Search..."
-                    aria-label="Search..."
-                    className="w-full bg-transparent text-xs text-white placeholder:text-neutral-500 focus:outline-none"
-                  />
-                </div>
+                {settingsView === "main" && (
+                  <div className="flex items-center gap-2 rounded-xl border border-neutral-800 bg-black px-3 py-2 focus-within:border-purple-400/60 transition-colors">
+                    <Search className="h-3.5 w-3.5 text-neutral-500 shrink-0" />
+                    <input
+                      type="text"
+                      value={settingsQuery}
+                      onChange={(e) => setSettingsQuery(e.target.value)}
+                      placeholder="Search..."
+                      aria-label="Search..."
+                      className="w-full bg-transparent text-xs text-white placeholder:text-neutral-500 focus:outline-none"
+                    />
+                  </div>
+                )}
               </div>
 
               <div
                 style={{ WebkitOverflowScrolling: "touch" }}
                 className="min-h-0 flex-1 overflow-y-auto overscroll-contain touch-pan-y scroll-smooth p-4 sm:p-5 pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom))] space-y-3"
               >
-                {noMatches && (
-                  <div className="rounded-xl border border-neutral-800 bg-black/60 p-4 text-center text-xs text-neutral-400">
-                    No matching settings.
-                  </div>
-                )}
-
-                {/* Quick Actions Moved Directly Below Search Bar: Character Mic + Switch to Chatbot + Switch Mode */}
-                {(showCharMic || showChatbot || showSwitchMode) && (
-                  <div data-testid="settings-quick-actions" className="space-y-2">
-                    {showCharMic && (
-                      <button
-                        type="button"
-                        onClick={() => void handleToggleMicrophone()}
-                        data-testid="stage-mic-toggle-btn"
-                        aria-pressed={micActive}
-                        aria-label={
-                          micActive
-                            ? "Character Mic ON, tap to turn OFF"
-                            : "Character Mic OFF, tap to turn ON"
-                        }
-                        className={`w-full inline-flex items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-xs font-semibold cursor-pointer transition-colors ${
-                          micActive
-                            ? "border-emerald-400/70 bg-emerald-600/25 text-emerald-100 hover:bg-emerald-600/35 shadow-[0_0_18px_rgba(16,185,129,0.2)]"
-                            : "border-neutral-700 bg-[#0d1222] text-neutral-200 hover:border-sky-400 hover:text-white"
-                        }`}
-                      >
-                        <span className="inline-flex items-center gap-2">
-                          {micActive ? (
-                            <Mic className="h-4 w-4 text-emerald-300" />
-                          ) : (
-                            <MicOff className="h-4 w-4 text-neutral-400" />
-                          )}
-                          <span>Character Mic</span>
-                        </span>
-                        <span
-                          className={`rounded-md px-2 py-0.5 text-[11px] font-bold tracking-wide ${
-                            micActive
-                              ? "bg-emerald-500/30 text-emerald-200"
-                              : "bg-neutral-800 text-neutral-400"
-                          }`}
-                        >
-                          {micActive ? "ON" : "OFF"}
-                        </span>
-                      </button>
+                {settingsView === "voice" && voiceSettings && onUpdateVoiceSettings ? (
+                  <VoiceSettingsView
+                    embedded
+                    settings={voiceSettings}
+                    onUpdateSettings={onUpdateVoiceSettings}
+                    onAmplitudeChange={onSpeechAmplitude ?? (() => {})}
+                    onActivityChange={(busy) => onActivityChange?.(busy)}
+                    onOpenIntegrations={() => {
+                      setSettingsOpen(false);
+                      onOpenWorkspaceTab?.("integrations");
+                    }}
+                  />
+                ) : (
+                  <>
+                    {noMatches && (
+                      <div className="rounded-xl border border-neutral-800 bg-black/60 p-4 text-center text-xs text-neutral-400">
+                        No matching settings.
+                      </div>
                     )}
 
-                    {showChatbot && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSettingsOpen(false);
-                          onOpenChatbot?.();
-                        }}
-                        data-testid="settings-switch-chatbot-btn"
-                        className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-sky-400/60 bg-sky-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-sky-500 cursor-pointer transition-colors shadow-[0_0_20px_rgba(56,189,248,0.22)]"
-                      >
-                        <MessageSquare className="h-4 w-4" />
-                        <span>Switch to Chatbot</span>
-                      </button>
-                    )}
-
-                    {showSwitchMode && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          handleIdentitySwitch();
-                          setSettingsOpen(false);
-                        }}
-                        data-testid="settings-switch-mode-btn"
-                        className="w-full rounded-xl bg-white px-4 py-2.5 text-xs font-semibold text-black hover:bg-neutral-200 cursor-pointer transition-colors"
-                      >
-                        {switchModeLabel}
-                      </button>
-                    )}
-                  </div>
-                )}
-
-                {/* Upload or Change Visuals (AERIS Hologram / AETHER Core) */}
-                {showHologramCard && (
-                  <div className="rounded-xl border border-neutral-800 bg-[#05060f] p-3 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-white">
-                        Customize Hologram & Core
-                      </span>
-                      {(customAerisModel || customCoreVisual) && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            if (isHologram && customAerisModel) {
-                              await clearCustomHologramModel("aeris");
-                              setCustomAerisModel(null);
-                              setModelStatus({
-                                loadedType: "procedural",
-                                modelName: "AERIS",
-                              });
-                            } else if (customCoreVisual) {
-                              await clearCustomCoreVisual();
-                              setCustomCoreVisual(null);
-                              setModelStatus({
-                                loadedType: "procedural",
-                                modelName: "AETHER Core",
-                              });
+                    {/* Quick Actions */}
+                    {(showVoiceStudioBtn || showCharMic || showChatbot || showSwitchMode) && (
+                      <div data-testid="settings-quick-actions" className="space-y-2">
+                        {showVoiceStudioBtn && (
+                          <button
+                            type="button"
+                            data-testid="settings-open-voice-studio-btn"
+                            onClick={() => setSettingsView("voice")}
+                            className="w-full inline-flex items-center justify-between gap-2 rounded-xl border border-sky-400/55 bg-[#07142b] px-4 py-2.5 text-xs font-semibold text-white hover:border-sky-300 hover:bg-[#0d1f3f] cursor-pointer transition-colors"
+                          >
+                            <span className="inline-flex items-center gap-2 min-w-0">
+                              <Sliders className="h-4 w-4 text-sky-300 shrink-0" />
+                              <span className="truncate">Voice &amp; Character Studio</span>
+                            </span>
+                            <span className="rounded-md bg-sky-500/20 px-2 py-0.5 text-[10px] font-medium text-sky-200 shrink-0">
+                              ORION · LYRA · SERA
+                            </span>
+                          </button>
+                        )}
+                        {showCharMic && (
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleMicrophone()}
+                            data-testid="stage-mic-toggle-btn"
+                            aria-pressed={micActive}
+                            aria-label={
+                              micActive
+                                ? "Character Mic ON, tap to turn OFF"
+                                : "Character Mic OFF, tap to turn ON"
                             }
-                          }}
-                          className="text-[11px] text-sky-300 hover:text-white cursor-pointer"
-                        >
-                          Restore Default
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => triggerHologramUpload("aeris")}
-                        data-testid="upload-aeris-hologram-btn"
-                        className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs font-medium text-sky-200 hover:bg-sky-500/20 cursor-pointer"
-                      >
-                        <Sparkles className="h-3.5 w-3.5" />
-                        <span>AERIS Hologram</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => triggerHologramUpload("core")}
-                        data-testid="upload-core-visual-btn"
-                        className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-neutral-700 bg-neutral-900 px-3 py-2 text-xs font-medium text-neutral-200 hover:border-sky-400 cursor-pointer"
-                      >
-                        <Upload className="h-3.5 w-3.5" />
-                        <span>AETHER Core Visual</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Stage Overlay Size & Visibility Controls */}
-                {showOverlayCard && (
-                  <div
-                    data-testid="settings-overlay-controls"
-                    className="rounded-xl border border-sky-500/25 bg-[#050814] p-3 space-y-2.5"
-                  >
-                    <div className="text-xs font-semibold text-sky-200">
-                      Stage Overlay
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2 text-[11px]">
-                      <span className="text-neutral-400">Size</span>
-                      <div className="flex gap-1">
-                        {(
-                          [
-                            { id: "normal", label: "Normal" },
-                            { id: "compact", label: "Compact" },
-                          ] as const
-                        ).map((opt) => (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => setOverlaySize(opt.id)}
-                            className={`rounded-md px-2.5 py-1 cursor-pointer transition-colors ${
-                              overlaySize === opt.id
-                                ? "bg-sky-600 text-white"
-                                : "bg-black text-neutral-400 hover:text-white"
+                            className={`w-full inline-flex items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-xs font-semibold cursor-pointer transition-colors ${
+                              micActive
+                                ? "border-emerald-400/70 bg-emerald-600/25 text-emerald-100 hover:bg-emerald-600/35 shadow-[0_0_18px_rgba(16,185,129,0.2)]"
+                                : "border-neutral-700 bg-[#0d1222] text-neutral-200 hover:border-sky-400 hover:text-white"
                             }`}
                           >
-                            {opt.label}
+                            <span className="inline-flex items-center gap-2">
+                              {micActive ? (
+                                <Mic className="h-4 w-4 text-emerald-300" />
+                              ) : (
+                                <MicOff className="h-4 w-4 text-neutral-400" />
+                              )}
+                              <span>Character Mic</span>
+                            </span>
+                            <span
+                              className={`rounded-md px-2 py-0.5 text-[11px] font-bold tracking-wide ${
+                                micActive
+                                  ? "bg-emerald-500/30 text-emerald-200"
+                                  : "bg-neutral-800 text-neutral-400"
+                              }`}
+                            >
+                              {micActive ? "ON" : "OFF"}
+                            </span>
                           </button>
-                        ))}
-                      </div>
-                    </div>
+                        )}
 
-                    <div className="flex items-center justify-between gap-2 text-[11px]">
-                      <span className="text-neutral-400">Visibility</span>
-                      <div className="flex flex-wrap justify-end gap-1">
-                        {(
-                          [
-                            { id: "transparent", label: "Transparent" },
-                            { id: "full", label: "Full Visibility" },
-                            { id: "clear", label: "Full Transparency" },
-                          ] as const
-                        ).map((opt) => (
+                        {showChatbot && (
                           <button
-                            key={opt.id}
                             type="button"
-                            onClick={() => setOverlayVisibility(opt.id)}
-                            className={`rounded-md px-2 py-1 cursor-pointer transition-colors ${
-                              overlayVisibility === opt.id
-                                ? "bg-sky-600 text-white"
-                                : "bg-black text-neutral-400 hover:text-white"
-                            }`}
+                            onClick={() => {
+                              setSettingsOpen(false);
+                              onOpenChatbot?.();
+                            }}
+                            data-testid="settings-switch-chatbot-btn"
+                            className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-sky-400/60 bg-sky-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-sky-500 cursor-pointer transition-colors shadow-[0_0_20px_rgba(56,189,248,0.22)]"
                           >
-                            {opt.label}
+                            <MessageSquare className="h-4 w-4" />
+                            <span>Switch to Chatbot</span>
                           </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                )}
+                        )}
 
-                {/* System & Workspace Options */}
-                {systemItems.length > 0 && (
-                  <div className="rounded-xl border border-purple-500/30 bg-purple-950/15 p-3 space-y-2">
-                    <div className="text-xs font-semibold text-purple-200">
-                      System &amp; Workspace
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      {systemItems.map((item) => {
-                        const Icon = item.icon;
-                        return (
+                        {showSwitchMode && (
                           <button
-                            key={item.key}
                             type="button"
-                            onClick={item.onClick}
-                            className={`${
-                              item.spanTwo ? "col-span-2 justify-center" : ""
-                            } inline-flex items-center gap-2 rounded-xl border border-purple-500/25 bg-black/70 px-2.5 py-2 text-xs font-medium text-neutral-200 hover:border-purple-400 hover:text-white cursor-pointer`}
+                            onClick={() => {
+                              handleIdentitySwitch();
+                              setSettingsOpen(false);
+                            }}
+                            data-testid="settings-switch-mode-btn"
+                            className="w-full rounded-xl bg-white px-4 py-2.5 text-xs font-semibold text-black hover:bg-neutral-200 cursor-pointer transition-colors"
                           >
-                            <Icon className="h-3.5 w-3.5 text-purple-300 shrink-0" />
-                            <span className="truncate">{item.label}</span>
+                            {switchModeLabel}
                           </button>
-                        );
-                      })}
-                    </div>
-                  </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Upload or Change Visuals (AERIS Hologram / AETHER Core) */}
+                    {showHologramCard && (
+                      <div className="rounded-xl border border-neutral-800 bg-[#05060f] p-3 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-semibold text-white">
+                            Customize Hologram &amp; Core
+                          </span>
+                          {(customAerisModel || customCoreVisual) && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (isHologram && customAerisModel) {
+                                  await clearCustomHologramModel("aeris");
+                                  setCustomAerisModel(null);
+                                  setModelStatus({
+                                    loadedType: "procedural",
+                                    modelName: "AERIS",
+                                  });
+                                } else if (customCoreVisual) {
+                                  await clearCustomCoreVisual();
+                                  setCustomCoreVisual(null);
+                                  setModelStatus({
+                                    loadedType: "procedural",
+                                    modelName: "AETHER Core",
+                                  });
+                                }
+                              }}
+                              className="text-[11px] text-sky-300 hover:text-white cursor-pointer"
+                            >
+                              Restore Default
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => triggerHologramUpload("aeris")}
+                            data-testid="upload-aeris-hologram-btn"
+                            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs font-medium text-sky-200 hover:bg-sky-500/20 cursor-pointer"
+                          >
+                            <Sparkles className="h-3.5 w-3.5" />
+                            <span>AERIS Hologram</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => triggerHologramUpload("core")}
+                            data-testid="upload-core-visual-btn"
+                            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-neutral-700 bg-neutral-900 px-3 py-2 text-xs font-medium text-neutral-200 hover:border-sky-400 cursor-pointer"
+                          >
+                            <Upload className="h-3.5 w-3.5" />
+                            <span>AETHER Core Visual</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Display & Appearance (Chatbot Visibility & Opacity + Live Preview + Display Size) */}
+                    {showDisplayAppearanceCard && (
+                      <DisplayAppearanceCard
+                        backgroundOpacity={chatbotBgOpacity}
+                        displaySize={chatbotDisplayLevel}
+                        onChangeOpacity={handleChatbotOpacityChange}
+                        onChangeDisplaySize={handleChatbotDisplayLevelChange}
+                      />
+                    )}
+
+                    {/* System & Workspace Options */}
+                    {systemItems.length > 0 && (
+                      <div className="rounded-xl border border-purple-500/30 bg-purple-950/15 p-3 space-y-2">
+                        <div className="text-xs font-semibold text-purple-200">
+                          System &amp; Workspace
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          {systemItems.map((item) => {
+                            const Icon = item.icon;
+                            return (
+                              <button
+                                key={item.key}
+                                type="button"
+                                data-testid={item.key === "voice" ? "settings-open-voice-studio-btn" : undefined}
+                                onClick={item.onClick}
+                                className={`${
+                                  item.spanTwo ? "col-span-2 justify-center" : ""
+                                } inline-flex items-center gap-2 rounded-xl border border-purple-500/25 bg-black/70 px-2.5 py-2 text-xs font-medium text-neutral-200 hover:border-purple-400 hover:text-white cursor-pointer`}
+                              >
+                                <Icon className="h-3.5 w-3.5 text-purple-300 shrink-0" />
+                                <span className="truncate">{item.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             </div>
