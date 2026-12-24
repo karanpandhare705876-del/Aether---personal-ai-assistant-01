@@ -41,7 +41,10 @@ export const TopBar: React.FC<TopBarProps> = ({
 }) => {
   const isChatbot = activePage === "chatbot";
   const isDashboard = activePage === "dashboard";
-  const showTopLeftBack = !isDashboard && !(isChatbot && workspaceTab === "chat");
+  if (isDashboard) {
+    return null;
+  }
+  const showTopLeftBack = !(isChatbot && workspaceTab === "chat");
   const brandTitle = isChatbot
     ? "AERIS"
     : coreMode === "hologram"

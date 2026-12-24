@@ -143,6 +143,7 @@ export interface VoiceProfileConfig {
   volume: number;
   language: VoiceLanguage;
   emotion: VoiceEmotion;
+  geminiVoiceOverride?: string;
   customElevenLabsVoiceId?: string;
 }
 
@@ -885,6 +886,9 @@ export type IntegrationProviderId =
   | "llama_cpp"
   | "opensource_llm"
   | "elevenlabs"
+  | "deepgram_stt"
+  | "meshy_3d"
+  | "tripo_3d"
   | "binance"
   | "coinex"
   | "github"
@@ -901,6 +905,7 @@ export type IntegrationProviderId =
 export type IntegrationCategory =
   | "ai"
   | "voice"
+  | "3d"
   | "exchange"
   | "developer"
   | "productivity"
@@ -911,6 +916,8 @@ export interface IntegrationItem {
   id: IntegrationProviderId;
   name: string;
   category: IntegrationCategory;
+  capabilities?: string[];
+  docsUrl?: string;
   connected: boolean;
   enabled: boolean;
   managedByServer: boolean;
@@ -924,14 +931,17 @@ export interface IntegrationItem {
     executeActions: boolean;
   };
   lastTestedAt?: number;
+  lastConnectedAt?: number;
   lastTestStatus?: "ok" | "error" | "untested";
   lastTestMessage?: string;
   lastLatencyMs?: number;
+  quotaNote?: string;
   usageCount?: number;
   connectionStatus?:
     | "connected"
     | "missing_credentials"
     | "invalid_credentials"
+    | "quota_exceeded"
     | "connection_failed"
     | "disabled";
   statusDetail?: string;

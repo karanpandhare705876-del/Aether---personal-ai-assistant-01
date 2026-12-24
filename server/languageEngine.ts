@@ -503,13 +503,13 @@ export function mapLanguageCodeToSpeechLocale(code: SupportedLanguageCode): Supp
 }
 
 const MARATHI_DEVANAGARI_HINTS =
-  /(मराठी|तुला|मला|आहे|आहेत|नाही|येते|येतो|येतं|बोल|बोलता|माझं|माझा|माझी|तुझं|तुझा|तुझी|काय|कसा|कशी|कसे|आपण|सांग|सांगा|करा|करतो|करते|करता|करू|शकतेस|शकतोस|नक्की|नक्कीच|होय|छान|खूप|पुढे|मदत|शिकायचं)/;
+  /(मराठी|तुला|मला|आहे|आहेत|नाही|येते|येतो|येतं|बोल|बोलता|माझं|माझा|माझी|तुझं|तुझा|तुझी|काय|कसा|कशी|कसे|कसं|आपण|सांग|सांगा|करा|करतो|करते|करता|करू|करूया|करेन|शकतेस|शकतोस|नक्की|नक्कीच|होय|छान|खूप|पुढे|मदत|शिकायचं|मी|आणि|राहा|गोष्ट|अचूकपणे|वाटतंय|सगळं|तुमच्या|तुमचं)/;
 
 const MARATHI_ROMAN_CLEAR_REGEX =
   /\b(marathi|marathit|tula|mala|tumhala|aahe|aahet|aahes|yete|yeto|bolta|majha|majhi|tujha|tujhi|kasa|kashi|kase|aapan|sanga|saanga|nakki|madhe|karto|kartos|karte|kartes|tumhi|shikaycha|karu|shaktos|shaktes|naav|mhantat|shikav|samjav|zala|zale|zali|baddal)\b/gi;
 
 const HINGLISH_KEYWORDS_REGEX =
-  /\b(bhai|yaar|dost|arey|haan|achha|acha|bilkul|samajh|samjha|nahi|koi|chalo|dekho|suno|waise|kaise|kaisa|kaisi|kya|kay|kyun|kab|kahan|konsa|kaunsa|behtar|batao|bataiye|seekhna|seekho|seekh|sikhna|sikhao|sikha|likho|likh|jao|samjhao|samjhaie|mujhe|mere|mera|meri|tum|tumhara|tumhare|tumhe|tera|teri|aap|aapka|iska|iske|isko|ise|uska|uske|usko|aur|phir|ab|abhi|naya|naye|thoda|bahut|galat|sahi|kar|karo|karna|karti|karta|karogi|karoge|sakti|sakta|sakte|ho|hai|hain|he|hoon|hu|raha|rahi|rha|rhi|gaya|gayi|complete|bore|mood|khaas|baat|baare|mein|me|hoga|hoti|hota|banta|banti|chahiye|naam|nam|kaafi|din|kam|kaam|madad|topic)\b/gi;
+  /\b(bhai|yaar|dost|arey|haan|achha|acha|bilkul|samajh|samjha|nahi|koi|chalo|dekho|suno|waise|kaise|kaisa|kaisi|kya|kay|kyun|kab|kahan|konsa|kaunsa|behtar|batao|bataiye|seekhna|seekho|seekh|sikhna|sikhao|sikha|likho|likh|jao|samjhao|samjhaie|mujhe|mere|mera|meri|tum|tumhara|tumhare|tumhe|tera|teri|aap|aapka|iska|iske|isko|ise|uska|uske|usko|aur|phir|ab|abhi|naya|naye|thoda|bahut|galat|sahi|kar|karo|karna|karti|karta|karogi|karoge|sakti|sakta|sakte|ho|hai|hain|hoon|hu|raha|rahi|rha|rhi|gaya|gayi|khaas|baat|baare|mein|hoga|hoti|hota|banta|banti|chahiye|naam|nam|kaafi|kam|kaam|madad)\b/gi;
 
 const URDU_SPECIFIC = /[\u0679\u0688\u0691\u06BA\u06C1\u06C3\u06D2\u06AF\u0686\u067E\u0698]|(اردو|کیا|ہوں|ہیں|نہیں|کیسے|شکریہ|بتائیں)/;
 

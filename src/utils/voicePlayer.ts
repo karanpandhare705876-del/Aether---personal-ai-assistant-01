@@ -3,9 +3,13 @@ import { apiUrl } from "./apiClient";
 import { Pcm24kStreamPlayer } from "./liveVoiceClient";
 import {
   detectClientSpeechLanguage,
+  getRelatedFallbackLanguages,
+  normalizeSpeechLangTag,
   splitTextIntoNaturalClauses,
-  splitTextIntoTtsChunks,
+  splitTextIntoProgressiveTtsChunks,
+  transliterateDevanagariToLatin,
 } from "./voiceProfiles";
+import { getSelfEngineMode, shouldUseCloudApi } from "./selfEngineMode";
 
 export type VoicePlaybackStatus = "idle" | "loading" | "playing" | "paused";
 
@@ -55,6 +59,9 @@ interface PlayOptions {
   provider: VoiceProviderId;
   muted: boolean;
   streamingTts?: boolean;
+  explicitApi?: boolean;
+  preferWavOverStream?: boolean;
+  phoneticFallback?: string;
   onStatusChange?: (status: VoicePlaybackStatus) => void;
   onAmplitude?: (amp: number) => void;
   onProgress?: (info: { ratio: number; spokenCharIndex: number; textLength: number }) => void;
@@ -62,14 +69,68 @@ interface PlayOptions {
   onWarning?: (warning: string) => void;
   onError?: (message: string) => void;
   onDone?: () => void;
+  onMetrics?: (metrics: {
+    firstAudioMs: number;
+    totalMs?: number;
+    path: "stream" | "wav-chunked" | "browser-speech" | "formant" | "cache";
+    cacheHit?: boolean;
+  }) => void;
+}
+
+export interface SynthesizedTtsChunk {
+  audioBase64: string;
+  mimeType: string;
+  providerUsed?: string;
+  voicePreset?: string;
+  modelUsed?: string;
+  cacheHit?: boolean;
+  detectedLanguage?: string;
+  voiceModelTier?: string;
+}
+
+function base64ToBlobUrl(base64: string, mimeType: string): string {
+  const clean = base64.replace(/^data:[^;]+;base64,/i, "").trim();
+  const binary = atob(clean);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const blob = new Blob([bytes], { type: mimeType || "audio/wav" });
+  return URL.createObjectURL(blob);
+}
+
+function isAndroidDevice(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /android/i.test(navigator.userAgent || "");
+}
+
+function configureAudioElementForPlayback(
+  audio: HTMLAudioElement,
+  volume: number,
+  muted: boolean,
+  speed: number
+): void {
+  audio.preload = "auto";
+  (audio as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
+  audio.volume = muted ? 0 : Math.max(0, Math.min(1, volume));
+  audio.playbackRate = Math.max(0.65, Math.min(1.6, speed));
+  const pitchAware = audio as HTMLAudioElement & {
+    preservesPitch?: boolean;
+    mozPreservesPitch?: boolean;
+    webkitPreservesPitch?: boolean;
+  };
+  if ("preservesPitch" in pitchAware) pitchAware.preservesPitch = true;
+  if ("mozPreservesPitch" in pitchAware) pitchAware.mozPreservesPitch = true;
+  if ("webkitPreservesPitch" in pitchAware) pitchAware.webkitPreservesPitch = true;
 }
 
 const CHARACTER_CLAUSE_PAUSE_MS: Record<VoiceIdentityId, number> = {
-  aether: 165,
-  aeris: 145,
-  lyra: 155,
-  sera: 185,
-  orion: 230,
+  aether: 160,
+  aeris: 160,
+  lyra: 160,
+  sera: 160,
+  orion: 160,
 };
 
 interface AcousticSignature {
@@ -81,47 +142,21 @@ interface AcousticSignature {
   formantShift: number;
 }
 
+const UNIVERSAL_ACOUSTIC_SIGNATURE: AcousticSignature = {
+  lowFreq: 205,
+  lowGainDb: 0.6,
+  presenceFreq: 2700,
+  presenceGainDb: 0.9,
+  fundamentalHz: 202,
+  formantShift: 1.0,
+};
+
 const VOICE_ACOUSTIC_SIGNATURES: Record<VoiceIdentityId, AcousticSignature> = {
-  aether: {
-    lowFreq: 160,
-    lowGainDb: 3.0,
-    presenceFreq: 2300,
-    presenceGainDb: 2.0,
-    fundamentalHz: 126,
-    formantShift: 0.92,
-  },
-  aeris: {
-    lowFreq: 210,
-    lowGainDb: 0.8,
-    presenceFreq: 2800,
-    presenceGainDb: 2.6,
-    fundamentalHz: 214,
-    formantShift: 1.06,
-  },
-  lyra: {
-    lowFreq: 210,
-    lowGainDb: 2.0,
-    presenceFreq: 2500,
-    presenceGainDb: 1.5,
-    fundamentalHz: 215,
-    formantShift: 0.96,
-  },
-  sera: {
-    lowFreq: 290,
-    lowGainDb: -1.0,
-    presenceFreq: 3300,
-    presenceGainDb: 2.8,
-    fundamentalHz: 305,
-    formantShift: 1.18,
-  },
-  orion: {
-    lowFreq: 120,
-    lowGainDb: 4.8,
-    presenceFreq: 1950,
-    presenceGainDb: -1.5,
-    fundamentalHz: 96,
-    formantShift: 0.82,
-  },
+  aether: UNIVERSAL_ACOUSTIC_SIGNATURE,
+  aeris: UNIVERSAL_ACOUSTIC_SIGNATURE,
+  lyra: UNIVERSAL_ACOUSTIC_SIGNATURE,
+  sera: UNIVERSAL_ACOUSTIC_SIGNATURE,
+  orion: UNIVERSAL_ACOUSTIC_SIGNATURE,
 };
 
 class VoiceAudioController {
@@ -166,15 +201,9 @@ class VoiceAudioController {
   private speechSynthUnlocked = false;
   private cachedVoices: SpeechSynthesisVoice[] = [];
   private noticeListeners = new Set<(msg: string) => void>();
-  private ttsChunkCache = new Map<
-    string,
-    {
-      audioBase64: string;
-      mimeType: string;
-      providerUsed?: string;
-      voiceModelTier?: string;
-    }
-  >();
+  private activeBlobUrl: string | null = null;
+  private pausedByVisibility = false;
+  private ttsChunkCache = new Map<string, SynthesizedTtsChunk>();
   private pcmStreamCache = new Map<
     string,
     Array<{ pcmBase64: string; sampleRate: number }>
@@ -194,7 +223,33 @@ class VoiceAudioController {
         // Ignore browser voice warmup errors
       }
     }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", this.handleVisibilityChange);
+    }
   }
+
+  private handleVisibilityChange = () => {
+    if (typeof document === "undefined") return;
+    if (document.hidden) {
+      // Android Chrome often suspends audio when backgrounded; pause cleanly so state stays truthful.
+      if (this.audioEl && !this.audioEl.paused && !this.audioEl.ended) {
+        this.pausedByVisibility = true;
+        this.pause();
+      } else if (this.streamActive && !this.streamPaused) {
+        this.pausedByVisibility = true;
+        this.pause();
+      } else if (this.synthSpeaking && !this.synthPaused) {
+        this.pausedByVisibility = true;
+        this.pause();
+      }
+    } else if (this.pausedByVisibility) {
+      this.pausedByVisibility = false;
+      // Leave paused cleanly so user can tap Resume without unexpected autoplay block on Android.
+      if (this.audioCtx && this.audioCtx.state === "suspended") {
+        void this.audioCtx.resume().catch(() => {});
+      }
+    }
+  };
 
   private loadCloudCooldown(): number {
     if (typeof window === "undefined") return 0;
@@ -210,9 +265,20 @@ class VoiceAudioController {
     return 0;
   }
 
+  public clearCloudCooldown(): void {
+    this.cloudTtsCooldownUntil = 0;
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.removeItem(CLOUD_TTS_COOLDOWN_KEY);
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
   private setCloudCooldown(durationMs: number): void {
-    const next = Date.now() + durationMs;
-    if (next <= this.cloudTtsCooldownUntil) return;
+    const cappedMs = Math.max(4_000, Math.min(180_000, durationMs));
+    const next = Date.now() + cappedMs;
     this.cloudTtsCooldownUntil = next;
     if (typeof window !== "undefined") {
       try {
@@ -420,8 +486,18 @@ class VoiceAudioController {
       this.audioEl.onended = null;
       this.audioEl.onerror = null;
       this.audioEl.ontimeupdate = null;
+      this.audioEl.onpause = null;
+      this.audioEl.onplay = null;
       this.audioEl.src = "";
       this.audioEl = null;
+    }
+    if (this.activeBlobUrl) {
+      try {
+        URL.revokeObjectURL(this.activeBlobUrl);
+      } catch {
+        // Ignore
+      }
+      this.activeBlobUrl = null;
     }
   }
 
@@ -502,8 +578,16 @@ class VoiceAudioController {
       this.ttsAbortCtrl = null;
     }
     this.cleanupAudioNodes();
-    if ("speechSynthesis" in window && (this.synthSpeaking || window.speechSynthesis.speaking)) {
-      window.speechSynthesis.cancel();
+    if (
+      typeof window !== "undefined" &&
+      "speechSynthesis" in window &&
+      (this.synthSpeaking || window.speechSynthesis.speaking || window.speechSynthesis.pending)
+    ) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore cancel race on Android WebView
+      }
     }
     this.synthSpeaking = false;
     this.synthPaused = false;
@@ -558,6 +642,10 @@ class VoiceAudioController {
   }
 
   public resume() {
+    this.pausedByVisibility = false;
+    if (this.audioCtx && this.audioCtx.state === "suspended") {
+      void this.audioCtx.resume().catch(() => {});
+    }
     if (this.streamActive && this.streamPaused) {
       if (this.pcmStreamPlayer.resume()) {
         this.streamPaused = false;
@@ -569,9 +657,20 @@ class VoiceAudioController {
       }
     }
     if (this.audioEl && this.audioEl.paused) {
-      void this.audioEl.play();
-      this.startAnalyserLoop();
-      this.activeStatusCallback?.("playing");
+      const p = this.audioEl.play();
+      if (p && typeof p.then === "function") {
+        void p
+          .then(() => {
+            this.startAnalyserLoop();
+            this.activeStatusCallback?.("playing");
+          })
+          .catch(() => {
+            this.activeStatusCallback?.("paused");
+          });
+      } else {
+        this.startAnalyserLoop();
+        this.activeStatusCallback?.("playing");
+      }
     } else if (this.synthSpeaking && this.synthPaused && "speechSynthesis" in window) {
       window.speechSynthesis.resume();
       this.synthPaused = false;
@@ -702,14 +801,23 @@ class VoiceAudioController {
       return { voice: undefined, isGenderMatched: false, langMatched: false };
     }
 
-    const targetLang = lang.toLowerCase();
+    const targetLang = normalizeSpeechLangTag(lang).toLowerCase();
     const baseLang = targetLang.split("-")[0];
+    const normTag = (v: SpeechSynthesisVoice) => normalizeSpeechLangTag(v.lang).toLowerCase();
 
     // Match voices for the requested language first.
-    // For Marathi (mr), allow Hindi (hi) Devanagari voices if no dedicated mr voice is installed.
-    let langPool = pool.filter((v) => v.lang.toLowerCase().startsWith(baseLang));
-    if (langPool.length === 0 && baseLang === "mr") {
-      langPool = pool.filter((v) => v.lang.toLowerCase().startsWith("hi"));
+    // Normalize Android underscores (e.g. "mr_IN" -> "mr-in") before matching!
+    let langPool = pool.filter((v) => normTag(v).startsWith(baseLang));
+    const relatedFallbackLangs = getRelatedFallbackLanguages(targetLang).map((l) => l.toLowerCase());
+    if (langPool.length === 0 && relatedFallbackLangs.length > 0) {
+      for (const rel of relatedFallbackLangs) {
+        const relBase = rel.split("-")[0];
+        const found = pool.filter((v) => normTag(v).startsWith(relBase));
+        if (found.length > 0) {
+          langPool = found;
+          break;
+        }
+      }
     }
 
     // CRITICAL: Never pin an English voice onto Hindi/Marathi/Japanese/Korean/etc. text!
@@ -734,10 +842,10 @@ class VoiceAudioController {
 
     const scoreVoice = (v: SpeechSynthesisVoice): number => {
       let s = 0;
-      const vLang = v.lang.toLowerCase();
-      if (vLang === targetLang) s += 44;
-      else if (vLang.startsWith(baseLang)) s += 28;
-      else if (baseLang === "mr" && vLang.startsWith("hi")) s += 20;
+      const vLang = normTag(v);
+      if (vLang === targetLang) s += 48;
+      else if (vLang.startsWith(baseLang)) s += 32;
+      else if (relatedFallbackLangs.some((r) => vLang.startsWith(r.split("-")[0]))) s += 20;
       if (genderRegex.test(v.name)) s += 32;
       if (v.localService) {
         s += preferLocal ? 35 : 18;
@@ -809,26 +917,42 @@ class VoiceAudioController {
     muted?: boolean;
     speed?: number;
     voiceIdentity?: VoiceIdentityId;
+    onStatusChange?: (status: VoicePlaybackStatus) => void;
     onAmplitude?: (amp: number) => void;
+    onError?: (message: string) => void;
     onDone?: () => void;
   }): Promise<void> {
     this.stop(false);
     const seq = ++this.playSeq;
     this.currentVolume = opts.volume ?? 1;
     this.currentMuted = Boolean(opts.muted);
+    this.activeStatusCallback = opts.onStatusChange ?? null;
     this.activeAmpCallback = opts.onAmplitude ?? null;
     this.activeDoneCallback = opts.onDone ?? null;
+    this.pausedByVisibility = false;
 
     const mime = opts.mimeType || "audio/wav";
-    const audio = new Audio(`data:${mime};base64,${opts.audioBase64}`);
-    audio.volume = this.currentMuted ? 0 : this.currentVolume;
-    audio.playbackRate = Math.max(0.65, Math.min(1.6, opts.speed ?? 1));
+    const blobUrl = base64ToBlobUrl(opts.audioBase64, mime);
+    const audio = new Audio(blobUrl);
+    configureAudioElementForPlayback(
+      audio,
+      this.currentVolume,
+      this.currentMuted,
+      opts.speed ?? 1
+    );
+    this.activeBlobUrl = blobUrl;
     this.audioEl = audio;
+    opts.onStatusChange?.("loading");
 
     await this.attachAnalyser(audio, opts.voiceIdentity ?? "aeris");
+    if (seq !== this.playSeq) {
+      this.cleanupAudioNodes();
+      return;
+    }
     audio.onended = () => {
       if (seq !== this.playSeq) return;
       this.cleanupAudioNodes();
+      this.activeStatusCallback?.("idle");
       const done = this.activeDoneCallback;
       this.activeDoneCallback = null;
       done?.();
@@ -836,12 +960,143 @@ class VoiceAudioController {
     audio.onerror = () => {
       if (seq !== this.playSeq) return;
       this.cleanupAudioNodes();
+      this.activeStatusCallback?.("idle");
+      opts.onError?.("Could not decode or play generated audio.");
       const done = this.activeDoneCallback;
       this.activeDoneCallback = null;
       done?.();
     };
-    await audio.play();
-    this.startAnalyserLoop();
+    audio.onpause = () => {
+      if (seq !== this.playSeq || audio.ended) return;
+      this.stopMeters();
+      this.activeStatusCallback?.("paused");
+    };
+    audio.onplay = () => {
+      if (seq !== this.playSeq) return;
+      this.activeStatusCallback?.("playing");
+      this.startAnalyserLoop();
+    };
+    try {
+      await audio.play();
+      if (seq === this.playSeq) {
+        this.activeStatusCallback?.("playing");
+        this.startAnalyserLoop();
+      }
+    } catch (err) {
+      if (seq !== this.playSeq) return;
+      this.cleanupAudioNodes();
+      this.activeStatusCallback?.("idle");
+      opts.onError?.(
+        err instanceof Error ? err.message : "Audio playback was blocked or interrupted."
+      );
+      const done = this.activeDoneCallback;
+      this.activeDoneCallback = null;
+      done?.();
+    }
+  }
+
+  public async requestNeuralTtsAudio(params: {
+    text: string;
+    profile: VoiceProfileConfig;
+    language: string;
+    provider?: VoiceProviderId;
+    signal?: AbortSignal;
+    bypassCache?: boolean;
+  }): Promise<SynthesizedTtsChunk> {
+    const provider = params.provider ?? "auto";
+    const chunkCacheKey = [
+      params.profile.id,
+      provider,
+      params.profile.geminiVoiceOverride || "",
+      params.language,
+      params.profile.emotion,
+      params.profile.speed.toFixed(2),
+      params.profile.pitch.toFixed(2),
+      params.profile.customElevenLabsVoiceId || "",
+      params.text,
+    ].join("|");
+
+    if (!params.bypassCache) {
+      const cached = this.getFromLru(this.ttsChunkCache, chunkCacheKey);
+      if (cached) {
+        return { ...cached, cacheHit: true };
+      }
+    }
+
+    const resp = await fetch(apiUrl("/api/tts"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: params.signal,
+      body: JSON.stringify({
+        text: params.text,
+        voiceIdentity: params.profile.id,
+        provider,
+        language: params.language,
+        emotion: params.profile.emotion,
+        speed: params.profile.speed,
+        pitch: params.profile.pitch,
+        geminiVoiceOverride: params.profile.geminiVoiceOverride,
+        customElevenLabsVoiceId: params.profile.customElevenLabsVoiceId,
+        bypassCache: Boolean(params.bypassCache),
+      }),
+    });
+
+    const data = (await resp.json().catch(() => ({}))) as {
+      ok?: boolean;
+      error?: string;
+      reason?: string;
+      statusCode?: number;
+      retryAfterSeconds?: number;
+      audioBase64?: string;
+      mimeType?: string;
+      providerUsed?: string;
+      voicePreset?: string;
+      modelUsed?: string;
+      cacheHit?: boolean;
+      detectedLanguage?: string;
+      voiceModelTier?: string;
+    };
+
+    const retryHeader = Number(resp.headers.get("Retry-After") || 0);
+    const retrySec =
+      typeof data.retryAfterSeconds === "number" && data.retryAfterSeconds > 0
+        ? data.retryAfterSeconds
+        : Number.isFinite(retryHeader) && retryHeader > 0
+        ? retryHeader
+        : 0;
+
+    if (!resp.ok || data.ok === false || !data.audioBase64) {
+      const errMsg =
+        data.error ||
+        data.reason ||
+        `Selected provider unavailable (${resp.status}).`;
+      const isRateLimit =
+        resp.status === 429 ||
+        data.statusCode === 429 ||
+        /429|rate limit|quota/i.test(errMsg);
+      if (isRateLimit) {
+        this.setCloudCooldown(retrySec > 0 ? retrySec * 1000 : 25_000);
+      }
+      throw Object.assign(new Error(errMsg), {
+        statusCode: resp.status === 200 ? data.statusCode ?? (isRateLimit ? 429 : 502) : resp.status,
+        retryAfterSeconds: retrySec || undefined,
+      });
+    }
+
+    const result: SynthesizedTtsChunk = {
+      audioBase64: data.audioBase64,
+      mimeType: data.mimeType || "audio/wav",
+      providerUsed: data.providerUsed,
+      voicePreset: data.voicePreset,
+      modelUsed: data.modelUsed,
+      cacheHit: Boolean(data.cacheHit),
+      detectedLanguage: data.detectedLanguage,
+      voiceModelTier: data.voiceModelTier,
+    };
+    if (data.audioBase64.length <= 650_000) {
+      this.setInLru(this.ttsChunkCache, chunkCacheKey, result, 24);
+    }
+    return result;
   }
 
   private async attachAnalyser(
@@ -1031,13 +1286,51 @@ class VoiceAudioController {
 
     opts.onStatusChange?.("loading");
 
+    this.pausedByVisibility = false;
+    const engineMode = getSelfEngineMode();
     const speechLang = detectClientSpeechLanguage(cleaned, opts.profile.language);
     const verySlowOrOffline = isVerySlowOrOfflineNetwork();
     const slowLink = isSlowNetwork();
-    const skipCloudBecauseNetwork = opts.provider === "auto" && verySlowOrOffline;
+    const explicitNamedCloudProvider =
+      opts.provider === "gemini-tts" || opts.provider === "elevenlabs" || opts.provider === "openai-tts";
+    // When user taps explicit Play/Neural API in Voice Studio, don't let an old cooldown silently block them.
+    if (opts.explicitApi) {
+      this.clearCloudCooldown();
+    }
+    let allowCloudVoice =
+      engineMode === "local-only"
+        ? false
+        : explicitNamedCloudProvider ||
+          shouldUseCloudApi("voice", { explicitApi: opts.explicitApi, mode: engineMode });
+
+    // In local-first mode, only use device SpeechSynthesis when the device actually has a native
+    // voice matching the detected language. Otherwise automatically promote to Gemini neural TTS (Sulafat).
+    if (
+      !allowCloudVoice &&
+      engineMode !== "local-only" &&
+      opts.provider !== "browser-speech" &&
+      !verySlowOrOffline
+    ) {
+      const voicesNow = await this.getLoadedBrowserVoices();
+      const targetBase = speechLang.split("-")[0].toLowerCase();
+      const matchingLangVoices = voicesNow.filter((v) => {
+        const vl = normalizeSpeechLangTag(v.lang).toLowerCase();
+        return vl === speechLang.toLowerCase() || vl.startsWith(`${targetBase}-`) || vl === targetBase;
+      });
+      if (matchingLangVoices.length < 1) {
+        allowCloudVoice = true;
+      }
+    }
+
+    const skipCloudBecauseLocalFirst = !allowCloudVoice;
+    const skipCloudBecauseNetwork = allowCloudVoice && opts.provider === "auto" && verySlowOrOffline;
     const skipCloudBecauseCooldown =
-      opts.provider === "auto" && Date.now() < this.cloudTtsCooldownUntil;
-    const skipCloudAuto = skipCloudBecauseNetwork || skipCloudBecauseCooldown;
+      allowCloudVoice &&
+      !opts.explicitApi &&
+      opts.provider === "auto" &&
+      Date.now() < this.cloudTtsCooldownUntil;
+    const skipCloudAuto =
+      skipCloudBecauseLocalFirst || skipCloudBecauseNetwork || skipCloudBecauseCooldown;
     if (skipCloudBecauseNetwork) {
       this.emitNotice(
         `Low/offline network — speaking ${opts.profile.name} via offline voice.`,
@@ -1045,14 +1338,22 @@ class VoiceAudioController {
       );
     } else if (skipCloudBecauseCooldown) {
       this.emitNotice(
-        `Cloud TTS paused — speaking ${opts.profile.name} via local voice.`,
+        `Cloud TTS paused briefly after rate limit — speaking ${opts.profile.name} via local voice.`,
         opts.onWarning
       );
     }
 
-    // Low-latency PCM streaming TTS path (/api/tts/stream) with slow-network 16kHz mode, adaptive buffering & retry
+    // On Android or when preferWavOverStream / explicitApi is requested (e.g. Voice Studio previews),
+    // skip raw PCM WebAudio streaming and use cached RIFF WAV Blob playback via /api/tts for maximum reliability.
+    const preferWav =
+      Boolean(opts.preferWavOverStream) ||
+      Boolean(opts.explicitApi) ||
+      isAndroidDevice();
+
+    // Low-latency PCM streaming TTS path (/api/tts/stream) for desktop live chat only
     if (
       !skipCloudAuto &&
+      !preferWav &&
       opts.streamingTts !== false &&
       (opts.provider === "auto" || opts.provider === "gemini-tts")
     ) {
@@ -1061,6 +1362,7 @@ class VoiceAudioController {
       const maxAttempts = 1;
       const streamCacheKey = [
         opts.profile.id,
+        opts.profile.geminiVoiceOverride || "",
         speechLang,
         opts.profile.emotion,
         opts.profile.speed.toFixed(2),
@@ -1089,6 +1391,11 @@ class VoiceAudioController {
           this.streamActive = true;
           this.streamPaused = false;
           opts.onProviderUsed?.(`cached ${slowLink ? "16kHz" : "24kHz"} PCM (${opts.profile.name})`);
+          opts.onMetrics?.({
+            firstAudioMs: Math.max(0, Date.now() - this.playStartedAtMs),
+            path: "cache",
+            cacheHit: true,
+          });
           opts.onStatusChange?.("playing");
           this.startStreamProgressTick(seq);
           await new Promise<void>((resolve) => {
@@ -1130,7 +1437,7 @@ class VoiceAudioController {
             if (seq !== this.playSeq || streamAbort.signal.aborted) break;
           }
 
-          const streamTimeoutMs = slowLink ? 8000 : 11500;
+          const streamTimeoutMs = slowLink ? 10000 : 16500;
           const fetchTimeout = window.setTimeout(() => {
             if (!gotAudio && this.ttsAbortCtrl === streamAbort) {
               this.setCloudCooldown(slowLink ? 45_000 : 60_000);
@@ -1151,6 +1458,7 @@ class VoiceAudioController {
                   emotion: opts.profile.emotion,
                   speed: opts.profile.speed,
                   pitch: opts.profile.pitch,
+                  geminiVoiceOverride: opts.profile.geminiVoiceOverride,
                   quality: targetQuality,
                 }),
               });
@@ -1193,6 +1501,11 @@ class VoiceAudioController {
                       ? `streaming 16kHz PCM (${opts.profile.name}, slow-network)`
                       : `streaming 24kHz PCM (${opts.profile.name})`
                   );
+                  opts.onMetrics?.({
+                    firstAudioMs: Math.max(0, Date.now() - this.playStartedAtMs),
+                    path: "stream",
+                    cacheHit: false,
+                  });
                   opts.onStatusChange?.("playing");
                   this.startStreamProgressTick(seq);
                 }
@@ -1326,95 +1639,39 @@ class VoiceAudioController {
       if (seq !== this.playSeq) return;
     }
 
-    // Progressive chunked server neural TTS with lookahead prefetch, LRU cache & AbortController barge-in
+    // Progressive chunked server neural TTS with lookahead prefetch, LRU + disk cache, WAV Blob playback & AbortController barge-in
     const skipChunkedBecauseCooldown =
-      opts.provider === "auto" &&
-      (verySlowOrOffline || Date.now() < this.cloudTtsCooldownUntil);
+      skipCloudBecauseLocalFirst ||
+      (opts.provider === "auto" &&
+        (verySlowOrOffline ||
+          (!opts.explicitApi && Date.now() < this.cloudTtsCooldownUntil)));
     if (opts.provider !== "browser-speech" && !skipChunkedBecauseCooldown) {
       const abortCtrl = new AbortController();
       this.ttsAbortCtrl = abortCtrl;
-      const chunks = splitTextIntoTtsChunks(cleaned, 210);
+      const chunks = splitTextIntoProgressiveTtsChunks(cleaned, 190, 650);
 
-      type ChunkTtsResult = {
-        audioBase64: string;
-        mimeType: string;
-        providerUsed?: string;
-        voiceModelTier?: string;
-      };
-
-      const fetchTtsChunk = async (chunkText: string): Promise<ChunkTtsResult> => {
-        const chunkCacheKey = [
-          opts.profile.id,
-          opts.provider,
-          speechLang,
-          opts.profile.emotion,
-          opts.profile.speed.toFixed(2),
-          opts.profile.pitch.toFixed(2),
-          opts.profile.customElevenLabsVoiceId || "",
-          chunkText,
-        ].join("|");
-        const cached = this.getFromLru(this.ttsChunkCache, chunkCacheKey);
-        if (cached) {
-          return cached;
-        }
-        const chunkTimeoutMs = slowLink ? 9500 : 13000;
+      const fetchTtsChunk = async (chunkText: string): Promise<SynthesizedTtsChunk> => {
+        const chunkTimeoutMs = slowLink ? 18000 : 28000;
         const chunkTimeout = window.setTimeout(() => {
           if (this.ttsAbortCtrl === abortCtrl) {
-            this.setCloudCooldown(45_000);
             abortCtrl.abort();
           }
         }, chunkTimeoutMs);
-        let resp: Response;
         try {
-          resp = await fetch(apiUrl("/api/tts"), {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
+          return await this.requestNeuralTtsAudio({
+            text: chunkText,
+            profile: opts.profile,
+            language: speechLang,
+            provider: opts.provider,
             signal: abortCtrl.signal,
-            body: JSON.stringify({
-              text: chunkText,
-              voiceIdentity: opts.profile.id,
-              provider: opts.provider,
-              language: speechLang,
-              emotion: opts.profile.emotion,
-              speed: opts.profile.speed,
-              pitch: opts.profile.pitch,
-              customElevenLabsVoiceId: opts.profile.customElevenLabsVoiceId,
-            }),
           });
         } finally {
           window.clearTimeout(chunkTimeout);
         }
-        if (!resp.ok) {
-          const errJson = (await resp.json().catch(() => ({}))) as { error?: string };
-          const errMsg = errJson.error || `Selected provider unavailable (${resp.status}).`;
-          if (resp.status === 429 || /429|rate limit|quota/i.test(errMsg)) {
-            this.setCloudCooldown(180_000);
-          }
-          throw new Error(errMsg);
-        }
-        const data = (await resp.json()) as {
-          audioBase64?: string;
-          mimeType?: string;
-          providerUsed?: string;
-          voiceModelTier?: string;
-        };
-        if (!data.audioBase64) {
-          throw new Error("Empty audio payload returned from voice server.");
-        }
-        const result: ChunkTtsResult = {
-          audioBase64: data.audioBase64,
-          mimeType: data.mimeType || "audio/wav",
-          providerUsed: data.providerUsed,
-          voiceModelTier: data.voiceModelTier,
-        };
-        if (data.audioBase64.length <= 450_000) {
-          this.setInLru(this.ttsChunkCache, chunkCacheKey, result, 16);
-        }
-        return result;
       };
 
       try {
-        let nextChunkPromise: Promise<ChunkTtsResult> | null = fetchTtsChunk(chunks[0]);
+        let nextChunkPromise: Promise<SynthesizedTtsChunk> | null = fetchTtsChunk(chunks[0]);
         let completedChars = 0;
 
         for (let idx = 0; idx < chunks.length; idx++) {
@@ -1433,21 +1690,34 @@ class VoiceAudioController {
           }
 
           if (idx === 0) {
-            const tierNote =
-              chunkData.voiceModelTier === "custom-voice-model"
-                ? "custom voice model"
-                : chunkData.voiceModelTier === "similar-style"
-                ? "similar synthesized style"
-                : "neural voice";
-            opts.onProviderUsed?.(`${chunkData.providerUsed || "neural-tts"} (${tierNote})`);
+            const presetText = chunkData.voicePreset ? ` · ${chunkData.voicePreset}` : "";
+            const cacheText = chunkData.cacheHit ? " · cached" : "";
+            const langText = chunkData.detectedLanguage ? ` · ${chunkData.detectedLanguage}` : "";
+            opts.onProviderUsed?.(
+              `${chunkData.providerUsed || "neural-tts"}${presetText}${langText}${cacheText}`
+            );
+            opts.onMetrics?.({
+              firstAudioMs: Math.max(0, Date.now() - this.playStartedAtMs),
+              path: chunkData.cacheHit ? "cache" : "wav-chunked",
+              cacheHit: Boolean(chunkData.cacheHit),
+            });
             opts.onStatusChange?.("playing");
           }
 
           await new Promise<void>((resolve, reject) => {
-            const audio = new Audio(`data:${chunkData.mimeType};base64,${chunkData.audioBase64}`);
-            audio.volume = this.currentMuted ? 0 : this.currentVolume;
-            audio.playbackRate = Math.max(0.65, Math.min(1.6, opts.profile.speed));
+            const blobUrl = base64ToBlobUrl(
+              chunkData.audioBase64,
+              chunkData.mimeType || "audio/wav"
+            );
+            const audio = new Audio(blobUrl);
+            configureAudioElementForPlayback(
+              audio,
+              this.currentVolume,
+              this.currentMuted,
+              opts.profile.speed
+            );
             this.cleanupAudioNodes();
+            this.activeBlobUrl = blobUrl;
             this.audioEl = audio;
 
             const chunkStartChars = completedChars;
@@ -1481,6 +1751,18 @@ class VoiceAudioController {
             audio.onerror = () => {
               this.cleanupAudioNodes();
               reject(new Error("Audio playback stream encountered an error."));
+            };
+
+            audio.onpause = () => {
+              if (seq !== this.playSeq || audio.ended) return;
+              this.stopMeters();
+              this.activeStatusCallback?.("paused");
+            };
+
+            audio.onplay = () => {
+              if (seq !== this.playSeq) return;
+              this.activeStatusCallback?.("playing");
+              this.startAnalyserLoop();
             };
 
             void this.attachAnalyser(audio, opts.profile.id)
@@ -1518,11 +1800,10 @@ class VoiceAudioController {
           this.ttsAbortCtrl = null;
         }
         if (seq !== this.playSeq || abortCtrl.signal.aborted) return;
-        if (opts.provider !== "auto") {
-          opts.onWarning?.(
-            `${err instanceof Error ? err.message : "Voice API unavailable."} Switched gracefully to local voice fallback.`
-          );
-        }
+        const reason = err instanceof Error ? err.message : "Neural TTS unavailable.";
+        opts.onWarning?.(
+          `${reason} Falling back to local device voice (${opts.profile.name} may sound similar to other profiles on this device).`
+        );
       }
     }
 
@@ -1530,7 +1811,7 @@ class VoiceAudioController {
 
     // Graceful Browser SpeechSynthesis Fallback with natural clause pacing & character pause gaps
     if ("speechSynthesis" in window) {
-      const lang = speechLang;
+      const lang = normalizeSpeechLangTag(speechLang);
       const voices = await this.getLoadedBrowserVoices();
       if (seq !== this.playSeq) return;
 
@@ -1545,25 +1826,97 @@ class VoiceAudioController {
         opts.onWarning?.(picked.warning);
       }
 
+      // Build ordered Android/browser fallback attempts:
+      // 1) Exact requested lang (e.g. mr-IN) with picked voice (or auto)
+      // 2) Related script language (e.g. mr-IN -> hi-IN) — huge fix on Indian Android phones!
+      // 3) Phonetic Devanagari->Latin via en-IN/en-US if device has ZERO matching OS voice packs
+      const isDevanagariScript =
+        lang.toLowerCase().startsWith("hi") ||
+        lang.toLowerCase().startsWith("mr") ||
+        /[\u0900-\u097F]/.test(cleaned);
+      const isEnglishTarget = lang.toLowerCase().startsWith("en");
+      // Strictly ONLY allow phonetic transliteration fallback for Devanagari (hi-IN/mr-IN)
+      // when explicitly missing — NEVER silently speak Japanese/Korean/Chinese via English!
+      const allowPhoneticFallback = isDevanagariScript && !isEnglishTarget;
+      const relatedLangs = getRelatedFallbackLanguages(lang);
+      const fallbackLangQueue: string[] = [...relatedLangs];
+      let usedPhoneticFallback = false;
+      let activeLang = picked.voice ? normalizeSpeechLangTag(picked.voice.lang) : lang;
+      let activeVoice: SpeechSynthesisVoice | undefined = picked.voice;
+
+      const hasExactOrRelatedVoice = voices.some((v) => {
+        const vl = normalizeSpeechLangTag(v.lang).toLowerCase();
+        const targetBase = lang.split("-")[0].toLowerCase();
+        return (
+          vl === lang.toLowerCase() ||
+          vl.startsWith(`${targetBase}-`) ||
+          vl === targetBase ||
+          relatedLangs.some((r) => {
+            const rb = r.split("-")[0].toLowerCase();
+            return vl === r.toLowerCase() || vl.startsWith(`${rb}-`) || vl === rb;
+          })
+        );
+      });
+
+      let spokenSnippet = cleaned.slice(0, 1800);
+      if (!hasExactOrRelatedVoice && !isEnglishTarget && !allowPhoneticFallback) {
+        opts.onError?.(
+          `No ${lang} voice is installed on this device. Install ${lang} in Android Settings → System → Languages → Text-to-speech, or configure a Neural API key (Gemini / OpenAI / ElevenLabs) for native ${lang} speech. (Refusing to read ${lang} with an English voice.)`
+        );
+        opts.onStatusChange?.("idle");
+        opts.onDone?.();
+        return;
+      }
+
+      if (!hasExactOrRelatedVoice && allowPhoneticFallback) {
+        const enVoice = this.pickBrowserVoice(
+          voices,
+          "en-IN",
+          opts.profile.voiceType,
+          opts.profile.name,
+          { voiceId: opts.profile.id }
+        ).voice;
+        spokenSnippet = (opts.phoneticFallback || transliterateDevanagariToLatin(spokenSnippet)).slice(0, 1800);
+        activeLang = enVoice ? normalizeSpeechLangTag(enVoice.lang) : "en-IN";
+        activeVoice = enVoice;
+        usedPhoneticFallback = true;
+        opts.onWarning?.(
+          `No ${lang} voice installed on this device — speaking phonetic pronunciation via ${activeLang}. Install ${lang} in Android Text-to-speech settings or add a Neural TTS API key for native ${lang} audio.`
+        );
+      } else if (!picked.langMatched && !isEnglishTarget) {
+        if (allowPhoneticFallback) {
+          opts.onWarning?.(
+            `This device has no native ${lang} voice pack installed — trying closest compatible voice (${activeLang}).`
+          );
+        } else {
+          // Ensure we never bind an unrelated English voice to Japanese/Korean/etc.
+          activeLang = lang;
+          activeVoice = undefined;
+        }
+      }
+
       if (voices.length > 0) {
-        const spokenSnippet = cleaned.slice(0, 1800);
-        const clauses = splitTextIntoNaturalClauses(spokenSnippet);
+        let clauses = splitTextIntoNaturalClauses(spokenSnippet);
         const pauseMs = CHARACTER_CLAUSE_PAUSE_MS[opts.profile.id] ?? 150;
 
         this.synthSpeaking = true;
         this.synthPaused = false;
-        opts.onProviderUsed?.(`browser-speech (${opts.profile.name} · ${lang})`);
+        opts.onProviderUsed?.(
+          usedPhoneticFallback
+            ? `browser-speech phonetic (${opts.profile.name} · ${lang} → ${activeLang})`
+            : `browser-speech (${opts.profile.name} · ${activeLang})`
+        );
         opts.onStatusChange?.("playing");
         this.startSpeechSynthCadenceLoop();
 
         let clauseIndex = 0;
         let charsSoFar = 0;
-        let activeVoice: SpeechSynthesisVoice | undefined = picked.voice;
-        let triedLocalVoiceFallback = Boolean(picked.voice?.localService);
+        let triedLocalVoiceFallback = Boolean(activeVoice?.localService);
         let triedDefaultEngineFallback = false;
+        let triedNeutralProsodyFallback = false;
+        const triedFallbackLangs = new Set<string>([activeLang.toLowerCase()]);
 
         // Compute unmistakably distinct character pitch & pace for browser-speech
-        // (especially crucial on Android phones where hi-IN/ja-JP expose a single shared OS voice).
         const userRate = Math.max(0.68, Math.min(1.45, opts.profile.speed));
         const userPitch = Math.max(0.6, Math.min(1.45, opts.profile.pitch));
         const sharedFemaleFallback =
@@ -1608,7 +1961,7 @@ class VoiceAudioController {
 
           const clause = clauses[clauseIndex];
           const utter = new SpeechSynthesisUtterance(clause);
-          utter.lang = lang;
+          utter.lang = activeLang;
           const baseRate = charRate;
           const basePitch = charPitch;
           utter.rate = baseRate;
@@ -1663,7 +2016,7 @@ class VoiceAudioController {
               window.clearTimeout(this.synthWatchdogTimer);
               this.synthWatchdogTimer = null;
             }
-            const errType = (ev as SpeechSynthesisErrorEvent)?.error;
+            const errType = String((ev as SpeechSynthesisErrorEvent)?.error || "unknown");
             if (errType === "canceled" || errType === "interrupted") {
               this.synthSpeaking = false;
               this.synthPaused = false;
@@ -1674,31 +2027,95 @@ class VoiceAudioController {
               done?.();
               return;
             }
+            // Retry 1: Try another installed local voice strictly within the current language
             if (!triedLocalVoiceFallback) {
               triedLocalVoiceFallback = true;
               const localAlt = this.pickBrowserVoice(
                 voices,
-                lang,
+                activeLang,
                 opts.profile.voiceType,
                 opts.profile.name,
                 { localOnly: true, preferLocal: true, voiceId: opts.profile.id }
-              ).voice;
-              if (localAlt && localAlt !== activeVoice) {
-                activeVoice = localAlt;
-                speakNextClause();
+              );
+              if (localAlt.langMatched && localAlt.voice && localAlt.voice !== activeVoice) {
+                activeVoice = localAlt.voice;
+                window.setTimeout(speakNextClause, 45);
                 return;
               }
             }
-            if (!triedDefaultEngineFallback) {
+            // Retry 2: Clear pinned voice and let OS TTS route strictly via utter.lang
+            if (!triedDefaultEngineFallback && activeVoice) {
               triedDefaultEngineFallback = true;
               activeVoice = undefined;
-              speakNextClause();
+              window.setTimeout(speakNextClause, 45);
               return;
             }
-            this.emitNotice(
-              `Tap screen or Speaker once to allow ${opts.profile.name} audio.`,
-              opts.onWarning
-            );
+            // Retry 3: Android TTS sometimes rejects extreme pitch/rate (<0.75) on ja-JP/ko-KR — retry neutral 1.0/1.0
+            if (!triedNeutralProsodyFallback && (Math.abs(charPitch - 1.0) > 0.08 || Math.abs(charRate - 1.0) > 0.08)) {
+              triedNeutralProsodyFallback = true;
+              charPitch = 1.0;
+              charRate = 1.0;
+              window.setTimeout(speakNextClause, 55);
+              return;
+            }
+            // Retry 4: Switch to related script language (ONLY e.g. mr-IN -> hi-IN for Devanagari)
+            while (fallbackLangQueue.length > 0) {
+              const nextLang = fallbackLangQueue.shift()!;
+              if (triedFallbackLangs.has(nextLang.toLowerCase())) continue;
+              triedFallbackLangs.add(nextLang.toLowerCase());
+              const nextPick = this.pickBrowserVoice(
+                voices,
+                nextLang,
+                opts.profile.voiceType,
+                opts.profile.name,
+                { voiceId: opts.profile.id }
+              );
+              if (!nextPick.langMatched) continue;
+              activeLang = nextPick.voice ? normalizeSpeechLangTag(nextPick.voice.lang) : nextLang;
+              activeVoice = nextPick.voice;
+              triedDefaultEngineFallback = false;
+              opts.onWarning?.(
+                `No working ${lang} voice on this device — switching to compatible ${activeLang} voice.`
+              );
+              opts.onProviderUsed?.(`browser-speech (${opts.profile.name} · ${activeLang})`);
+              window.setTimeout(speakNextClause, 60);
+              return;
+            }
+            // Retry 5: Phonetic Devanagari->Latin ONLY for Hindi/Marathi — NEVER for Japanese/Korean/Chinese!
+            if (!usedPhoneticFallback && allowPhoneticFallback && !activeLang.toLowerCase().startsWith("en")) {
+              usedPhoneticFallback = true;
+              const enPick = this.pickBrowserVoice(
+                voices,
+                "en-IN",
+                opts.profile.voiceType,
+                opts.profile.name,
+                { voiceId: opts.profile.id }
+              );
+              activeLang = enPick.voice ? normalizeSpeechLangTag(enPick.voice.lang) : "en-IN";
+              activeVoice = enPick.voice;
+              spokenSnippet = (opts.phoneticFallback || transliterateDevanagariToLatin(cleaned)).slice(0, 1800);
+              clauses = splitTextIntoNaturalClauses(spokenSnippet);
+              clauseIndex = 0;
+              charsSoFar = 0;
+              opts.onWarning?.(
+                `Device lacked ${lang} speech data (${errType}) — speaking phonetic pronunciation via ${activeLang}. Install ${lang} in Android TTS settings or connect a Neural API key for native voice.`
+              );
+              opts.onProviderUsed?.(
+                `browser-speech phonetic (${opts.profile.name} · ${lang} → ${activeLang})`
+              );
+              window.setTimeout(speakNextClause, 65);
+              return;
+            }
+            // Honest error reporting — never blame autoplay and never fake Japanese/Korean with English!
+            if (errType === "not-allowed") {
+              this.emitNotice(
+                `Tap screen or Speaker once to allow ${opts.profile.name} audio.`,
+                opts.onWarning
+              );
+            } else {
+              const msg = `No playable native ${lang} voice on this device (${errType}). Install ${lang} voice data in Android Settings → System → Languages → Text-to-speech, or configure a Gemini / OpenAI / ElevenLabs API key for real neural ${lang} voices.`;
+              opts.onError?.(msg);
+            }
             this.synthSpeaking = false;
             this.synthPaused = false;
             this.stopMeters();
@@ -1722,7 +2139,8 @@ class VoiceAudioController {
           window.speechSynthesis.speak(utter);
         };
 
-        speakNextClause();
+        // Brief delay prevents Android Chromium's cancel()->speak() silent drop race
+        window.setTimeout(speakNextClause, 55);
         return;
       }
     }
@@ -1742,6 +2160,7 @@ class VoiceAudioController {
     url: string;
     volume?: number;
     muted?: boolean;
+    playbackRate?: number;
     voiceIdentity?: VoiceIdentityId;
     onStatusChange?: (status: VoicePlaybackStatus) => void;
     onAmplitude?: (amp: number) => void;
@@ -1795,7 +2214,14 @@ class VoiceAudioController {
       if (seq !== this.playSeq) return;
       objectUrl = URL.createObjectURL(blob);
       const audio = new Audio(objectUrl);
-      audio.volume = this.currentMuted ? 0 : this.currentVolume;
+      configureAudioElementForPlayback(
+        audio,
+        this.currentVolume,
+        this.currentMuted,
+        typeof opts.playbackRate === "number" && Number.isFinite(opts.playbackRate)
+          ? opts.playbackRate
+          : 1
+      );
       this.cleanupAudioNodes();
       this.audioEl = audio;
 
@@ -1804,6 +2230,18 @@ class VoiceAudioController {
         cleanupObjectUrl();
         return;
       }
+
+      audio.onpause = () => {
+        if (seq !== this.playSeq || audio.ended) return;
+        this.stopMeters();
+        this.activeStatusCallback?.("paused");
+      };
+
+      audio.onplay = () => {
+        if (seq !== this.playSeq) return;
+        this.activeStatusCallback?.("playing");
+        this.startAnalyserLoop();
+      };
 
       audio.onended = () => {
         cleanupObjectUrl();

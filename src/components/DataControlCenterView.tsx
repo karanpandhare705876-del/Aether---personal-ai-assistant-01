@@ -25,6 +25,8 @@ import {
 import type { FirebaseUser } from "../firebase";
 import type { HybridSyncStatus } from "../utils/hybridSync";
 import { authFetch } from "../utils/apiClient";
+import { KnowledgeLibraryManagerPanel } from "./KnowledgeLibraryManagerPanel";
+import { SourceExportMenu } from "./SourceExportMenu";
 import {
   AetherMemoryPreferences,
   ChatConversation,
@@ -95,7 +97,7 @@ export const DataControlCenterView: React.FC<DataControlCenterViewProps> = ({
   onToggleAutoSync,
   onClearCloudBackup,
 }) => {
-  const [tab, setTab] = useState<"profile" | "data" | "feedback">("profile");
+  const [tab, setTab] = useState<"profile" | "data" | "knowledge" | "feedback">("profile");
   const [searchQuery, setSearchQuery] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [newNote, setNewNote] = useState("");
@@ -347,6 +349,7 @@ export const DataControlCenterView: React.FC<DataControlCenterViewProps> = ({
               [
                 { id: "profile", label: "Profile & Privacy" },
                 { id: "data", label: "Data Records" },
+                { id: "knowledge", label: "Knowledge Library" },
                 { id: "feedback", label: `Feedback (${feedbackEntries.length})` },
               ] as const
             ).map((item) => (
@@ -545,14 +548,7 @@ export const DataControlCenterView: React.FC<DataControlCenterViewProps> = ({
                     <span>Export Safe Backup</span>
                   </button>
 
-                  <a
-                    href="/api/system/export-github.zip"
-                    download="aether-github-source.zip"
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-neutral-800 bg-black px-3.5 py-2 text-xs font-medium text-white hover:border-neutral-600 cursor-pointer"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    <span>Export GitHub Source ZIP</span>
-                  </a>
+                  <SourceExportMenu label="Export Source (ZIP / APK)" />
 
                   <label className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-neutral-800 bg-black px-3.5 py-2 text-xs font-medium text-white hover:border-neutral-600 cursor-pointer">
                     <Upload className="h-3.5 w-3.5" />
@@ -1303,6 +1299,8 @@ export const DataControlCenterView: React.FC<DataControlCenterViewProps> = ({
             </section>
           </div>
         )}
+
+        {tab === "knowledge" && <KnowledgeLibraryManagerPanel />}
       </div>
     </div>
   );

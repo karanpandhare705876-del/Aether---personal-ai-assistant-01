@@ -5,9 +5,11 @@ import vm from "node:vm";
 import zlib from "node:zlib";
 import JSZip from "jszip";
 import {
+  batchUpsertDbKnowledgeEntriesWithChunks,
   deleteDbKnowledgeEntry,
+  getDatabasePath,
   getDbKnowledgeEntryWithChunks,
-  listAllDbKnowledgeChunks,
+  listDbKnowledgeChunksForEntryIds,
   listDbKnowledgeEntries,
   listDbLearningJobs,
   listOpenDatasets,
@@ -19,6 +21,7 @@ import {
   type DbKnowledgeEntryRow,
   type DbLearningJobRow,
 } from "./database.ts";
+import { EXPANDED_KNOWLEDGE_LIBRARY } from "./knowledgeLibrary/index.ts";
 import {
   isRefusalOrLowQualityBoilerplate,
   stripLicenseMetadataFromContent,
@@ -586,7 +589,199 @@ const SEED_KNOWLEDGE: UniversalKnowledgeEntry[] = [
     citation: "AETHER Verified Knowledge Entry · Debugging Patterns",
     tags: ["debugging", "cors", "enoent", "eaddrinuse", "error", "async", "bug", "fix"],
   }),
+  makeSeedEntry({
+    id: "uk-ai-rag-finetuning-lora",
+    title: "AI Fundamentals: LLMs, RAG, Embeddings, Fine-Tuning & LoRA Explained",
+    domain: "Technology & Computing",
+    sourceKind: "documentation",
+    level: "basic",
+    content:
+      "Large Language Models (LLMs) predict tokens using learned neural weights. RAG (Retrieval-Augmented Generation) splits custom documents into chunks, indexes them with keyword search (FTS5) and vector embeddings, and feeds matching passages into the prompt at answer time—ideal for fresh, editable knowledge without retraining. Fine-tuning updates model weights to adapt style, format, or narrow behavior; LoRA (Low-Rank Adaptation) trains small adapter matrices efficiently on a GPU and can be exported/imported as JSONL bundles.",
+    citation: "AETHER Original Clean-Room Knowledge · AI & ML Foundations",
+    tags: ["ai", "llm", "rag", "embeddings", "fine-tuning", "lora", "training", "dataset", "jsonl", "hindi", "hinglish"],
+  }),
+  makeSeedEntry({
+    id: "uk-python-practical-essentials",
+    title: "Python Essentials: Data Structures, Functions, Files, Errors & Virtual Environments",
+    domain: "Programming & Software Engineering",
+    sourceKind: "documentation",
+    level: "basic",
+    content:
+      "Core Python fluency centers on lists (ordered mutable sequences), dicts (key-value maps), sets (unique membership), tuples (immutable records), list comprehensions, clean functions with default arguments, context managers (with open(...)) for safe file I/O, try/except error handling, and virtual environments (python -m venv .venv) to isolate dependencies per project.",
+    citation: "AETHER Original Clean-Room Knowledge · Python Foundations",
+    tags: ["python", "list", "dict", "function", "venv", "pip", "coding", "beginner"],
+  }),
+  makeSeedEntry({
+    id: "uk-javascript-react-essentials",
+    title: "JavaScript & React Essentials: Async/Await, Components, State & Hooks",
+    domain: "Programming & Software Engineering",
+    sourceKind: "documentation",
+    level: "intermediate",
+    content:
+      "Modern JavaScript uses const/let, arrow functions, destructuring, array map/filter/reduce, and async/await with try/catch for network calls. React structures UI into reusable functional components driven by props and state: useState stores local UI state, useEffect synchronizes with external systems (with cleanup functions), useMemo caches derived values, and keys uniquely identify list items for reliable reconciliation.",
+    citation: "AETHER Original Clean-Room Knowledge · JS & React Foundations",
+    tags: ["javascript", "react", "hooks", "usestate", "useeffect", "async", "await", "frontend", "web"],
+  }),
+  makeSeedEntry({
+    id: "uk-rest-apis-http-auth",
+    title: "REST APIs, HTTP Status Codes, JSON & Authentication Basics",
+    domain: "Programming & Software Engineering",
+    sourceKind: "documentation",
+    level: "intermediate",
+    content:
+      "REST APIs expose resources over HTTP verbs: GET (read), POST (create/action), PUT/PATCH (update), DELETE (remove). Key status codes: 200 OK, 201 Created, 400 Bad Request (validation error), 401 Unauthorized (missing/invalid auth), 403 Forbidden (insufficient permission), 404 Not Found, 429 Too Many Requests, and 500 Internal Server Error. Validate request bodies strictly, store secrets in server-side environment variables, and verify authentication and ownership checks on every protected route.",
+    citation: "AETHER Original Clean-Room Knowledge · Backend & API Design",
+    tags: ["api", "rest", "http", "status code", "json", "auth", "backend", "express", "security"],
+  }),
+  makeSeedEntry({
+    id: "uk-git-github-workflow",
+    title: "Git & GitHub Daily Workflow: Commits, Branches, Pull Requests & Conflicts",
+    domain: "Programming & Software Engineering",
+    sourceKind: "documentation",
+    level: "basic",
+    content:
+      "A reliable Git workflow keeps history clean: check status with git status, stage intentional changes with git add, write concise commits with git commit -m, isolate features on branches (git checkout -b feature/name), pull upstream updates before merging, and open Pull Requests for review. Never commit .env secrets, API keys, or large binaries; add them to .gitignore. Resolve merge conflicts by inspecting both sides, keeping intended logic, running tests, and committing the resolution.",
+    citation: "AETHER Original Clean-Room Knowledge · Version Control",
+    tags: ["git", "github", "commit", "branch", "merge", "conflict", "gitignore", "pull request"],
+  }),
+  makeSeedEntry({
+    id: "uk-sql-database-design",
+    title: "SQL & Database Design: Normalization, Primary Keys, Indexes, FTS5 & Backups",
+    domain: "Technology & Computing",
+    sourceKind: "documentation",
+    level: "intermediate",
+    content:
+      "Design relational schemas with explicit primary keys, foreign key relationships, timestamps, and parameterized queries (never string-concatenate user input to prevent SQL injection). Add indexes on frequently filtered or joined columns to speed up reads. SQLite with WAL mode handles local concurrent reads efficiently, FTS5 enables fast full-text keyword search, and scheduled backups protect against accidental loss or container resets.",
+    citation: "AETHER Original Clean-Room Knowledge · Database Engineering",
+    tags: ["sql", "database", "sqlite", "fts5", "index", "backup", "schema", "injection"],
+  }),
+  makeSeedEntry({
+    id: "uk-linux-terminal-basics",
+    title: "Linux & Terminal Productivity: Files, Search, Networking & Process Inspection",
+    domain: "Technology & Computing",
+    sourceKind: "documentation",
+    level: "basic",
+    content:
+      "Essential CLI commands accelerate engineering: ls -la lists files and permissions, pwd prints the working directory, grep -rn searches text recursively, find locates files by name or size, curl -i tests HTTP responses and headers, df -h checks free disk space, and tail -n inspects recent logs. Quote paths with spaces and double-check destructive commands like rm -rf before executing.",
+    citation: "AETHER Original Clean-Room Knowledge · Command Line Basics",
+    tags: ["linux", "terminal", "bash", "cli", "grep", "curl", "logs", "disk"],
+  }),
+  makeSeedEntry({
+    id: "uk-personal-finance-budgeting",
+    title: "Personal Finance Basics: 50/30/20 Rule, Emergency Fund, Compounding & Diversification",
+    domain: "Finance & Business",
+    sourceKind: "book",
+    level: "basic",
+    content:
+      "Practical personal finance starts with tracking income and expenses (e.g., 50% needs, 30% wants, 20% savings/debt payoff), building an emergency fund covering 3-6 months of essential costs in liquid safe instruments, and avoiding high-interest consumer debt. Long-term investing leverages compound growth over time (A = P(1+r)^n), regular SIP-style investing to reduce timing risk, and diversification across asset classes aligned with risk tolerance. Educational reference only, not licensed financial advice.",
+    citation: "AETHER Original Clean-Room Knowledge · Personal Finance",
+    tags: ["finance", "budget", "saving", "emergency fund", "compounding", "sip", "investing", "money", "hindi"],
+  }),
+  makeSeedEntry({
+    id: "uk-study-active-recall-retention",
+    title: "Effective Learning & Memory: Active Recall, Spaced Repetition & Feynman Technique",
+    domain: "Education & Cognitive Skills",
+    sourceKind: "book",
+    level: "basic",
+    content:
+      "Passive re-reading creates familiarity without durable recall. Higher-retention study combines: (1) Active Recall—testing yourself without looking at notes; (2) Spaced Repetition—reviewing concepts at expanding intervals (day 1, 3, 7, 21); (3) Feynman Technique—explaining a concept in plain everyday words to expose gaps; and (4) Focused sessions (25-50 min work + 5-10 min break) with one topic at a time.",
+    citation: "AETHER Original Clean-Room Knowledge · Learning Science",
+    tags: ["study", "learning", "memory", "active recall", "spaced repetition", "feynman", "pomodoro", "exam"],
+  }),
+  makeSeedEntry({
+    id: "uk-productivity-goal-planning",
+    title: "Goal Planning & Execution: SMART Goals, Eisenhower Matrix & Time Blocking",
+    domain: "Productivity & Strategy",
+    sourceKind: "book",
+    level: "basic",
+    content:
+      "Turn big ambitions into daily execution using SMART goals (Specific, Measurable, Achievable, Relevant, Time-bound). Prioritize tasks with the Eisenhower Matrix: Urgent+Important (do now), Not-Urgent+Important (schedule deep work), Urgent+Not-Important (delegate/minimize), Neither (eliminate). Protect energy by time-blocking the top 1-3 daily priorities first and running a 10-minute weekly review.",
+    citation: "AETHER Original Clean-Room Knowledge · Productivity Systems",
+    tags: ["productivity", "goals", "smart", "planning", "eisenhower", "time blocking", "focus", "habits"],
+  }),
+  makeSeedEntry({
+    id: "uk-career-resume-interview-prep",
+    title: "Career, Portfolio & Interview Prep: STAR Method & Practical Project Proof",
+    domain: "Career & Communication",
+    sourceKind: "book",
+    level: "basic",
+    content:
+      "Strong resumes and portfolios highlight measurable outcomes, real working demos, and concise bullet points (action verb + what you built + concrete impact). In behavioral interviews, structure stories with STAR: Situation (context), Task (your goal), Action (specific steps you took), Result (quantified outcome and lesson learned). In technical interviews, clarify constraints first, outline your approach aloud, test edge cases, and keep solutions clean.",
+    citation: "AETHER Original Clean-Room Knowledge · Career Readiness",
+    tags: ["career", "resume", "interview", "star", "portfolio", "job", "projects", "skills"],
+  }),
+  makeSeedEntry({
+    id: "uk-business-freelancing-mvp",
+    title: "Digital Products, Freelancing & MVP Basics: Validation, Pricing & Scope",
+    domain: "Finance & Business",
+    sourceKind: "book",
+    level: "intermediate",
+    content:
+      "Before building a large product, validate the problem by talking to target users and shipping a Minimal Viable Product (MVP) that solves one painful job well. In freelancing, define deliverables, timeline, revisions, and payment milestones in writing to avoid scope creep. Track unit economics—acquisition cost, delivery time/cost, and retention—so pricing remains sustainable and profitable.",
+    citation: "AETHER Original Clean-Room Knowledge · Entrepreneurship",
+    tags: ["business", "startup", "mvp", "freelancing", "pricing", "product", "scope", "clients"],
+  }),
+  makeSeedEntry({
+    id: "uk-cybersecurity-privacy-hygiene",
+    title: "Cybersecurity & Privacy Hygiene: 2FA, Phishing Defense & Secret Management",
+    domain: "Technology & Computing",
+    sourceKind: "documentation",
+    level: "basic",
+    content:
+      "Everyday security prevents most breaches: use unique long passwords in a password manager, enable app-based or hardware 2FA, verify sender domains before clicking links or sharing OTPs (phishing defense), keep OS/browsers updated, apply least-privilege permissions to apps and API tokens, and store API keys strictly in server-side secrets or environment variables rather than client-side code or public GitHub repos.",
+    citation: "AETHER Original Clean-Room Knowledge · Security Hygiene",
+    tags: ["security", "cybersecurity", "privacy", "2fa", "phishing", "password", "api key", "safety"],
+  }),
+  makeSeedEntry({
+    id: "uk-wellness-sleep-focus-habits",
+    title: "Everyday Focus & Desk Ergonomics: Sleep Consistency, Breaks & Hydration",
+    domain: "General Knowledge & Lifestyle",
+    sourceKind: "book",
+    level: "basic",
+    content:
+      "Sustained mental clarity depends on consistent sleep/wake times, morning daylight exposure, regular hydration, screen breaks (e.g., 20-20-20 eye rule: every 20 minutes look 20 feet away for 20 seconds), upright neutral posture with screen at eye level, and short walks between deep work blocks. General wellness reference only, not medical advice.",
+    citation: "AETHER Original Clean-Room Knowledge · Daily Habits",
+    tags: ["health", "sleep", "focus", "ergonomics", "hydration", "breaks", "routine", "wellness"],
+  }),
+  makeSeedEntry({
+    id: "uk-communication-hinglish-clarity",
+    title: "Clear Communication & Hinglish Response Style: BLUF, Tone & Empathy",
+    domain: "Languages, Humanities & Arts",
+    sourceKind: "book",
+    level: "basic",
+    content:
+      "Effective communication uses BLUF (Bottom Line Up Front)—answer directly first, then give clear steps or examples. Match the user's language and tone naturally: warm conversational Hinglish for everyday chat, structured step-by-step explanations for beginners, and crisp technical precision for engineering tasks. Be honest about uncertainty, avoid robotic filler, and confirm understanding when topics are complex.",
+    citation: "AETHER Original Clean-Room Knowledge · Communication Craft",
+    tags: ["communication", "hinglish", "hindi", "clarity", "bluf", "writing", "teaching", "tone"],
+  }),
 ];
+
+// Merge the structured clean-room expanded knowledge library (deduplicated by id and contentHash)
+const BASE_SEED_IDS = new Set(SEED_KNOWLEDGE.map((e) => e.id));
+const BASE_SEED_HASHES = new Set(SEED_KNOWLEDGE.map((e) => e.contentHash));
+for (const item of EXPANDED_KNOWLEDGE_LIBRARY) {
+  if (BASE_SEED_IDS.has(item.id) || BASE_SEED_HASHES.has(item.contentHash)) continue;
+  BASE_SEED_IDS.add(item.id);
+  BASE_SEED_HASHES.add(item.contentHash);
+  SEED_KNOWLEDGE.push({
+    id: item.id,
+    title: item.title,
+    domain: item.domain,
+    sourceKind: item.sourceKind,
+    level: item.level,
+    content: item.content,
+    citation: item.citation,
+    language: item.language,
+    contentType: item.contentType,
+    tags: item.tags,
+    contentHash: item.contentHash,
+    version: item.version,
+    verified: item.verified,
+    history: item.history,
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+  });
+}
 
 const SEED_DOMAINS: UniversalDomainRecord[] = [
   {
@@ -1111,9 +1306,13 @@ function hydrateInitialKnowledge(): UniversalKnowledgeEntry[] {
     }
   }
   const merged = mergeSeedKnowledge([...byId.values()]);
-  // Backfill any entries missing from SQLite chunks/rows
+  // Backfill any entries missing from SQLite chunks/rows inside one fast transaction
   try {
     const dbIds = new Set(dbEntries.map((d) => d.id));
+    const batchItems: Array<{
+      entry: DbKnowledgeEntryRow;
+      chunks: Array<Omit<DbKnowledgeChunkRow, "entryId">>;
+    }> = [];
     for (const entry of merged) {
       if (!dbIds.has(entry.id) || (entry.chunkCount ?? 0) === 0) {
         const chunks = buildSyncChunksForEntry(entry);
@@ -1121,8 +1320,14 @@ function hydrateInitialKnowledge(): UniversalKnowledgeEntry[] {
         entry.embeddingModel = entry.embeddingModel || "offline-hash-v1";
         entry.language = entry.language || detectKnowledgeLanguage(entry.content);
         entry.contentType = entry.contentType || entry.sourceKind;
-        upsertDbKnowledgeEntryWithChunks(toDbEntryRow(entry, chunks.length), chunks);
+        batchItems.push({
+          entry: toDbEntryRow(entry, chunks.length),
+          chunks,
+        });
       }
+    }
+    if (batchItems.length > 0) {
+      batchUpsertDbKnowledgeEntriesWithChunks(batchItems);
     }
   } catch {
     // Non-fatal in test/read-only cases
@@ -1139,6 +1344,111 @@ let practiceEvaluations: PracticeEvaluationResult[] = safeReadJson<PracticeEvalu
   []
 );
 
+// Cached inverted index + doc vectors for sub-millisecond hybrid BM25 / TF-IDF / vector retrieval
+interface CachedInvertedIndex {
+  docCount: number;
+  avgDocLen: number;
+  postings: Map<string, Array<{ docIdx: number; tf: number }>>;
+  idf: Map<string, number>;
+  docLengths: number[];
+  docNorms: number[];
+  titleTokenSets: Array<Set<string>>;
+  tagTokenSets: Array<Set<string>>;
+  docHashVectors: number[][];
+  domainLower: string[];
+  builtAt: number;
+}
+
+let cachedSearchIndex: CachedInvertedIndex | null = null;
+let searchIndexVersion = 0;
+
+function invalidateSearchIndex(): void {
+  cachedSearchIndex = null;
+  searchIndexVersion++;
+}
+
+function getOrBuildSearchIndex(): CachedInvertedIndex {
+  if (cachedSearchIndex && cachedSearchIndex.docCount === knowledgeEntries.length) {
+    return cachedSearchIndex;
+  }
+  const N = knowledgeEntries.length;
+  const postings = new Map<string, Array<{ docIdx: number; tf: number }>>();
+  const docLengths = new Array<number>(N);
+  const titleTokenSets: Array<Set<string>> = new Array(N);
+  const tagTokenSets: Array<Set<string>> = new Array(N);
+  const docHashVectors: number[][] = new Array(N);
+  const domainLower: string[] = new Array(N);
+  let totalLen = 0;
+
+  // First pass: tokenize each document once, populate postings lists
+  const docTermFreqs: Array<Map<string, number>> = new Array(N);
+  for (let i = 0; i < N; i++) {
+    const entry = knowledgeEntries[i];
+    const titleTokens = normalizeTextTokens(entry.title);
+    const tagTokens = normalizeTextTokens(entry.tags.join(" "));
+    const fullTokens = normalizeTextTokens(
+      `${entry.title} ${entry.title} ${entry.domain} ${entry.tags.join(" ")} ${entry.content}`
+    );
+    titleTokenSets[i] = new Set(titleTokens);
+    tagTokenSets[i] = new Set(tagTokens);
+    domainLower[i] = entry.domain.toLowerCase();
+    docHashVectors[i] = computeOfflineHashVector(
+      `${entry.title} ${entry.domain} ${entry.tags.join(" ")} ${entry.content.slice(0, 1200)}`
+    );
+
+    const tfMap = new Map<string, number>();
+    for (const tok of fullTokens) {
+      tfMap.set(tok, (tfMap.get(tok) ?? 0) + 1);
+    }
+    docTermFreqs[i] = tfMap;
+    docLengths[i] = Math.max(1, fullTokens.length);
+    totalLen += fullTokens.length;
+
+    for (const [term, count] of tfMap.entries()) {
+      let list = postings.get(term);
+      if (!list) {
+        list = [];
+        postings.set(term, list);
+      }
+      list.push({ docIdx: i, tf: count });
+    }
+  }
+
+  const idf = new Map<string, number>();
+  for (const [term, list] of postings.entries()) {
+    const df = list.length;
+    idf.set(term, Math.log(1 + (N - df + 0.5) / (df + 0.5)));
+  }
+
+  // Second pass: precompute TF-IDF norms
+  const docNorms = new Array<number>(N);
+  for (let i = 0; i < N; i++) {
+    const tfMap = docTermFreqs[i];
+    const len = docLengths[i];
+    let normSq = 0;
+    for (const [term, count] of tfMap.entries()) {
+      const w = (count / len) * (idf.get(term) ?? 0);
+      normSq += w * w;
+    }
+    docNorms[i] = Math.sqrt(normSq);
+  }
+
+  cachedSearchIndex = {
+    docCount: N,
+    avgDocLen: N > 0 ? Math.max(1, totalLen / N) : 1,
+    postings,
+    idf,
+    docLengths,
+    docNorms,
+    titleTokenSets,
+    tagTokenSets,
+    docHashVectors,
+    domainLower,
+    builtAt: Date.now(),
+  };
+  return cachedSearchIndex;
+}
+
 export function listUniversalKnowledge(): UniversalKnowledgeEntry[] {
   return [...knowledgeEntries].sort((a, b) => b.updatedAt - a.updatedAt);
 }
@@ -1153,40 +1463,54 @@ export function listPracticeEvaluations(): PracticeEvaluationResult[] {
 
 export function detectKnowledgeContradictions(): ContradictionAlert[] {
   const alerts: ContradictionAlert[] = [];
-  for (let i = 0; i < knowledgeEntries.length; i++) {
-    for (let j = i + 1; j < knowledgeEntries.length; j++) {
-      const a = knowledgeEntries[i];
-      const b = knowledgeEntries[j];
-      if (a.domain.toLowerCase() !== b.domain.toLowerCase()) continue;
-
-      const termsA = new Set(normalizeTextTokens(`${a.title} ${a.content}`));
-      const termsB = new Set(normalizeTextTokens(`${b.title} ${b.content}`));
-      const overlap = [...termsA].filter((t) => termsB.has(t));
-      if (overlap.length < 2) continue;
-
-      const numsA = new Set((a.content.match(/\b\d+(?:\.\d+)?%?/g) ?? []).slice(0, 6));
-      const numsB = new Set((b.content.match(/\b\d+(?:\.\d+)?%?/g) ?? []).slice(0, 6));
-      const diffNumbers =
-        numsA.size > 0 &&
-        numsB.size > 0 &&
-        [...numsA].some((n) => !numsB.has(n)) &&
-        [...numsB].some((n) => !numsA.has(n));
-
-      const negA = /\b(never|cannot|false|not true|deprecated|unsafe)\b/i.test(a.content);
-      const negB = /\b(always|must|true|recommended|safe)\b/i.test(b.content);
-
-      if (diffNumbers || (negA && negB)) {
-        alerts.push({
-          entryAId: a.id,
-          entryATitle: a.title,
-          entryBId: b.id,
-          entryBTitle: b.title,
-          reason: diffNumbers
-            ? `Conflicting numeric claims on shared topic (${overlap.slice(0, 3).join(", ")})`
-            : `Opposing normative statements on shared topic (${overlap.slice(0, 3).join(", ")})`,
-        });
+  const byDomain = new Map<string, UniversalKnowledgeEntry[]>();
+  for (const e of knowledgeEntries) {
+    const key = e.domain.toLowerCase();
+    const bucket = byDomain.get(key);
+    if (bucket) bucket.push(e);
+    else byDomain.set(key, [e]);
+  }
+  for (const bucket of byDomain.values()) {
+    if (bucket.length < 2) continue;
+    // Cap per-domain scan to keep ingestion responsive on large libraries
+    const slice = bucket.slice(0, 60);
+    const meta = slice.map((e) => ({
+      entry: e,
+      terms: new Set(normalizeTextTokens(`${e.title} ${e.content}`).slice(0, 80)),
+      nums: new Set((e.content.match(/\b\d+(?:\.\d+)?%?/g) ?? []).slice(0, 6)),
+      neg: /\b(never|cannot|false|not true|deprecated|unsafe)\b/i.test(e.content),
+      pos: /\b(always|must|true|recommended|safe)\b/i.test(e.content),
+    }));
+    for (let i = 0; i < meta.length; i++) {
+      for (let j = i + 1; j < meta.length; j++) {
+        const a = meta[i];
+        const b = meta[j];
+        const overlap: string[] = [];
+        for (const t of a.terms) {
+          if (b.terms.has(t)) {
+            overlap.push(t);
+            if (overlap.length >= 3) break;
+          }
+        }
+        if (overlap.length < 2) continue;
+        const diffNumbers =
+          a.nums.size > 0 &&
+          b.nums.size > 0 &&
+          [...a.nums].some((n) => !b.nums.has(n)) &&
+          [...b.nums].some((n) => !a.nums.has(n));
+        if (diffNumbers || (a.neg && b.pos)) {
+          alerts.push({
+            entryAId: a.entry.id,
+            entryATitle: a.entry.title,
+            entryBId: b.entry.id,
+            entryBTitle: b.entry.title,
+            reason: diffNumbers
+              ? `Conflicting numeric claims on shared topic (${overlap.join(", ")})`
+              : `Opposing normative statements on shared topic (${overlap.join(", ")})`,
+          });
+        }
+        if (alerts.length >= 20) return alerts;
       }
-      if (alerts.length >= 20) return alerts;
     }
   }
   return alerts;
@@ -1274,6 +1598,7 @@ export function ingestKnowledgeEntry(params: {
       updatedAt: now,
     };
     knowledgeEntries = knowledgeEntries.map((e) => (e.id === updated.id ? updated : e));
+    invalidateSearchIndex();
     persistEntrySyncToSqliteAndJson(updated);
     return {
       entry: updated,
@@ -1313,6 +1638,7 @@ export function ingestKnowledgeEntry(params: {
   };
 
   knowledgeEntries.unshift(created);
+  invalidateSearchIndex();
   persistEntrySyncToSqliteAndJson(created);
   return {
     entry: created,
@@ -2223,6 +2549,7 @@ export async function updateKnowledgeEntryById(
   updated.chunkCount = chunks.length;
   updated.embeddingModel = embeddingModel;
   knowledgeEntries = knowledgeEntries.map((e) => (e.id === entryId ? updated : e));
+  invalidateSearchIndex();
   upsertDbKnowledgeEntryWithChunks(toDbEntryRow(updated, chunks.length), chunks);
   safeWriteJson(KNOWLEDGE_FILE, knowledgeEntries);
   return updated;
@@ -2238,6 +2565,7 @@ export function deleteKnowledgeEntryById(entryId: string): {
   const wasInMemory = Boolean(existing);
   if (wasInMemory) {
     knowledgeEntries = knowledgeEntries.filter((e) => e.id !== entryId);
+    invalidateSearchIndex();
     safeWriteJson(KNOWLEDGE_FILE, knowledgeEntries);
   }
 
@@ -2298,6 +2626,7 @@ export async function reprocessKnowledgeEntry(entryId: string): Promise<{
     updatedAt: Date.now(),
   };
   knowledgeEntries = knowledgeEntries.map((e) => (e.id === entryId ? updated : e));
+  invalidateSearchIndex();
   upsertDbKnowledgeEntryWithChunks(toDbEntryRow(updated, chunks.length), chunks);
   safeWriteJson(KNOWLEDGE_FILE, knowledgeEntries);
 
@@ -2334,80 +2663,142 @@ export function getKnowledgeSourceFile(entryId: string): { filePath: string; fil
   };
 }
 
-// Hybrid Chunk-Level + TF-IDF Cosine Similarity Search across Universal Knowledge DB
+// Fast Cached Inverted-Index Hybrid Search (BM25 + TF-IDF Cosine + Hash-Vector Semantic + Bounded Chunk Lookup)
 export function searchUniversalKnowledge(
   query: string,
-  limit = 5
+  limit = 5,
+  options?: { domain?: string }
 ): KnowledgeSearchHit[] {
   const qTokens = normalizeTextTokens(query);
   if (qTokens.length === 0 || knowledgeEntries.length === 0) return [];
 
-  const docTokensList = knowledgeEntries.map((e) =>
-    normalizeTextTokens(`${e.title} ${e.domain} ${e.tags.join(" ")} ${e.content}`)
-  );
-  const N = docTokensList.length;
+  const idx = getOrBuildSearchIndex();
+  const domainFilter = options?.domain?.trim().toLowerCase() || "";
+  const qFreq = new Map<string, number>();
+  for (const qt of qTokens) {
+    qFreq.set(qt, (qFreq.get(qt) ?? 0) + 1);
+  }
+  const uniqQueryTerms = [...qFreq.keys()];
 
-  const df = new Map<string, number>();
-  for (const tokens of docTokensList) {
-    const uniq = new Set(tokens);
-    for (const t of uniq) {
-      df.set(t, (df.get(t) ?? 0) + 1);
+  const queryVec = new Map<string, number>();
+  let qNormSq = 0;
+  for (const [qt, cnt] of qFreq.entries()) {
+    const idfVal = idx.idf.get(qt) ?? 0;
+    if (idfVal <= 0) continue;
+    const w = (cnt / qTokens.length) * idfVal;
+    queryVec.set(qt, w);
+    qNormSq += w * w;
+  }
+  const queryNorm = Math.sqrt(qNormSq);
+
+  const bm25Scores = new Map<number, number>();
+  const tfidfDots = new Map<number, number>();
+  const matchedTermsByDoc = new Map<number, string[]>();
+  const k1 = 1.4;
+  const b = 0.75;
+
+  for (const term of uniqQueryTerms) {
+    const postings = idx.postings.get(term);
+    if (!postings) continue;
+    const idfVal = idx.idf.get(term) ?? 0;
+    const qWeight = queryVec.get(term) ?? 0;
+    for (const p of postings) {
+      if (domainFilter && idx.domainLower[p.docIdx] !== domainFilter) continue;
+      const dl = idx.docLengths[p.docIdx];
+      const denom = p.tf + k1 * (1 - b + b * (dl / idx.avgDocLen));
+      const bm25Inc = idfVal * ((p.tf * (k1 + 1)) / denom);
+      bm25Scores.set(p.docIdx, (bm25Scores.get(p.docIdx) ?? 0) + bm25Inc);
+      if (qWeight > 0) {
+        const dWeight = (p.tf / dl) * idfVal;
+        tfidfDots.set(p.docIdx, (tfidfDots.get(p.docIdx) ?? 0) + qWeight * dWeight);
+      }
+      const list = matchedTermsByDoc.get(p.docIdx);
+      if (list) list.push(term);
+      else matchedTermsByDoc.set(p.docIdx, [term]);
     }
   }
 
-  const queryVec = new Map<string, number>();
-  for (const qt of qTokens) {
-    const tf = qTokens.filter((x) => x === qt).length / qTokens.length;
-    const idf = Math.log(1 + N / (1 + (df.get(qt) ?? 0)));
-    queryVec.set(qt, tf * idf);
-  }
-  const queryNorm = Math.sqrt(
-    [...queryVec.values()].reduce((acc, v) => acc + v * v, 0)
-  );
-  if (queryNorm === 0) return [];
-
   const qHashVec = computeOfflineHashVector(query);
-  const allDbChunks = listAllDbKnowledgeChunks();
+  // Pre-rank candidates using inverted index + semantic vector similarity
+  const candidateScores: Array<{ docIdx: number; baseScore: number; tfidfCosine: number; matchedTerms: string[] }> = [];
+  let maxBm25 = 0;
+  for (const val of bm25Scores.values()) {
+    if (val > maxBm25) maxBm25 = val;
+  }
+
+  if (bm25Scores.size > 0) {
+    for (const [docIdx, bm25] of bm25Scores.entries()) {
+      const entry = knowledgeEntries[docIdx];
+      const matchedTerms = matchedTermsByDoc.get(docIdx) ?? [];
+      const normBm25 = maxBm25 > 0 ? bm25 / maxBm25 : 0;
+      const docNorm = idx.docNorms[docIdx];
+      const dot = tfidfDots.get(docIdx) ?? 0;
+      const tfidfCosine = queryNorm > 0 && docNorm > 0 ? dot / (queryNorm * docNorm) : 0;
+      const vecSim = cosineVec(qHashVec, idx.docHashVectors[docIdx]);
+      const titleHitCount = uniqQueryTerms.reduce(
+        (acc, t) => acc + (idx.titleTokenSets[docIdx].has(t) ? 1 : 0),
+        0
+      );
+      const tagHitCount = uniqQueryTerms.reduce(
+        (acc, t) => acc + (idx.tagTokenSets[docIdx].has(t) ? 1 : 0),
+        0
+      );
+      const coverage = matchedTerms.length / uniqQueryTerms.length;
+      const titleBoost = titleHitCount > 0 ? Math.min(0.24, (titleHitCount / uniqQueryTerms.length) * 0.24) : 0;
+      const tagBoost = tagHitCount > 0 ? Math.min(0.14, (tagHitCount / uniqQueryTerms.length) * 0.14) : 0;
+      const verifiedBoost = entry.verified ? 0.03 : 0;
+      const baseScore =
+        normBm25 * 0.34 +
+        tfidfCosine * 0.28 +
+        vecSim * 0.16 +
+        coverage * 0.14 +
+        titleBoost +
+        tagBoost +
+        verifiedBoost;
+      candidateScores.push({ docIdx, baseScore, tfidfCosine, matchedTerms });
+    }
+  } else {
+    // Fallback pure semantic scan when no exact token matches exist (e.g., typo or cross-wording)
+    for (let docIdx = 0; docIdx < knowledgeEntries.length; docIdx++) {
+      if (domainFilter && idx.domainLower[docIdx] !== domainFilter) continue;
+      const vecSim = cosineVec(qHashVec, idx.docHashVectors[docIdx]);
+      if (vecSim >= 0.22) {
+        candidateScores.push({
+          docIdx,
+          baseScore: vecSim * 0.72,
+          tfidfCosine: 0,
+          matchedTerms: [],
+        });
+      }
+    }
+  }
+
+  candidateScores.sort((a, b) => b.baseScore - a.baseScore);
+  const topCandidates = candidateScores.slice(0, Math.max(limit * 3, 18));
+  if (topCandidates.length === 0) return [];
+
+  // Bounded chunk lookup ONLY for top candidates (avoids loading entire chunk table into RAM)
   const chunksByEntry = new Map<string, DbKnowledgeChunkRow[]>();
-  for (const ch of allDbChunks) {
-    const list = chunksByEntry.get(ch.entryId) ?? [];
-    list.push(ch);
-    chunksByEntry.set(ch.entryId, list);
+  try {
+    const targetIds = topCandidates.map((c) => knowledgeEntries[c.docIdx].id);
+    const chunkRows = listDbKnowledgeChunksForEntryIds(targetIds);
+    for (const ch of chunkRows) {
+      const list = chunksByEntry.get(ch.entryId);
+      if (list) list.push(ch);
+      else chunksByEntry.set(ch.entryId, [ch]);
+    }
+  } catch {
+    // Gracefully continue without chunk snippet boost if DB is busy
   }
 
   const scored: KnowledgeSearchHit[] = [];
-  for (let i = 0; i < knowledgeEntries.length; i++) {
-    const entry = knowledgeEntries[i];
-    const dTokens = docTokensList[i];
-    if (dTokens.length === 0) continue;
-
-    const docVec = new Map<string, number>();
-    const uniqDoc = new Set(dTokens);
-    for (const dt of uniqDoc) {
-      const tf = dTokens.filter((x) => x === dt).length / dTokens.length;
-      const idf = Math.log(1 + N / (1 + (df.get(dt) ?? 0)));
-      docVec.set(dt, tf * idf);
-    }
-    const docNorm = Math.sqrt(
-      [...docVec.values()].reduce((acc, v) => acc + v * v, 0)
-    );
-    if (docNorm === 0) continue;
-
-    let dot = 0;
-    const matchedTerms: string[] = [];
-    for (const [term, qWeight] of queryVec.entries()) {
-      const dWeight = docVec.get(term);
-      if (dWeight) {
-        dot += qWeight * dWeight;
-        matchedTerms.push(term);
-      }
-    }
-
+  for (const cand of topCandidates) {
+    const entry = knowledgeEntries[cand.docIdx];
     let bestChunk: KnowledgeSearchHit["matchedChunk"] | undefined;
     const entryChunks = chunksByEntry.get(entry.id) ?? [];
     for (const ch of entryChunks) {
       const cTokens = new Set(normalizeTextTokens(ch.content));
-      const overlap = qTokens.filter((t) => cTokens.has(t)).length / qTokens.length;
+      const overlap = uniqQueryTerms.filter((t) => cTokens.has(t)).length / uniqQueryTerms.length;
       const vecSim = ch.vector.length === qHashVec.length ? cosineVec(qHashVec, ch.vector) : 0;
       const chunkScore = Number(Math.min(1, overlap * 0.65 + vecSim * 0.35).toFixed(4));
       if (!bestChunk || chunkScore > bestChunk.score) {
@@ -2419,20 +2810,13 @@ export function searchUniversalKnowledge(
       }
     }
 
-    const tfidfCosine = dot > 0 ? dot / (queryNorm * docNorm) : 0;
-    const chunkBoost = bestChunk && bestChunk.score >= 0.2 ? bestChunk.score * 0.28 : 0;
-    if (dot > 0 || (bestChunk && bestChunk.score >= 0.25)) {
-      const titleBoost = normalizeTextTokens(entry.title).some((t) => qTokens.includes(t))
-        ? 0.12
-        : 0;
-      const verifiedBoost = entry.verified ? 0.04 : 0;
-      scored.push({
-        entry,
-        score: Number(Math.min(1, tfidfCosine + chunkBoost + titleBoost + verifiedBoost).toFixed(4)),
-        matchedTerms,
-        matchedChunk: bestChunk,
-      });
-    }
+    const chunkBoost = bestChunk && bestChunk.score >= 0.2 ? bestChunk.score * 0.14 : 0;
+    scored.push({
+      entry,
+      score: Number(Math.min(1, cand.baseScore + chunkBoost).toFixed(4)),
+      matchedTerms: cand.matchedTerms,
+      matchedChunk: bestChunk,
+    });
   }
 
   return scored
@@ -2470,16 +2854,17 @@ export function searchAcquiredDatasetsRag(
   query: string,
   limit = 5
 ): DatasetKnowledgeHit[] {
+  const unicodeTokenRegex = /[^a-z0-9\u0900-\u097f\u3040-\u30ff\u4e00-\u9faf\uac00-\ud7af_]+/;
   const normTokens = normalizeTextTokens(query);
   const fallbackTokens = query
     .toLowerCase()
-    .split(/[^a-z0-9\u0900-\u097f_]+/)
+    .split(unicodeTokenRegex)
     .map((t) => t.trim())
     .filter((t) => t.length >= 2);
-  const searchTokens = [...new Set([...normTokens, ...fallbackTokens])].slice(0, 10);
+  const searchTokens = [...new Set([...normTokens, ...fallbackTokens])].slice(0, 12);
   if (searchTokens.length === 0) return [];
 
-  const candidates = searchDatasetRecordsFts(searchTokens, Math.max(limit * 5, 30));
+  const candidates = searchDatasetRecordsFts(searchTokens, Math.max(limit * 6, 36));
   if (candidates.length === 0) return [];
 
   const qHashVec = computeOfflineHashVector(query);
@@ -2506,7 +2891,7 @@ export function searchAcquiredDatasetsRag(
       ...normalizeTextTokens(combinedText),
       ...combinedText
         .toLowerCase()
-        .split(/[^a-z0-9\u0900-\u097f_]+/)
+        .split(unicodeTokenRegex)
         .filter((t) => t.length >= 2),
     ]);
     const matchedTerms = searchTokens.filter((t) => docTokens.has(t));
@@ -2517,9 +2902,13 @@ export function searchAcquiredDatasetsRag(
       const vec = JSON.parse(row.vectorJson) as unknown;
       if (Array.isArray(vec) && vec.length === qHashVec.length) {
         vecSim = cosineVec(qHashVec, vec as number[]);
+      } else {
+        const docVec = computeOfflineHashVector(`${row.title} ${actualContent.slice(0, 900)}`);
+        vecSim = cosineVec(qHashVec, docVec);
       }
     } catch {
-      vecSim = 0;
+      const docVec = computeOfflineHashVector(`${row.title} ${actualContent.slice(0, 900)}`);
+      vecSim = cosineVec(qHashVec, docVec);
     }
 
     const titleLower = `${row.title} ${row.datasetTitle}`.toLowerCase();
@@ -2557,9 +2946,19 @@ export function searchAcquiredDatasetsRag(
     }
   }
 
-  return scored
-    .sort((a, b) => b.score - a.score || b.record.qualityScore - a.record.qualityScore)
-    .slice(0, limit);
+  const ranked = scored.sort((a, b) => b.score - a.score || b.record.qualityScore - a.record.qualityScore);
+  const perDatasetCount = new Map<string, number>();
+  return ranked
+    .map((hit) => {
+      const dsKey = hit.record.datasetId;
+      const seen = perDatasetCount.get(dsKey) ?? 0;
+      perDatasetCount.set(dsKey, seen + 1);
+      const penalty = Math.min(0.18, seen * 0.06);
+      return { hit, adjustedScore: hit.score - penalty };
+    })
+    .sort((a, b) => b.adjustedScore - a.adjustedScore || b.hit.record.qualityScore - a.hit.record.qualityScore)
+    .slice(0, limit)
+    .map((x) => x.hit);
 }
 
 export function searchUnifiedKnowledge(query: string, limit = 6): {
@@ -3112,37 +3511,63 @@ export function buildKnowledgeGraph(): {
   edges: KnowledgeGraphEdge[];
   domainsCount: number;
 } {
-  const edges: KnowledgeGraphEdge[] = [];
-  const degreeMap = new Map<string, number>();
-
+  // Use inverted concept postings map to avoid O(N^2) allocations on 500+ entries
+  const conceptBuckets = new Map<string, number[]>();
+  const domainCounts = new Map<string, number>();
   for (let i = 0; i < knowledgeEntries.length; i++) {
-    for (let j = i + 1; j < knowledgeEntries.length; j++) {
-      const a = knowledgeEntries[i];
-      const b = knowledgeEntries[j];
-      const tagsA = new Set([
-        ...a.tags.map((t) => t.toLowerCase()),
-        ...normalizeTextTokens(a.title).slice(0, 4),
-      ]);
-      const tagsB = new Set([
-        ...b.tags.map((t) => t.toLowerCase()),
-        ...normalizeTextTokens(b.title).slice(0, 4),
-      ]);
-      const shared = [...tagsA].filter((t) => tagsB.has(t));
-      const sameDomain = a.domain.toLowerCase() === b.domain.toLowerCase();
-      if (shared.length > 0 || sameDomain) {
-        const weight = Number(
-          Math.min(1, shared.length * 0.25 + (sameDomain ? 0.35 : 0)).toFixed(2)
-        );
-        edges.push({
-          sourceId: a.id,
-          targetId: b.id,
-          sharedConcepts: shared.slice(0, 5),
-          weight,
-        });
-        degreeMap.set(a.id, (degreeMap.get(a.id) ?? 0) + 1);
-        degreeMap.set(b.id, (degreeMap.get(b.id) ?? 0) + 1);
+    const e = knowledgeEntries[i];
+    const domKey = e.domain.toLowerCase();
+    domainCounts.set(domKey, (domainCounts.get(domKey) ?? 0) + 1);
+    const concepts = new Set([
+      ...e.tags.map((t) => t.toLowerCase()),
+      ...normalizeTextTokens(e.title).slice(0, 4),
+    ]);
+    for (const c of concepts) {
+      let bucket = conceptBuckets.get(c);
+      if (!bucket) {
+        bucket = [];
+        conceptBuckets.set(c, bucket);
+      }
+      if (bucket.length < 40) bucket.push(i);
+    }
+  }
+
+  const pairConcepts = new Map<string, string[]>();
+  for (const [concept, idxs] of conceptBuckets.entries()) {
+    if (idxs.length < 2 || idxs.length > 35) continue;
+    for (let a = 0; a < idxs.length; a++) {
+      for (let b = a + 1; b < idxs.length; b++) {
+        const i = idxs[a];
+        const j = idxs[b];
+        const key = i < j ? `${i}:${j}` : `${j}:${i}`;
+        const list = pairConcepts.get(key);
+        if (list) {
+          if (list.length < 5) list.push(concept);
+        } else if (pairConcepts.size < 4000) {
+          pairConcepts.set(key, [concept]);
+        }
       }
     }
+  }
+
+  const edges: KnowledgeGraphEdge[] = [];
+  const degreeMap = new Map<string, number>();
+  for (const [key, shared] of pairConcepts.entries()) {
+    if (shared.length < 2) continue;
+    const [iStr, jStr] = key.split(":");
+    const a = knowledgeEntries[Number(iStr)];
+    const b = knowledgeEntries[Number(jStr)];
+    if (!a || !b) continue;
+    const sameDomain = a.domain.toLowerCase() === b.domain.toLowerCase();
+    const weight = Number(Math.min(1, shared.length * 0.25 + (sameDomain ? 0.3 : 0)).toFixed(2));
+    edges.push({
+      sourceId: a.id,
+      targetId: b.id,
+      sharedConcepts: shared,
+      weight,
+    });
+    degreeMap.set(a.id, (degreeMap.get(a.id) ?? 0) + 1);
+    degreeMap.set(b.id, (degreeMap.get(b.id) ?? 0) + 1);
   }
 
   const nodes: KnowledgeGraphNode[] = knowledgeEntries.map((e) => ({
@@ -3156,7 +3581,7 @@ export function buildKnowledgeGraph(): {
   return {
     nodes,
     edges: edges.sort((a, b) => b.weight - a.weight).slice(0, 80),
-    domainsCount: new Set(knowledgeEntries.map((e) => e.domain)).size,
+    domainsCount: domainCounts.size,
   };
 }
 
@@ -3517,4 +3942,346 @@ export function getUniversalLearningOverview() {
     sandboxAvailable: true,
     sharedWith: ["AETHER Core", "AERIS Hologram & Chat"],
   };
+}
+
+function getDirBytesSafe(dirPath: string): number {
+  let total = 0;
+  try {
+    if (!fs.existsSync(dirPath)) return 0;
+    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+    for (const ent of entries) {
+      const full = path.join(dirPath, ent.name);
+      try {
+        if (ent.isDirectory()) {
+          total += getDirBytesSafe(full);
+        } else if (ent.isFile()) {
+          total += fs.statSync(full).size;
+        }
+      } catch {
+        // Ignore transient WAL/SHM stat races
+      }
+    }
+  } catch {
+    return 0;
+  }
+  return total;
+}
+
+function inferLicenseLabel(entry: UniversalKnowledgeEntry): string {
+  const cit = entry.citation || "";
+  if (cit.includes("AETHER Original Clean-Room")) {
+    return "AETHER Original Clean-Room (Commercial Rights Owned)";
+  }
+  if (cit.includes("MIT")) return "MIT";
+  if (cit.includes("Apache-2.0") || cit.includes("Apache 2.0")) return "Apache-2.0";
+  if (cit.includes("CC0")) return "CC0-1.0";
+  if (cit.includes("CC-BY")) return "CC-BY (Attribution)";
+  if (entry.sourceUrl) return "External Web Source (User-Ingested)";
+  return "User-Provided / Local Knowledge";
+}
+
+export function getKnowledgeLibraryStats() {
+  const seedIdSet = new Set(SEED_KNOWLEDGE.map((s) => s.id));
+  const domainMap = new Map<
+    string,
+    {
+      domain: string;
+      count: number;
+      verifiedCount: number;
+      bytes: number;
+      chunks: number;
+      seedCount: number;
+      userCount: number;
+      languages: Set<string>;
+      licenses: Set<string>;
+    }
+  >();
+  const licenseCounts = new Map<string, number>();
+  const languageCounts = new Map<string, number>();
+  const levelCounts: Record<string, number> = { basic: 0, intermediate: 0, advanced: 0 };
+
+  let totalRawBytes = 0;
+  let totalChunks = 0;
+  let seedCount = 0;
+  let userCount = 0;
+  const uniqueHashes = new Set<string>();
+
+  for (const e of knowledgeEntries) {
+    const serializedBytes = Buffer.byteLength(
+      `${e.title}\n${e.domain}\n${e.content}\n${e.citation}\n${e.tags.join(",")}`,
+      "utf8"
+    );
+    totalRawBytes += serializedBytes;
+    const chunks = e.chunkCount ?? 1;
+    totalChunks += chunks;
+    uniqueHashes.add(e.contentHash);
+    const isSeed = seedIdSet.has(e.id);
+    if (isSeed) seedCount++;
+    else userCount++;
+    const lang = e.language || detectKnowledgeLanguage(e.content);
+    const lic = inferLicenseLabel(e);
+    languageCounts.set(lang, (languageCounts.get(lang) ?? 0) + 1);
+    licenseCounts.set(lic, (licenseCounts.get(lic) ?? 0) + 1);
+    levelCounts[e.level] = (levelCounts[e.level] ?? 0) + 1;
+
+    let bucket = domainMap.get(e.domain);
+    if (!bucket) {
+      bucket = {
+        domain: e.domain,
+        count: 0,
+        verifiedCount: 0,
+        bytes: 0,
+        chunks: 0,
+        seedCount: 0,
+        userCount: 0,
+        languages: new Set(),
+        licenses: new Set(),
+      };
+      domainMap.set(e.domain, bucket);
+    }
+    bucket.count++;
+    if (e.verified) bucket.verifiedCount++;
+    bucket.bytes += serializedBytes;
+    bucket.chunks += chunks;
+    if (isSeed) bucket.seedCount++;
+    else bucket.userCount++;
+    bucket.languages.add(lang);
+    bucket.licenses.add(lic);
+  }
+
+  let sqliteDbBytes = 0;
+  let sqlitePath = "";
+  try {
+    sqlitePath = getDatabasePath();
+    if (sqlitePath && fs.existsSync(sqlitePath)) {
+      sqliteDbBytes += fs.statSync(sqlitePath).size;
+      if (fs.existsSync(`${sqlitePath}-wal`)) sqliteDbBytes += fs.statSync(`${sqlitePath}-wal`).size;
+      if (fs.existsSync(`${sqlitePath}-shm`)) sqliteDbBytes += fs.statSync(`${sqlitePath}-shm`).size;
+    }
+  } catch {
+    sqliteDbBytes = 0;
+  }
+
+  const dataDirBytes = getDirBytesSafe(DATA_DIR);
+  const acquiredDatasets = listOpenDatasets({ includeDeleted: false, limit: 200 });
+  const acquiredDatasetBytes = acquiredDatasets.reduce(
+    (sum, d) => sum + (d.totalBytes || d.downloadedBytes || d.rawBytes || 0),
+    0
+  );
+  const acquiredRecordsCount = acquiredDatasets.reduce(
+    (sum, d) => sum + (d.extractedRecords || 0),
+    0
+  );
+
+  // Measure actual gzip size of the structured knowledge JSONL
+  const rawJsonl = exportKnowledgeLibraryJsonl();
+  const gzipBytes = zlib.gzipSync(Buffer.from(rawJsonl, "utf8")).length;
+  const targetOneGbBytes = 1024 * 1024 * 1024;
+  const actualManagedBytes = Math.max(dataDirBytes, sqliteDbBytes + acquiredDatasetBytes);
+  const index = getOrBuildSearchIndex();
+
+  return {
+    totalEntries: knowledgeEntries.length,
+    uniqueHashes: uniqueHashes.size,
+    duplicateCount: Math.max(0, knowledgeEntries.length - uniqueHashes.size),
+    verifiedCount: knowledgeEntries.filter((e) => e.verified).length,
+    seedEntriesCount: seedCount,
+    userEntriesCount: userCount,
+    totalChunks,
+    domainCount: domainMap.size,
+    domains: [...domainMap.values()]
+      .map((d) => ({
+        domain: d.domain,
+        count: d.count,
+        verifiedCount: d.verifiedCount,
+        bytes: d.bytes,
+        chunks: d.chunks,
+        seedCount: d.seedCount,
+        userCount: d.userCount,
+        languages: [...d.languages],
+        licenses: [...d.licenses],
+      }))
+      .sort((a, b) => b.count - a.count),
+    licenses: [...licenseCounts.entries()]
+      .map(([license, count]) => ({ license, count }))
+      .sort((a, b) => b.count - a.count),
+    languages: [...languageCounts.entries()]
+      .map(([language, count]) => ({ language, count }))
+      .sort((a, b) => b.count - a.count),
+    levels: levelCounts,
+    storage: {
+      knowledgeRawTextBytes: totalRawBytes,
+      knowledgeGzipBytes: gzipBytes,
+      compressionRatio:
+        rawJsonl.length > 0 ? Number((rawJsonl.length / Math.max(1, gzipBytes)).toFixed(2)) : 1,
+      sqliteDbBytes,
+      dataDirTotalBytes: dataDirBytes,
+      acquiredDatasetsCount: acquiredDatasets.length,
+      acquiredDatasetRecords: acquiredRecordsCount,
+      acquiredDatasetBytes,
+      actualManagedBytes,
+      targetExpandableBytes: targetOneGbBytes,
+      targetProgressPercent: Number(((actualManagedBytes / targetOneGbBytes) * 100).toFixed(4)),
+      persistenceTiers: {
+        repoSeededPermanent: {
+          label: "Repo-Seeded Permanent Core",
+          entries: seedCount,
+          persistsAcrossReset: true,
+          description:
+            "Original clean-room TypeScript modules tracked in Git; automatically re-indexed into SQLite on every startup.",
+        },
+        localEphemeralDisk: {
+          label: "Local Preview Container Disk (.aether-data)",
+          bytes: dataDirBytes,
+          persistsAcrossRestarts: true,
+          persistsAcrossContainerReset: false,
+          description:
+            "SQLite WAL database, BPE tokenizer, checkpoints, and user-uploaded datasets survive server restarts; export backups before container reset.",
+        },
+        cloudSync: {
+          label: "Cloud Firestore Sync (Optional)",
+          configured: false,
+          description:
+            "Disabled / local-first mode (Firebase setup declined). User can export gzipped backups anytime.",
+        },
+      },
+    },
+    indexStatus: {
+      mode: "cached-inverted-bm25-tfidf-hashvec-v2",
+      vocabularyTerms: index.postings.size,
+      indexedDocuments: index.docCount,
+      indexVersion: searchIndexVersion,
+      lastBuiltAt: index.builtAt,
+      boundedChunkLookupMax: 64,
+    },
+  };
+}
+
+export function browseKnowledgeEntries(params: {
+  q?: string;
+  domain?: string;
+  level?: string;
+  source?: "all" | "seed" | "user";
+  page?: number;
+  limit?: number;
+}) {
+  const q = (params.q || "").trim();
+  const domain = (params.domain || "").trim().toLowerCase();
+  const level = (params.level || "").trim().toLowerCase();
+  const source = params.source || "all";
+  const limit = Math.min(50, Math.max(5, Number(params.limit) || 15));
+  const page = Math.max(1, Number(params.page) || 1);
+  const seedIdSet = new Set(SEED_KNOWLEDGE.map((s) => s.id));
+
+  let filtered: Array<{ entry: UniversalKnowledgeEntry; score?: number; matchedTerms?: string[] }>;
+  if (q.length > 0) {
+    const hits = searchUniversalKnowledge(q, 120, domain ? { domain: params.domain } : undefined);
+    filtered = hits.map((h) => ({ entry: h.entry, score: h.score, matchedTerms: h.matchedTerms }));
+  } else {
+    filtered = [...knowledgeEntries]
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+      .map((entry) => ({ entry }));
+  }
+
+  if (domain && q.length === 0) {
+    filtered = filtered.filter((item) => item.entry.domain.toLowerCase() === domain);
+  }
+  if (level && level !== "all") {
+    filtered = filtered.filter((item) => item.entry.level.toLowerCase() === level);
+  }
+  if (source === "seed") {
+    filtered = filtered.filter((item) => seedIdSet.has(item.entry.id));
+  } else if (source === "user") {
+    filtered = filtered.filter((item) => !seedIdSet.has(item.entry.id));
+  }
+
+  const total = filtered.length;
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const safePage = Math.min(page, totalPages);
+  const start = (safePage - 1) * limit;
+  const items = filtered.slice(start, start + limit).map(({ entry, score, matchedTerms }) => ({
+    id: entry.id,
+    title: entry.title,
+    domain: entry.domain,
+    level: entry.level,
+    sourceKind: entry.sourceKind,
+    language: entry.language || detectKnowledgeLanguage(entry.content),
+    license: inferLicenseLabel(entry),
+    citation: entry.citation,
+    sourceUrl: entry.sourceUrl,
+    tags: entry.tags.slice(0, 8),
+    contentPreview: entry.content.slice(0, 320),
+    contentLengthBytes: Buffer.byteLength(entry.content, "utf8"),
+    contentHash: entry.contentHash,
+    chunkCount: entry.chunkCount ?? 1,
+    version: entry.version,
+    verified: entry.verified,
+    isSeed: seedIdSet.has(entry.id),
+    score,
+    matchedTerms,
+    updatedAt: entry.updatedAt,
+  }));
+
+  return {
+    total,
+    page: safePage,
+    limit,
+    totalPages,
+    items,
+  };
+}
+
+export function rebuildKnowledgeIndex(): {
+  rebuiltEntries: number;
+  rebuiltChunks: number;
+  vocabularyTerms: number;
+  elapsedMs: number;
+  indexVersion: number;
+} {
+  const start = Date.now();
+  const batchItems = knowledgeEntries.map((entry) => {
+    const chunks = buildSyncChunksForEntry(entry);
+    entry.chunkCount = chunks.length;
+    entry.embeddingModel = entry.embeddingModel || "offline-hash-v1";
+    entry.language = entry.language || detectKnowledgeLanguage(entry.content);
+    entry.contentType = entry.contentType || entry.sourceKind;
+    return {
+      entry: toDbEntryRow(entry, chunks.length),
+      chunks,
+    };
+  });
+  const dbResult = batchUpsertDbKnowledgeEntriesWithChunks(batchItems);
+  safeWriteJson(KNOWLEDGE_FILE, knowledgeEntries);
+  invalidateSearchIndex();
+  const idx = getOrBuildSearchIndex();
+  return {
+    rebuiltEntries: dbResult.upsertedEntries || knowledgeEntries.length,
+    rebuiltChunks: dbResult.upsertedChunks,
+    vocabularyTerms: idx.postings.size,
+    elapsedMs: Date.now() - start,
+    indexVersion: searchIndexVersion,
+  };
+}
+
+export function exportKnowledgeLibraryJsonl(): string {
+  return knowledgeEntries
+    .map((e) =>
+      JSON.stringify({
+        id: e.id,
+        title: e.title,
+        domain: e.domain,
+        level: e.level,
+        sourceKind: e.sourceKind,
+        language: e.language || detectKnowledgeLanguage(e.content),
+        license: inferLicenseLabel(e),
+        citation: e.citation,
+        tags: e.tags,
+        contentHash: e.contentHash,
+        version: e.version,
+        verified: e.verified,
+        content: e.content,
+        updatedAt: e.updatedAt,
+      })
+    )
+    .join("\n");
 }

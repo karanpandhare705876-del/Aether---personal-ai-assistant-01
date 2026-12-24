@@ -36,6 +36,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
+import { SourceExportMenu } from "./SourceExportMenu";
 import {
   AetherMemoryPreferences,
   AetherWorkflow,
@@ -2796,14 +2797,11 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
                     <Download className="h-3.5 w-3.5" />
                     <span>Export SFT &amp; Reasoning JSONL</span>
                   </a>
-                  <a
-                    href="/api/system/export-github.zip"
-                    download="aether-github-source.zip"
+                  <SourceExportMenu
+                    compact
+                    label="Export Source (ZIP / APK)"
                     className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-neutral-700 bg-black px-3 py-1 text-xs font-medium text-white hover:border-neutral-500 cursor-pointer"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    <span>Export GitHub Source ZIP</span>
-                  </a>
+                  />
                 </div>
               </section>
             </div>

@@ -20,6 +20,7 @@ import {
   Calendar,
   Code2,
 } from "lucide-react";
+import { SourceExportMenu } from "./SourceExportMenu";
 import {
   AetherMemoryPreferences,
   AetherNotificationItem,
@@ -785,10 +786,17 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
             <h2 className="font-display text-base font-semibold text-white">
               AETHER 20-Module Universal Architecture (5 Pillars)
             </h2>
-            <span className="inline-flex items-center gap-1.5 text-[11px] text-neutral-400">
-              <Smartphone className="h-3.5 w-3.5" />
-              <span>Optional native Android overlay source in /android-companion/</span>
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[11px] text-neutral-400">
+                <Smartphone className="h-3.5 w-3.5" />
+                <span>Independent Android 3D overlay source in /android-companion/</span>
+              </span>
+              <SourceExportMenu
+                compact
+                label="Export (APK / ZIP)"
+                className="inline-flex min-h-[28px] items-center gap-1.5 rounded-lg border border-sky-500/45 bg-sky-950/40 px-2.5 py-1 text-[11px] font-medium text-sky-100 hover:bg-sky-900/50 cursor-pointer"
+              />
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">

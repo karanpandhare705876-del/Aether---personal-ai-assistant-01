@@ -1,11 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Boxes,
   ChevronDown,
   ChevronUp,
-  Code2,
-  Database,
+  KeyRound,
   Loader2,
   Maximize2,
   MessageSquare,
@@ -22,6 +21,7 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
+import { SourceExportMenu } from "./SourceExportMenu";
 import {
   AetherActivityState,
   AnimationSettingsState,
@@ -81,6 +81,15 @@ import {
   saveChatbotOpacity,
 } from "../utils/chatbotAppearance";
 import { VoiceSettingsView } from "./VoiceSettingsView";
+const LazyCreateApiView = lazy(() =>
+  import("./CreateApiView").then((m) => ({ default: m.CreateApiView }))
+);
+import { useAerisHologramAttachment } from "../utils/hologramAttachment";
+import {
+  type AppDisplaySettings,
+  DEFAULT_DISPLAY_SETTINGS,
+  clampHologramBrightness,
+} from "../utils/displaySettings";
 
 interface AetherCoreStageProps {
   mode?: CoreVisualMode;
@@ -89,7 +98,7 @@ interface AetherCoreStageProps {
   onOpenWorkspaceTab?: (tab: ChatbotWorkspaceTab) => void;
   onOpenVoiceSettings?: () => void;
   settingsOpen?: boolean;
-  initialSettingsView?: "main" | "voice";
+  initialSettingsView?: "main" | "voice" | "create-api";
   onSettingsOpenChange?: (open: boolean) => void;
   activity: AetherActivityState;
   onActivityChange?: (state: AetherActivityState) => void;
@@ -115,6 +124,10 @@ interface AetherCoreStageProps {
   onToggleMute?: () => void;
   preferredLanguage?: string;
   onUpdateAutomation?: (msgId: string, updated: DeviceAutomationActionMeta) => void;
+  displaySettings?: AppDisplaySettings;
+  onUpdateDisplaySettings?: (next: AppDisplaySettings) => void;
+  shortChatbotOpenTick?: number;
+  shortChatbotCloseTick?: number;
 }
 
 interface StageSpeechRec {
@@ -158,9 +171,14 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
   onInterruptSpeech,
   preferredLanguage,
   onUpdateAutomation,
+  displaySettings = DEFAULT_DISPLAY_SETTINGS,
+  onUpdateDisplaySettings,
+  shortChatbotOpenTick = 0,
+  shortChatbotCloseTick = 0,
 }) => {
   const fallbackCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const hologramFileRef = useRef<HTMLInputElement | null>(null);
+  const stageInputRef = useRef<HTMLInputElement | null>(null);
   const uploadTargetRef = useRef<"aeris" | "core">("aeris");
   const [webglError, setWebglError] = useState(false);
   const [cameraPreset] = useState<HologramCameraPreset>("front");
@@ -170,6 +188,19 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
   const [stageSending, setStageSending] = useState(false);
   const [replyCaptionOpen, setReplyCaptionOpen] = useState(true);
   const [replyExpanded, setReplyExpanded] = useState(false);
+
+  useEffect(() => {
+    if (shortChatbotOpenTick <= 0) return;
+    setReplyCaptionOpen(true);
+    setReplyExpanded(false);
+    window.setTimeout(() => stageInputRef.current?.focus(), 60);
+  }, [shortChatbotOpenTick]);
+
+  useEffect(() => {
+    if (shortChatbotCloseTick <= 0) return;
+    setReplyCaptionOpen(false);
+    setReplyExpanded(false);
+  }, [shortChatbotCloseTick]);
 
   const [chatbotDisplayLevel, setChatbotDisplayLevel] = useState<number>(() =>
     loadChatbotDisplayLevel()
@@ -188,6 +219,13 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
 
   const [customAerisModel, setCustomAerisModel] = useState<StoredAerisModel | null>(null);
   const [customCoreVisual, setCustomCoreVisual] = useState<StoredCoreVisual | null>(null);
+  const {
+    attachment: holoAttachment,
+    patchAttachment: patchHoloAttachment,
+    removeAttachment: removeHoloAttachment,
+    restoreAngelPreset: restoreAngelHoloPreset,
+  } = useAerisHologramAttachment();
+  const [companionMenuOpen, setCompanionMenuOpen] = useState(false);
 
   const [modelStatus, setModelStatus] = useState<{
     loadedType: "procedural" | "vrm" | "glb" | "image";
@@ -200,7 +238,7 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
 
   // Settings Panel state (opened via TopBar Settings icon)
   const [internalSettingsOpen, setInternalSettingsOpen] = useState(false);
-  const [settingsView, setSettingsView] = useState<"main" | "voice">(initialSettingsView);
+  const [settingsView, setSettingsView] = useState<"main" | "voice" | "create-api">(initialSettingsView);
   const settingsOpen = controlledSettingsOpen ?? internalSettingsOpen;
   const setSettingsOpen = (open: boolean) => {
     if (!open) {
@@ -459,6 +497,17 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
               muted: false,
               streamingTts: voiceSettings.streamingTts,
               onAmplitude: onSpeechAmplitude,
+              onProviderUsed: (label) => {
+                if (/fallback|browser-speech/i.test(label)) {
+                  console.info(`[Voice] AetherCoreStage active engine: ${label}`);
+                }
+              },
+              onWarning: (msg) => {
+                console.warn(`[Voice] AetherCoreStage fallback: ${msg}`);
+              },
+              onError: (msg) => {
+                console.warn(`[Voice] AetherCoreStage error: ${msg}`);
+              },
               onDone: () => {
                 onSpeechAmplitude?.(0);
                 onActivityChange?.("idle");
@@ -1008,8 +1057,40 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
         className="relative flex h-full w-full items-center justify-center overflow-hidden select-none bg-[radial-gradient(circle_at_50%_45%,rgba(56,189,248,0.14)_0%,#02040a_58%,#000000_100%)]"
       >
         {/* Dedicated 3D AETHER Core Orb vs AERIS 3D Hologram */}
-        {!webglError ? (
-          <div className="relative z-20 h-full w-full">
+        {!displaySettings.hologramVisible ? (
+          <div
+            data-testid="hologram-hidden-placeholder"
+            className="relative z-20 flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center"
+          >
+            <p className="text-sm font-medium text-neutral-300">
+              {isHologram ? "AERIS Hologram is hidden." : "AETHER Core is hidden."}
+            </p>
+            {onUpdateDisplaySettings && (
+              <button
+                type="button"
+                data-testid="show-hologram-btn"
+                onClick={() =>
+                  onUpdateDisplaySettings({
+                    ...displaySettings,
+                    hologramVisible: true,
+                  })
+                }
+                className="rounded-lg border border-sky-400/50 bg-sky-500/15 px-4 py-2 text-xs font-medium text-sky-100 hover:bg-sky-500/25 cursor-pointer"
+              >
+                Show {isHologram ? "Hologram" : "Core"}
+              </button>
+            )}
+          </div>
+        ) : !webglError ? (
+          <div
+            data-testid="hologram-brightness-wrapper"
+            style={{
+              filter: `brightness(${clampHologramBrightness(
+                displaySettings.hologramBrightness
+              )})`,
+            }}
+            className="relative z-20 h-full w-full transition-[filter] duration-150"
+          >
             {!isHologram ? (
               <AetherCoreOrb3D
                 activity={effectiveActivity}
@@ -1038,6 +1119,7 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                 resetSignal={resetCameraSignal}
                 customModel={customAerisModel}
                 customCoreVisual={customCoreVisual}
+                attachedHologram={holoAttachment}
                 animationSettings={animationSettings}
                 onModelStatusChange={(st) => {
                   setModelStatus(st);
@@ -1051,8 +1133,197 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
         ) : (
           <canvas
             ref={fallbackCanvasRef}
+            style={{
+              filter: `brightness(${clampHologramBrightness(
+                displaySettings.hologramBrightness
+              )})`,
+            }}
             className="relative z-20 h-full w-full pointer-events-none"
           />
+        )}
+
+        {/* Minimal Collapsible Companion 3D Hologram Control Chip (AERIS mode only) */}
+        {isHologram && (
+          <div className="pointer-events-auto absolute top-3 right-3 z-30 flex flex-col items-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => setCompanionMenuOpen((v) => !v)}
+              data-testid="companion-hologram-toggle"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/35 bg-[#050b18]/90 px-2.5 py-1.5 text-[11px] font-medium text-sky-100 hover:border-sky-400 cursor-pointer"
+            >
+              <Boxes className="h-3.5 w-3.5 text-sky-400" />
+              <span className="max-w-[140px] truncate">
+                {holoAttachment
+                  ? holoAttachment.enabled
+                    ? holoAttachment.name
+                    : `${holoAttachment.name} (Hidden)`
+                  : "Attach 3D Hologram"}
+              </span>
+              {companionMenuOpen ? (
+                <ChevronUp className="h-3 w-3 text-slate-400" />
+              ) : (
+                <ChevronDown className="h-3 w-3 text-slate-400" />
+              )}
+            </button>
+
+            {companionMenuOpen && (
+              <div className="w-64 rounded-2xl border border-slate-700/80 bg-[#050b18]/95 p-3 text-[11px] text-slate-200 shadow-2xl space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-white">AERIS 3D Companion</span>
+                  <button
+                    type="button"
+                    onClick={() => setCompanionMenuOpen(false)}
+                    className="rounded p-0.5 text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                {holoAttachment ? (
+                  <>
+                    <div className="rounded-lg border border-slate-800 bg-[#091224] px-2 py-1.5 text-[10px] text-slate-300 space-y-0.5">
+                      <div className="font-medium text-sky-200 truncate">{holoAttachment.name}</div>
+                      <div className="text-slate-400 leading-snug">
+                        {holoAttachment.conversionMethod}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="block space-y-0.5">
+                        <div className="flex justify-between text-slate-400">
+                          <span>Size</span>
+                          <span className="font-mono text-slate-200">{holoAttachment.scale.toFixed(2)}x</span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0.3"
+                          max="1.4"
+                          step="0.02"
+                          value={holoAttachment.scale}
+                          onChange={(e) => patchHoloAttachment({ scale: Number(e.target.value) })}
+                          className="w-full accent-sky-500"
+                        />
+                      </label>
+
+                      <label className="block space-y-0.5">
+                        <div className="flex justify-between text-slate-400">
+                          <span>Position X</span>
+                          <span className="font-mono text-slate-200">{holoAttachment.offsetX.toFixed(2)}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min="-2.4"
+                          max="2.4"
+                          step="0.05"
+                          value={holoAttachment.offsetX}
+                          onChange={(e) => patchHoloAttachment({ offsetX: Number(e.target.value) })}
+                          className="w-full accent-sky-500"
+                        />
+                      </label>
+
+                      <label className="block space-y-0.5">
+                        <div className="flex justify-between text-slate-400">
+                          <span>Height Y</span>
+                          <span className="font-mono text-slate-200">{holoAttachment.offsetY.toFixed(2)}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min="-0.9"
+                          max="1.2"
+                          step="0.05"
+                          value={holoAttachment.offsetY}
+                          onChange={(e) => patchHoloAttachment({ offsetY: Number(e.target.value) })}
+                          className="w-full accent-sky-500"
+                        />
+                      </label>
+
+                      <label className="block space-y-0.5">
+                        <div className="flex justify-between text-slate-400">
+                          <span>Opacity</span>
+                          <span className="font-mono text-slate-200">{Math.round(holoAttachment.opacity * 100)}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0.25"
+                          max="1"
+                          step="0.05"
+                          value={holoAttachment.opacity}
+                          onChange={(e) => patchHoloAttachment({ opacity: Number(e.target.value) })}
+                          className="w-full accent-sky-500"
+                        />
+                      </label>
+
+                      <label className="block space-y-0.5">
+                        <div className="flex justify-between text-slate-400">
+                          <span>Rotation Speed</span>
+                          <span className="font-mono text-slate-200">{holoAttachment.rotationSpeed.toFixed(2)}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0"
+                          max="1.6"
+                          step="0.05"
+                          value={holoAttachment.rotationSpeed}
+                          onChange={(e) => patchHoloAttachment({ rotationSpeed: Number(e.target.value) })}
+                          className="w-full accent-sky-500"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5 pt-1 border-t border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => patchHoloAttachment({ enabled: !holoAttachment.enabled })}
+                        className="flex-1 rounded-lg border border-slate-700 bg-[#0b152a] px-2 py-1 text-[10px] text-slate-200 hover:border-sky-500 cursor-pointer"
+                      >
+                        {holoAttachment.enabled ? "Hide" : "Show"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => restoreAngelHoloPreset()}
+                        className="flex-1 rounded-lg border border-sky-700/60 bg-sky-950/50 px-2 py-1 text-[10px] text-sky-200 hover:bg-sky-900/50 cursor-pointer"
+                      >
+                        Angel Preset
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removeHoloAttachment()}
+                        className="rounded-lg border border-rose-800/70 bg-rose-950/50 px-2 py-1 text-[10px] text-rose-200 hover:bg-rose-900/60 cursor-pointer"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <div className="space-y-2">
+                    <p className="text-[10px] text-slate-400">
+                      No companion 3D object is attached right now.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => restoreAngelHoloPreset()}
+                      className="w-full rounded-lg bg-sky-600 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-sky-500 cursor-pointer"
+                    >
+                      Attach Celestial Angel Hologram
+                    </button>
+                  </div>
+                )}
+
+                {onOpenWorkspaceTab && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCompanionMenuOpen(false);
+                      onOpenWorkspaceTab("images");
+                    }}
+                    className="w-full rounded-lg border border-slate-700 bg-[#0b152a] px-2.5 py-1.5 text-[10px] text-sky-300 hover:border-sky-500 hover:text-white cursor-pointer"
+                  >
+                    Replace in 3D Studio
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         )}
 
         {/* Unified First-Page Chatbot & Voice Controls (Opaque Dark Blue/Black AETHER Styling) */}
@@ -1278,6 +1549,7 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                 )}
 
                 <input
+                  ref={stageInputRef}
                   type="text"
                   data-testid="stage-chat-input"
                   value={stageInput}
@@ -1332,6 +1604,14 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
           "size".includes(q) ||
           "chatbot".includes(q) ||
           "preview".includes(q);
+        const showCreateApiBtn =
+          !q ||
+          "create api".includes(q) ||
+          "api".includes(q) ||
+          "key".includes(q) ||
+          "token".includes(q) ||
+          "external".includes(q) ||
+          "developer".includes(q);
         const showVoiceStudioBtn =
           !q ||
           "voice & character studio".includes(q) ||
@@ -1341,71 +1621,14 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
           "itachi".includes(q) ||
           "mikasa".includes(q) ||
           "hinata".includes(q);
-        const systemItems: Array<{
-          key: string;
-          label: string;
-          icon: React.ComponentType<{ className?: string }>;
-          spanTwo?: boolean;
-          onClick: () => void;
-        }> = [
-          {
-            key: "datacenter",
-            label: "Data & Profile",
-            icon: Database,
-            onClick: () => {
-              setSettingsOpen(false);
-              onOpenWorkspaceTab?.("datacenter");
-            },
-          },
-          {
-            key: "hub",
-            label: "Workspace Hub",
-            icon: Boxes,
-            onClick: () => {
-              setSettingsOpen(false);
-              onOpenWorkspaceTab?.("hub");
-            },
-          },
-          {
-            key: "intelligence",
-            label: "Intelligence Lab",
-            icon: Sparkles,
-            onClick: () => {
-              setSettingsOpen(false);
-              onOpenWorkspaceTab?.("intelligence");
-            },
-          },
-          {
-            key: "ide",
-            label: "MASTER IDE",
-            icon: Code2,
-            onClick: () => {
-              setSettingsOpen(false);
-              onOpenWorkspaceTab?.("ide");
-            },
-          },
-          {
-            key: "cognitive",
-            label: "Cognitive OS",
-            icon: Boxes,
-            onClick: () => {
-              setSettingsOpen(false);
-              onOpenWorkspaceTab?.("cognitive");
-            },
-          },
-        ].filter(
-          (item) =>
-            !q ||
-            item.label.toLowerCase().includes(q) ||
-            "system & workspace".includes(q) ||
-            (item.key === "voice" &&
-              ("orion".includes(q) ||
-                "lyra".includes(q) ||
-                "sera".includes(q) ||
-                "itachi".includes(q) ||
-                "mikasa".includes(q) ||
-                "hinata".includes(q)))
-        );
+        const showExportBtn =
+          !q ||
+          "export".includes(q) ||
+          "apk".includes(q) ||
+          "zip".includes(q) ||
+          "source".includes(q) ||
+          "android".includes(q) ||
+          "download".includes(q);
         const showCharMic = !q || "character mic".includes(q) || "microphone".includes(q);
         const showChatbot = !q || "switch to chatbot".includes(q) || "chat".includes(q);
         const switchModeLabel = `Switch to ${isHologram ? "AETHER Core" : "AERIS Hologram"}`;
@@ -1413,8 +1636,9 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
         const noMatches =
           !showHologramCard &&
           !showDisplayAppearanceCard &&
+          !showCreateApiBtn &&
           !showVoiceStudioBtn &&
-          systemItems.length === 0 &&
+          !showExportBtn &&
           !showCharMic &&
           !showChatbot &&
           !showSwitchMode;
@@ -1428,17 +1652,21 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
               data-testid="core-hold-settings-panel"
               onClick={(e) => e.stopPropagation()}
               className={`flex w-full ${
-                settingsView === "voice" ? "max-w-3xl" : "max-w-md"
+                settingsView === "create-api"
+                  ? "max-w-4xl"
+                  : settingsView === "voice"
+                  ? "max-w-3xl"
+                  : "max-w-md"
               } max-h-[min(88dvh,calc(100dvh-1.5rem))] flex-col overflow-hidden rounded-2xl border border-purple-500/40 bg-[#090714] shadow-[0_0_50px_rgba(168,85,247,0.22)] aether-fade-in`}
             >
               {/* Fixed Top Header */}
               <div className="shrink-0 space-y-2.5 border-b border-purple-500/25 p-4 sm:px-5 sm:pt-4 sm:pb-3.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
-                    {settingsView === "voice" && (
+                    {(settingsView === "voice" || settingsView === "create-api") && (
                       <button
                         type="button"
-                        data-testid="settings-back-from-voice"
+                        data-testid="settings-back-to-main"
                         onClick={() => setSettingsView("main")}
                         aria-label="Back to Settings"
                         className="flex h-8 w-8 items-center justify-center rounded-lg border border-purple-500/30 bg-black text-neutral-300 hover:text-white cursor-pointer shrink-0"
@@ -1447,7 +1675,11 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                       </button>
                     )}
                     <h2 className="font-display text-base font-semibold text-white truncate">
-                      {settingsView === "voice" ? "Voice & Character Studio" : "Settings"}
+                      {settingsView === "voice"
+                        ? "Voice & Character Studio"
+                        : settingsView === "create-api"
+                        ? "Create API"
+                        : "Settings"}
                     </h2>
                   </div>
                   <button
@@ -1479,17 +1711,25 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                 style={{ WebkitOverflowScrolling: "touch" }}
                 className="min-h-0 flex-1 overflow-y-auto overscroll-contain touch-pan-y scroll-smooth p-4 sm:p-5 pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom))] space-y-3"
               >
-                {settingsView === "voice" && voiceSettings && onUpdateVoiceSettings ? (
+                {settingsView === "create-api" ? (
+                  <Suspense
+                    fallback={
+                      <div className="flex items-center gap-2 py-8 text-xs text-neutral-400">
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        <span>Loading Create API...</span>
+                      </div>
+                    }
+                  >
+                    <LazyCreateApiView />
+                  </Suspense>
+                ) : settingsView === "voice" && voiceSettings && onUpdateVoiceSettings ? (
                   <VoiceSettingsView
                     embedded
                     settings={voiceSettings}
                     onUpdateSettings={onUpdateVoiceSettings}
                     onAmplitudeChange={onSpeechAmplitude ?? (() => {})}
                     onActivityChange={(busy) => onActivityChange?.(busy)}
-                    onOpenIntegrations={() => {
-                      setSettingsOpen(false);
-                      onOpenWorkspaceTab?.("integrations");
-                    }}
+                    onOpenIntegrations={() => setSettingsView("create-api")}
                   />
                 ) : (
                   <>
@@ -1500,8 +1740,24 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                     )}
 
                     {/* Quick Actions */}
-                    {(showVoiceStudioBtn || showCharMic || showChatbot || showSwitchMode) && (
+                    {(showCreateApiBtn || showVoiceStudioBtn || showExportBtn || showCharMic || showChatbot || showSwitchMode) && (
                       <div data-testid="settings-quick-actions" className="space-y-2">
+                        {showCreateApiBtn && (
+                          <button
+                            type="button"
+                            data-testid="settings-open-create-api-btn"
+                            onClick={() => setSettingsView("create-api")}
+                            className="w-full inline-flex items-center justify-between gap-2 rounded-xl border border-emerald-400/50 bg-[#071e17] px-4 py-2.5 text-xs font-semibold text-white hover:border-emerald-300 hover:bg-[#0b2a20] cursor-pointer transition-colors"
+                          >
+                            <span className="inline-flex items-center gap-2 min-w-0">
+                              <KeyRound className="h-4 w-4 text-emerald-300 shrink-0" />
+                              <span className="truncate">Create API</span>
+                            </span>
+                            <span className="rounded-md bg-emerald-500/20 px-2 py-0.5 text-[10px] font-medium text-emerald-200 shrink-0">
+                              External Access
+                            </span>
+                          </button>
+                        )}
                         {showVoiceStudioBtn && (
                           <button
                             type="button"
@@ -1514,9 +1770,15 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                               <span className="truncate">Voice &amp; Character Studio</span>
                             </span>
                             <span className="rounded-md bg-sky-500/20 px-2 py-0.5 text-[10px] font-medium text-sky-200 shrink-0">
-                              ORION · LYRA · SERA
+                              Universal AI Voice
                             </span>
                           </button>
+                        )}
+                        {showExportBtn && (
+                          <SourceExportMenu
+                            label="Export Source (APK / ZIP)"
+                            className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-indigo-400/60 bg-[#0d102b] px-4 py-2.5 text-xs font-semibold text-indigo-100 hover:border-indigo-300 hover:bg-[#161a40] cursor-pointer transition-colors"
+                          />
                         )}
                         {showCharMic && (
                           <button
@@ -1651,35 +1913,9 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                         displaySize={chatbotDisplayLevel}
                         onChangeOpacity={handleChatbotOpacityChange}
                         onChangeDisplaySize={handleChatbotDisplayLevelChange}
+                        displaySettings={displaySettings}
+                        onUpdateDisplaySettings={onUpdateDisplaySettings}
                       />
-                    )}
-
-                    {/* System & Workspace Options */}
-                    {systemItems.length > 0 && (
-                      <div className="rounded-xl border border-purple-500/30 bg-purple-950/15 p-3 space-y-2">
-                        <div className="text-xs font-semibold text-purple-200">
-                          System &amp; Workspace
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          {systemItems.map((item) => {
-                            const Icon = item.icon;
-                            return (
-                              <button
-                                key={item.key}
-                                type="button"
-                                data-testid={item.key === "voice" ? "settings-open-voice-studio-btn" : undefined}
-                                onClick={item.onClick}
-                                className={`${
-                                  item.spanTwo ? "col-span-2 justify-center" : ""
-                                } inline-flex items-center gap-2 rounded-xl border border-purple-500/25 bg-black/70 px-2.5 py-2 text-xs font-medium text-neutral-200 hover:border-purple-400 hover:text-white cursor-pointer`}
-                              >
-                                <Icon className="h-3.5 w-3.5 text-purple-300 shrink-0" />
-                                <span className="truncate">{item.label}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
                     )}
                   </>
                 )}

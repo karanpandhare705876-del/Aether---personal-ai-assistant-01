@@ -250,7 +250,9 @@ export function runModuleHealthDiagnostics(): {
   try {
     if (fs.existsSync(firebaseConfigPath)) {
       const cfg = JSON.parse(fs.readFileSync(firebaseConfigPath, "utf8")) as Record<string, unknown>;
-      firebaseValid = Boolean(cfg.projectId && cfg.apiKey && cfg.firestoreDatabaseId);
+      firebaseValid = Boolean(
+        cfg.projectId && cfg.apiKey && (cfg.appId || cfg.firestoreDatabaseId)
+      );
       firebaseProjectId = String(cfg.projectId || "unknown");
     }
   } catch {

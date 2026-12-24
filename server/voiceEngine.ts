@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -47,6 +48,7 @@ export interface PersistedVoiceProfile {
   volume: number;
   language: VoiceLanguage;
   emotion: VoiceEmotion;
+  geminiVoiceOverride?: string;
   customElevenLabsVoiceId?: string;
 }
 
@@ -115,12 +117,39 @@ export function sanitizeElevenLabsVoiceId(raw?: string | null): string {
   return /^[a-zA-Z0-9_-]{8,64}$/.test(trimmed) ? trimmed : "";
 }
 
+export const UNIVERSAL_GEMINI_VOICE = "Sulafat" as const;
+export const UNIVERSAL_VOICE_LABEL = "Universal AI Voice (Sulafat)";
+
+export const ALLOWED_GEMINI_VOICES = [
+  "Charon",
+  "Orus",
+  "Fenrir",
+  "Algenib",
+  "Gacrux",
+  "Kore",
+  "Aoede",
+  "Despina",
+  "Sulafat",
+  "Leda",
+  "Zephyr",
+] as const;
+
+export type GeminiVoicePresetName = (typeof ALLOWED_GEMINI_VOICES)[number];
+
+export function sanitizeGeminiVoiceId(raw?: string | null): GeminiVoicePresetName | "" {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  return (ALLOWED_GEMINI_VOICES as readonly string[]).includes(trimmed)
+    ? (trimmed as GeminiVoicePresetName)
+    : "";
+}
+
 export const DEFAULT_PERSISTED_VOICE_SETTINGS: PersistedVoiceSettings = {
-  activeVoice: "lyra",
-  aetherVoice: "orion",
+  activeVoice: "aeris",
+  aetherVoice: "aether",
   aerisVoice: "lyra",
   updatedAt: 1,
-  syncWithVisualMode: true,
+  syncWithVisualMode: false,
   provider: "auto",
   muted: false,
   autoSpeakReplies: false,
@@ -136,66 +165,71 @@ export const DEFAULT_PERSISTED_VOICE_SETTINGS: PersistedVoiceSettings = {
     aether: {
       id: "aether",
       name: "AETHER",
-      personaName: "ATLAS",
-      belongsTo: "AETHER",
-      voiceType: "Male",
-      speed: 0.98,
-      pitch: 0.9,
+      personaName: "Universal AI Voice",
+      belongsTo: "AETHER & AERIS",
+      voiceType: "Female",
+      speed: 1.0,
+      pitch: 1.0,
       volume: 1.0,
       language: "auto",
-      emotion: "confident",
+      emotion: "adaptive",
+      geminiVoiceOverride: UNIVERSAL_GEMINI_VOICE,
       customElevenLabsVoiceId: "",
     },
     aeris: {
       id: "aeris",
       name: "AERIS",
-      personaName: "AIRA",
-      belongsTo: "AERIS",
+      personaName: "Universal AI Voice",
+      belongsTo: "AETHER & AERIS",
       voiceType: "Female",
       speed: 1.0,
-      pitch: 1.04,
+      pitch: 1.0,
       volume: 1.0,
       language: "auto",
-      emotion: "warm",
+      emotion: "adaptive",
+      geminiVoiceOverride: UNIVERSAL_GEMINI_VOICE,
       customElevenLabsVoiceId: "",
     },
     lyra: {
       id: "lyra",
       name: "LYRA",
-      personaName: "Mikasa-inspired",
-      belongsTo: "AERIS",
+      personaName: "Universal AI Voice",
+      belongsTo: "AETHER & AERIS",
       voiceType: "Female",
-      speed: 0.96,
-      pitch: 0.94,
+      speed: 1.0,
+      pitch: 1.0,
       volume: 1.0,
       language: "auto",
-      emotion: "calm",
+      emotion: "adaptive",
+      geminiVoiceOverride: UNIVERSAL_GEMINI_VOICE,
       customElevenLabsVoiceId: "",
     },
     sera: {
       id: "sera",
       name: "SERA",
-      personaName: "Hinata-inspired",
-      belongsTo: "AERIS",
+      personaName: "Universal AI Voice",
+      belongsTo: "AETHER & AERIS",
       voiceType: "Female",
-      speed: 0.92,
-      pitch: 1.18,
+      speed: 1.0,
+      pitch: 1.0,
       volume: 1.0,
       language: "auto",
-      emotion: "warm",
+      emotion: "adaptive",
+      geminiVoiceOverride: UNIVERSAL_GEMINI_VOICE,
       customElevenLabsVoiceId: "",
     },
     orion: {
       id: "orion",
       name: "ORION",
-      personaName: "Itachi-inspired",
-      belongsTo: "AETHER",
-      voiceType: "Male",
-      speed: 0.88,
-      pitch: 0.72,
+      personaName: "Universal AI Voice",
+      belongsTo: "AETHER & AERIS",
+      voiceType: "Female",
+      speed: 1.0,
+      pitch: 1.0,
       volume: 1.0,
       language: "auto",
-      emotion: "serious",
+      emotion: "adaptive",
+      geminiVoiceOverride: UNIVERSAL_GEMINI_VOICE,
       customElevenLabsVoiceId: "",
     },
   },
@@ -240,6 +274,7 @@ function sanitizeProfile(
     emotion: validEmotions.includes(incoming?.emotion as VoiceEmotion)
       ? (incoming?.emotion as VoiceEmotion)
       : base.emotion,
+    geminiVoiceOverride: UNIVERSAL_GEMINI_VOICE,
     customElevenLabsVoiceId: sanitizeElevenLabsVoiceId(incoming?.customElevenLabsVoiceId),
   };
 }
@@ -263,24 +298,35 @@ export function normalizePersistedVoiceSettings(
     "energetic",
     "empathetic",
   ];
-  const normalizedAetherVoice: VoiceIdentityId = "orion";
-  const incomingAeris = normalizeServerVoiceId(raw?.aerisVoice);
-  const normalizedAerisVoice: AerisCharacterVoiceId =
-    incomingAeris === "sera" ? "sera" : "lyra";
   const rawActive = normalizeServerVoiceId(raw?.activeVoice);
+  const canonicalIncoming =
+    rawProfiles[rawActive] ??
+    rawProfiles.aeris ??
+    rawProfiles.aether ??
+    rawProfiles.lyra ??
+    rawProfiles.orion ??
+    rawProfiles.sera;
+  const sharedProfile = sanitizeProfile("aeris", canonicalIncoming);
   const updatedAt =
     typeof raw?.updatedAt === "number" && Number.isFinite(raw.updatedAt) && raw.updatedAt > 0
       ? raw.updatedAt
       : Date.now();
+  const buildUnified = (id: VoiceIdentityId): PersistedVoiceProfile => ({
+    ...DEFAULT_PERSISTED_VOICE_SETTINGS.profiles[id],
+    speed: sharedProfile.speed,
+    pitch: sharedProfile.pitch,
+    volume: sharedProfile.volume,
+    language: sharedProfile.language,
+    emotion: sharedProfile.emotion,
+    geminiVoiceOverride: UNIVERSAL_GEMINI_VOICE,
+    customElevenLabsVoiceId: sharedProfile.customElevenLabsVoiceId,
+  });
   return {
     activeVoice: rawActive,
-    aetherVoice: normalizedAetherVoice,
-    aerisVoice: normalizedAerisVoice,
+    aetherVoice: "aether",
+    aerisVoice: "lyra",
     updatedAt,
-    syncWithVisualMode:
-      typeof raw?.syncWithVisualMode === "boolean"
-        ? raw.syncWithVisualMode
-        : DEFAULT_PERSISTED_VOICE_SETTINGS.syncWithVisualMode,
+    syncWithVisualMode: false,
     provider: validProviders.includes(raw?.provider as VoiceProviderId)
       ? (raw?.provider as VoiceProviderId)
       : DEFAULT_PERSISTED_VOICE_SETTINGS.provider,
@@ -304,11 +350,11 @@ export function normalizePersistedVoiceSettings(
     bargeInEnabled:
       typeof raw?.bargeInEnabled === "boolean" ? raw.bargeInEnabled : true,
     profiles: {
-      aether: sanitizeProfile("aether", rawProfiles.aether),
-      aeris: sanitizeProfile("aeris", rawProfiles.aeris),
-      lyra: sanitizeProfile("lyra", rawProfiles.lyra),
-      sera: sanitizeProfile("sera", rawProfiles.sera),
-      orion: sanitizeProfile("orion", rawProfiles.orion),
+      aether: buildUnified("aether"),
+      aeris: buildUnified("aeris"),
+      lyra: buildUnified("lyra"),
+      sera: buildUnified("sera"),
+      orion: buildUnified("orion"),
     },
   };
 }
@@ -380,7 +426,7 @@ export interface VoiceIdentityDescriptor {
   voiceType: "Male" | "Female";
   voiceAuthenticity: "native-ai" | "similar-style";
   authenticityLabel: string;
-  geminiVoice: "Charon" | "Kore" | "Leda" | "Aoede" | "Orus";
+  geminiVoice: GeminiVoicePresetName;
   openaiVoice: "onyx" | "nova" | "sage" | "shimmer" | "ash";
   openaiLegacyVoice: "onyx" | "nova" | "alloy" | "shimmer" | "echo";
   elevenLabsVoiceId: string;
@@ -391,122 +437,49 @@ export interface VoiceIdentityDescriptor {
   sampleTextKo?: string;
 }
 
-export const VOICE_IDENTITIES: Record<VoiceIdentityId, VoiceIdentityDescriptor> = {
-  aether: {
-    id: "aether",
-    name: "AETHER",
-    personaName: "ATLAS",
-    belongsTo: "AETHER",
-    voiceType: "Male",
-    voiceAuthenticity: "native-ai",
-    authenticityLabel: "ATLAS — Native AI Core Voice",
-    geminiVoice: "Charon",
-    openaiVoice: "onyx",
-    openaiLegacyVoice: "onyx",
-    elevenLabsVoiceId: "onwK4e9ZLuTAKqWW03F9",
-    personalitySummary:
-      "ATLAS: Calm, deep, clear, composed masculine core voice for AETHER — confident intelligence and effortless multilingual clarity.",
-    baseStylePrompt:
-      "You are ATLAS, the calm, deep, clear, intelligent, and composed masculine voice of AETHER. Speak with natural pauses, steady resonance, crisp pronunciation of technical terms, and fluent English, Hindi, Hinglish, Marathi, Japanese, and Korean cadence.",
-    sampleTextEn:
-      "This is ATLAS, AETHER Core. Ready for real-time voice conversation. What shall we solve or build?",
-    sampleTextHi:
-      "मैं ATLAS हूँ, AETHER Core। बताइए आज हम किस विषय को समझें या तैयार करें।",
-    sampleTextKo:
-      "안녕하세요, AETHER 코어의 아틀라스입니다. 무엇을 도와드릴까요?",
-  },
-  aeris: {
-    id: "aeris",
-    name: "AERIS",
-    personaName: "AIRA",
-    belongsTo: "AERIS",
+const UNIVERSAL_BASE_STYLE_PROMPT =
+  "You are the single universal professional AI voice shared by AETHER, AERIS, ORION, LYRA, and SERA. Speak with natural warmth, clarity, calm confidence, smooth conversational rhythm, authentic micro-pauses, zero robotic stiffness, zero theatrical exaggeration, and NO background music or sound effects. Maintain this exact consistent natural voice identity across Hindi, English, Hinglish, Marathi, Japanese, and Korean — matching the native pronunciation, intonation, and cadence of whichever language is spoken.";
+
+const UNIVERSAL_PERSONALITY_SUMMARY =
+  "One natural, calm, warm, clear, expressive, and professional AI voice shared by AETHER, AERIS, ORION, LYRA, and SERA across Hindi, English, Hinglish, Marathi, Japanese, and Korean.";
+
+const UNIVERSAL_SAMPLE_EN =
+  "Hello! I am your universal AI voice for AETHER and AERIS. Ask me anything and I will answer quickly and naturally.";
+const UNIVERSAL_SAMPLE_HI =
+  "नमस्ते! मैं ईथर और एरिस की एकल, स्पष्ट और प्राकृतिक एआई आवाज़ हूँ। बताइए आज हम किस विषय पर बात करें।";
+const UNIVERSAL_SAMPLE_KO =
+  "안녕하세요! AETHER와 AERIS의 통합 AI 음성입니다. 무엇을 도와드릴까요?";
+
+function makeUniversalIdentity(
+  id: VoiceIdentityId,
+  name: "AETHER" | "AERIS" | "LYRA" | "SERA" | "ORION"
+): VoiceIdentityDescriptor {
+  return {
+    id,
+    name,
+    personaName: "Universal AI Voice",
+    belongsTo: "AETHER & AERIS",
     voiceType: "Female",
     voiceAuthenticity: "native-ai",
-    authenticityLabel: "AIRA — Native AI Companion Voice",
-    geminiVoice: "Kore",
+    authenticityLabel: UNIVERSAL_VOICE_LABEL,
+    geminiVoice: UNIVERSAL_GEMINI_VOICE,
     openaiVoice: "nova",
     openaiLegacyVoice: "nova",
-    elevenLabsVoiceId: "21m00Tcm4TlvDq8ikWAM",
-    personalitySummary:
-      "AIRA: Mature, warm, elegant, friendly, emotionally expressive female voice for AERIS — intelligent and naturally conversational.",
-    baseStylePrompt:
-      "You are AIRA, the mature, warm, elegant, friendly, intelligent, calm, and emotionally expressive female voice of AERIS. Speak with effortless micro-pauses, natural rhythm, warmth without shrillness, and authentic English, Hindi, Hinglish, Marathi, Japanese, and Korean flow.",
-    sampleTextEn:
-      "Hi! I am AIRA, the voice of AERIS. Let us think, create, and talk naturally together.",
-    sampleTextHi:
-      "Hello! Main AIRA hoon, AERIS ki voice. Bataiye aaj kis cheez mein madad karoon?",
-    sampleTextKo:
-      "안녕하세요! 저는 AERIS의 목소리 아이라예요. 무엇을 함께 해볼까요?",
-  },
-  lyra: {
-    id: "lyra",
-    name: "LYRA",
-    personaName: "Mikasa-inspired",
-    belongsTo: "AERIS",
-    voiceType: "Female",
-    voiceAuthenticity: "similar-style",
-    authenticityLabel: "AERIS · Mikasa-inspired (Original AI Voice)",
-    geminiVoice: "Leda",
-    openaiVoice: "sage",
-    openaiLegacyVoice: "alloy",
-    elevenLabsVoiceId: "XB0fDUnXU5powFXDhCwa",
-    personalitySummary:
-      "Mikasa-inspired female voice for AERIS — mature, calm, slightly deep (~182–239 Hz ref), elegant, focused, and emotionally controlled. Pure speech only, zero music.",
-    baseStylePrompt:
-      "Original mature, calm, slightly deep female voice inspired by focused calm anime resolve (reference F0 ~222 Hz, range 182-239 Hz). Speak cleanly, elegantly, and steadily with crisp articulation, emotional control, zero shrillness, and NO background music or sound effects. Natural fluency in English, Hindi, Hinglish, Marathi, Japanese, and Korean.",
-    sampleTextEn:
-      "Stay calm and focused. Tell me what needs to be done, and I will handle it cleanly.",
-    sampleTextHi:
-      "शांत और केंद्रित रहें। बस मुझे बताइए क्या करना है, मैं इसे पूरी स्पष्टता से संभाल लूँगी।",
-    sampleTextKo:
-      "침착하게 집중하세요. 필요한 일을 알려주시면 깔끔하게 처리할게요.",
-  },
-  sera: {
-    id: "sera",
-    name: "SERA",
-    personaName: "Hinata-inspired",
-    belongsTo: "AERIS",
-    voiceType: "Female",
-    voiceAuthenticity: "similar-style",
-    authenticityLabel: "AERIS · Hinata-inspired (Original AI Voice)",
-    geminiVoice: "Aoede",
-    openaiVoice: "shimmer",
-    openaiLegacyVoice: "shimmer",
     elevenLabsVoiceId: "EXAVITQu4vr4xnSDxMaL",
-    personalitySummary:
-      "Hinata-inspired female voice for AERIS — soft, gentle, warm, sweet, and polite (~225–410 Hz ref) with delicate micro-pauses. Pure speech only, zero music.",
-    baseStylePrompt:
-      "Original soft, gentle, warm, sweet, and polite female voice inspired by kind gentle anime delivery (reference F0 ~355 Hz, range 225-410 Hz). Speak with delicate softness, sincere empathy, friendly natural phrasing, gentle micro-pauses, and NO background music or sound effects. Natural fluency in English, Hindi, Hinglish, Marathi, Japanese, and Korean.",
-    sampleTextEn:
-      "I am right here with you. Take your time, and we will work through everything gently together.",
-    sampleTextHi:
-      "मैं यहीं आपके साथ हूँ। आराम से बताइए, हम हर बात को धीरे-धीरे और अच्छे से पूरा करेंगे।",
-    sampleTextKo:
-      "제가 바로 곁에 있어요. 천천히 하나씩 함께 해봐요.",
-  },
-  orion: {
-    id: "orion",
-    name: "ORION",
-    personaName: "Itachi-inspired",
-    belongsTo: "AETHER",
-    voiceType: "Male",
-    voiceAuthenticity: "similar-style",
-    authenticityLabel: "AETHER Default · Itachi-inspired (Original AI Voice)",
-    geminiVoice: "Orus",
-    openaiVoice: "ash",
-    openaiLegacyVoice: "echo",
-    elevenLabsVoiceId: "N2lVS1w4EtoT3dr4eOWO",
-    personalitySummary:
-      "Itachi-inspired male voice (AETHER default) — calm, deep, mature, composed, and serious (~88–172 Hz ref) with deliberate pauses. Pure speech only, zero music.",
-    baseStylePrompt:
-      "Original calm, deep, mature, composed, and serious baritone male voice inspired by quiet stoic wisdom (reference F0 ~95 Hz, range 88-172 Hz). Deliver with unhurried deliberate pauses, controlled quiet authority, crystal-clear pronunciation, and NO background music, dramatic soundtrack, or sound effects. Natural fluency in English, Hindi, Hinglish, Marathi, Japanese, and Korean.",
-    sampleTextEn:
-      "Look closely beneath the surface. Clarity arrives only when the mind becomes completely still.",
-    sampleTextHi:
-      "सतह से आगे ध्यान से देखिए। जब मन पूरी तरह शांत होता है, तभी वास्तविक स्पष्टता दिखाई देती है।",
-    sampleTextKo:
-      "표면 너머를 차분히 보세요. 마음이 고요해질 때 진정한 명확함이 보입니다.",
-  },
+    personalitySummary: UNIVERSAL_PERSONALITY_SUMMARY,
+    baseStylePrompt: UNIVERSAL_BASE_STYLE_PROMPT,
+    sampleTextEn: UNIVERSAL_SAMPLE_EN,
+    sampleTextHi: UNIVERSAL_SAMPLE_HI,
+    sampleTextKo: UNIVERSAL_SAMPLE_KO,
+  };
+}
+
+export const VOICE_IDENTITIES: Record<VoiceIdentityId, VoiceIdentityDescriptor> = {
+  aether: makeUniversalIdentity("aether", "AETHER"),
+  aeris: makeUniversalIdentity("aeris", "AERIS"),
+  lyra: makeUniversalIdentity("lyra", "LYRA"),
+  sera: makeUniversalIdentity("sera", "SERA"),
+  orion: makeUniversalIdentity("orion", "ORION"),
 };
 
 export function detectLanguage(
@@ -518,8 +491,15 @@ export function detectLanguage(
     SupportedSpeechLocale,
     "auto"
   >;
-  // Always honor unmistakable non-Latin scripts in the spoken text even if a profile was pinned to en-US
-  if (/[\u0900-\u097F\u3040-\u30FF\uAC00-\uD7AF\u4E00-\u9FFF\u0980-\u09FF\u0B80-\u0BFF\u0C00-\u0C7F\u0A80-\u0AFF\u0A00-\u0A7F\u0400-\u04FF\u0600-\u06FF]/.test(text)) {
+  // Honor unmistakable non-Latin scripts in the spoken text, while respecting an explicit
+  // same-script locale choice (e.g. mr-IN vs hi-IN for Devanagari)
+  if (/[\u0900-\u097F]/.test(text)) {
+    if (requested === "mr-IN" || requested === "hi-IN") {
+      return requested;
+    }
+    return detectedLocale;
+  }
+  if (/[\u3040-\u30FF\uAC00-\uD7AF\u4E00-\u9FFF\u0980-\u09FF\u0B80-\u0BFF\u0C00-\u0C7F\u0A80-\u0AFF\u0A00-\u0A7F\u0400-\u04FF\u0600-\u06FF]/.test(text)) {
     return detectedLocale;
   }
   if (
@@ -545,7 +525,31 @@ export function cleanTextForSpeech(raw: string): string {
     .slice(0, 2400);
 }
 
-export function polishTextForPronunciation(text: string): string {
+export function polishTextForPronunciation(
+  text: string,
+  language?: Exclude<SupportedSpeechLocale, "auto">
+): string {
+  const hasDevanagari = /[\u0900-\u097F]/.test(text);
+  const isHindiDevanagari = hasDevanagari && (language === "hi-IN" || language === "mr-IN");
+
+  if (isHindiDevanagari) {
+    // Keep Devanagari sentences sounding natively Indian instead of forcing English respellings mid-sentence
+    return text
+      .replace(/\bAETHER\b/g, "ईथर")
+      .replace(/\bAERIS\b/g, "एरिस")
+      .replace(/\bAIRA\b/g, "आयरा")
+      .replace(/\bUI\/UX\b/gi, "यूआई और यूएक्स")
+      .replace(/\bGLB\b/g, "जी एल बी")
+      .replace(/\bGLTF\b/g, "जी एल टी एफ")
+      .replace(/\bSTL\b/g, "एस टी एल")
+      .replace(/\bOBJ\b/g, "ओ बी जे")
+      .replace(/\bTSX\b/g, "टी एस एक्स")
+      .replace(/\bAPI\b/g, "ए पी आई")
+      .replace(/\bAPIs\b/g, "ए पी आईज़")
+      .replace(/\bSQL\b/g, "एस क्यू एल")
+      .replace(/\bVS Code\b/g, "वी एस कोड");
+  }
+
   return text
     .replace(/\bGLB\b/g, "G L B")
     .replace(/\bGLTF\b/g, "G L T F")
@@ -597,41 +601,35 @@ export function normalizeVoiceTranscript(raw: string): {
  */
 export function shapeSpeechProsody(
   rawText: string,
-  identity: VoiceIdentityId,
+  _identity: VoiceIdentityId,
   language: Exclude<SupportedSpeechLocale, "auto">
 ): string {
-  const cleaned = polishTextForPronunciation(cleanTextForSpeech(rawText));
+  // Preserve paragraph breaks as subtle natural sentence pauses before collapsing whitespace
+  const withParagraphPauses = rawText
+    .replace(/\r\n/g, "\n")
+    .replace(/([^\n।?!.。！？])\s*\n{2,}/g, "$1. ");
+  const cleaned = polishTextForPronunciation(cleanTextForSpeech(withParagraphPauses), language);
   if (!cleaned) return "";
 
-  let shaped = cleaned
-    .replace(/([।?!.。！？])\s*/g, "$1  ")
+  const shaped = cleaned
+    .replace(/([।?!.。！？])\s*/g, "$1 ")
     .replace(/\s*—\s*/g, ", ")
-    .replace(/\s*:\s+/g, ": ");
+    .replace(/\s*:\s+/g, ": ")
+    .replace(/;\s+/g, ". ");
 
-  if (identity === "orion") {
-    // Deliberate reflective cadence with gentle sentence breathing space
-    shaped = shaped.replace(/([।.])\s+/g, "$1 ... ");
-  } else if (identity === "sera") {
-    // Soft polite phrasing before conjunctions in Hindi/English
-    if (language === "hi-IN") {
-      shaped = shaped.replace(/\s+(और|लेकिन|क्योंकि)\s+/g, ", $1 ");
-    } else {
-      shaped = shaped.replace(/\s+(however|because|therefore)\s+/gi, ", $1 ");
-    }
-  } else if (identity === "lyra") {
-    // Crisp, grounded statements
-    shaped = shaped.replace(/;\s+/g, ". ");
-  }
-
-  return shaped.replace(/\s{3,}/g, "  ").trim().slice(0, 2400);
+  return shaped.replace(/\s{2,}/g, " ").trim().slice(0, 2400);
 }
 
 export function getVoiceSystemStatus(): {
+  universalVoice: GeminiVoicePresetName;
+  universalVoiceLabel: string;
   providers: Array<{
     provider: Exclude<VoiceProviderId, "auto">;
     label: string;
     available: boolean;
     reason: string;
+    profileSupport?: "preset-style" | "custom-voice-id" | "device-prosody";
+    compatibilityNote?: string;
   }>;
   liveCapabilities?: Array<{
     id: string;
@@ -656,14 +654,19 @@ export function getVoiceSystemStatus(): {
     (elevenRec ? elevenRec.connected || Boolean(process.env.ELEVENLABS_API_KEY?.trim()) : true);
 
   return {
+    universalVoice: UNIVERSAL_GEMINI_VOICE,
+    universalVoiceLabel: UNIVERSAL_VOICE_LABEL,
     providers: [
       {
         provider: "gemini-tts",
-        label: "Gemini 3.8 Flash Lite TTS (Primary + Streaming PCM)",
+        label: "Gemini Neural TTS (Sulafat · Universal Voice)",
         available: hasGemini,
         reason: hasGemini
           ? "Connected via server AI credentials."
           : "GEMINI_API_KEY not configured in Settings > Secrets.",
+        profileSupport: "preset-style",
+        compatibilityNote:
+          "Single universal voice (Sulafat) shared across AETHER, AERIS, ORION, LYRA, and SERA for Hindi, English, Hinglish, Marathi, Japanese, and Korean.",
       },
       {
         provider: "openai-tts",
@@ -672,6 +675,9 @@ export function getVoiceSystemStatus(): {
         reason: hasOpenAi
           ? "Connected in Integrations Vault."
           : "Connect OpenAI in Plugins & Integrations to enable.",
+        profileSupport: "preset-style",
+        compatibilityNote:
+          "Uses the unified nova voice across AETHER, AERIS, ORION, LYRA, and SERA.",
       },
       {
         provider: "elevenlabs",
@@ -680,12 +686,18 @@ export function getVoiceSystemStatus(): {
         reason: hasElevenLabs
           ? "Connected in Integrations Vault (supports custom Voice IDs)."
           : "Connect ElevenLabs in Plugins & Integrations to enable.",
+        profileSupport: "custom-voice-id",
+        compatibilityNote:
+          "Uses a single unified ElevenLabs Voice ID across all companions when configured.",
       },
       {
         provider: "browser-speech",
         label: "Browser Native Speech",
         available: true,
-        reason: "Always available locally in the browser with clause-level pacing.",
+        reason: "Always available locally in the browser with language-aware voice matching.",
+        profileSupport: "device-prosody",
+        compatibilityNote:
+          "Uses the best installed device voice matching the detected language (Hindi, English, Marathi, Japanese, Korean).",
       },
     ],
     liveCapabilities: [
@@ -724,13 +736,7 @@ export function getVoiceSystemStatus(): {
         reason: "Always ready locally with echo cancellation, noise suppression & barge-in.",
       },
     ],
-    identities: [
-      VOICE_IDENTITIES.aeris,
-      VOICE_IDENTITIES.aether,
-      VOICE_IDENTITIES.lyra,
-      VOICE_IDENTITIES.sera,
-      VOICE_IDENTITIES.orion,
-    ],
+    identities: [VOICE_IDENTITIES.aeris],
   };
 }
 
@@ -740,35 +746,50 @@ export function buildDynamicStyleInstruction(params: {
   emotion: VoiceEmotion;
   speed: number;
   pitch: number;
+  sampleText?: string;
 }): string {
   const langDef = getLanguageDefinition(params.language);
+  const sampleHasDevanagari = params.sampleText ? /[\u0900-\u097F]/.test(params.sampleText) : true;
+  const isRomanHinglish = params.language === "hi-IN" && !sampleHasDevanagari;
+
   const langNote =
     params.language === "hi-IN"
-      ? "Speak Hindi naturally with authentic warm Indian intonation, soft consonant clarity, and conversational human pauses — never sound stiff or translated."
+      ? isRomanHinglish
+        ? "Speak fluent, educated Indian Hinglish with natural Hindi cadence and accurate pronunciation of both Hindi words and English technical terms. Keep transitions smooth with zero awkward English accent on Hindi words and zero sudden tone shifts."
+        : "Speak like an educated, professional native Indian Hindi speaker. Pronounce every Devanagari word cleanly with authentic Hindi aspirated and retroflex consonants, natural Indian stress, smooth sentence rhythm, and measured pauses. Never read Hindi with an English accent, never sound robotic, and never over-dramatize. Pronounce any explicit English technical term cleanly without breaking flow."
+      : params.language === "mr-IN"
+      ? "Speak natural native Marathi with authentic Maharashtrian intonation and rhythm, pronouncing Marathi sounds like ळ, च/ज, and vowel endings distinctly and naturally — never read Marathi with a Hindi accent."
+      : params.language === "ja-JP"
+      ? "Speak natural native Japanese with authentic Tokyo pitch accent, smooth mora timing, polite warm conversational intonation, clear particles, and gentle sentence-final cadence. Never sound English-accented or robotic."
+      : params.language === "ko-KR"
+      ? "Speak natural native Korean with authentic Seoul intonation, smooth consonant linking (연음), soft natural endings, crisp Hangul vowels, and relaxed conversational rhythm. Never sound mechanical or clipped."
       : params.language === "en-IN"
-      ? "Pronounce Indian English naturally, smoothly, and clearly without exaggerated stereotypes, preserving natural Hinglish names cleanly."
+      ? "Speak fluent, clear, educated professional English with natural conversational rhythm, accurate word stress, clean consonants, gentle question intonation, and natural pauses. Avoid robotic pacing and avoid exaggerated or distorted accents."
       : params.language === "en-US"
-      ? "Speak crisp, natural conversational English with authentic human breathing rhythm."
-      : `Speak ${langDef.name} (${params.language}) naturally with native prosody, clear pronunciation, and authentic conversational pacing.`;
+      ? "Speak fluent, clear, professional conversational English with crisp articulation, authentic human sentence rhythm, subtle stress on key words, and smooth transitions between sentences."
+      : `Speak native ${langDef.name} (${params.language}) with authentic prosody, clear pronunciation, natural question inflection, and professional human pacing.`;
 
   const emotionNote =
     params.emotion === "adaptive"
-      ? "Match emotional warmth, empathy, or focus naturally to the meaning of the words."
-      : `Express a clearly ${params.emotion} emotional tone without over-acting.`;
+      ? "Adapt warmth, calm focus, and clarity naturally to the meaning of each sentence, like a composed real person."
+      : `Express a subtle, natural ${params.emotion} professional tone without exaggerating or over-acting.`;
 
   const paceNote =
     params.speed < 0.9
-      ? "Deliver at a slightly slower, deliberate pace with calm breathing pauses."
+      ? "Deliver at a calm, unhurried pace with clean breathing pauses at punctuation."
       : params.speed > 1.1
-      ? "Deliver at a brisk, responsive pace while keeping every word articulate."
-      : "Deliver at a balanced, conversational pace with natural micro-pauses.";
+      ? "Deliver at a crisp, responsive pace while keeping every syllable completely clear."
+      : "Deliver at a natural everyday conversational speed with smooth transitions and crisp micro-pauses at punctuation.";
 
   const pitchNote =
     params.pitch > 1.04
-      ? "Keep vocal timbre bright, soft, and medium-high."
+      ? "Keep vocal timbre bright, clear, and gently lifted."
       : params.pitch < 0.94
-      ? "Keep vocal timbre deep, grounded, and resonant."
+      ? "Keep vocal timbre deep, grounded, and warmly resonant."
       : "";
+
+  const naturalnessGuard =
+    "Use steady, balanced volume, natural emphasis on key words, complete unclipped word endings, and pure clean speech with zero music or sound effects.";
 
   return [
     params.descriptor.baseStylePrompt,
@@ -776,6 +797,7 @@ export function buildDynamicStyleInstruction(params: {
     emotionNote,
     paceNote,
     pitchNote,
+    naturalnessGuard,
   ]
     .filter(Boolean)
     .join(" ");
@@ -813,22 +835,245 @@ function wrapPcmAsWavIfNeeded(
   return { audioBase64: finalBase64, mimeType: finalMime };
 }
 
+const TTS_CACHE_DIR = path.resolve(process.cwd(), ".aether-data", "tts-cache");
+const TTS_CACHE_MAX_ENTRIES = 60;
+const TTS_CACHE_MAX_BYTES = 28 * 1024 * 1024;
+const ttsMemoryCache = new Map<
+  string,
+  {
+    audioBase64: string;
+    mimeType: string;
+    providerUsed: Exclude<VoiceProviderId, "auto" | "browser-speech">;
+    voiceIdentity: VoiceIdentityId;
+    voicePreset: string;
+    modelUsed: string;
+    detectedLanguage: Exclude<SupportedSpeechLocale, "auto">;
+    voiceModelTier: "native-ai" | "similar-style" | "custom-voice-model";
+    createdAt: number;
+    sizeBytes: number;
+  }
+>();
+
+export function buildTtsCacheKey(params: {
+  text: string;
+  voiceIdentity: VoiceIdentityId;
+  provider: VoiceProviderId;
+  language: Exclude<SupportedSpeechLocale, "auto">;
+  emotion: VoiceEmotion;
+  speed: number;
+  pitch: number;
+  geminiVoice?: string;
+  customElevenLabsVoiceId?: string;
+}): string {
+  const payload = JSON.stringify({
+    v: 5,
+    t: params.text.trim(),
+    id: "universal",
+    p: params.provider,
+    gv: params.geminiVoice || UNIVERSAL_GEMINI_VOICE,
+    l: params.language,
+    e: params.emotion,
+    s: Number(params.speed.toFixed(2)),
+    pi: Number(params.pitch.toFixed(2)),
+    c: params.customElevenLabsVoiceId || "",
+  });
+  return crypto.createHash("sha256").update(payload).digest("hex").slice(0, 32);
+}
+
+function readTtsDiskCache(key: string) {
+  const mem = ttsMemoryCache.get(key);
+  if (mem) {
+    ttsMemoryCache.delete(key);
+    ttsMemoryCache.set(key, mem);
+    return mem;
+  }
+  try {
+    const metaPath = path.join(TTS_CACHE_DIR, `${key}.json`);
+    const binPath = path.join(TTS_CACHE_DIR, `${key}.bin`);
+    if (!fs.existsSync(metaPath) || !fs.existsSync(binPath)) return null;
+    const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as {
+      mimeType: string;
+      providerUsed: Exclude<VoiceProviderId, "auto" | "browser-speech">;
+      voiceIdentity: VoiceIdentityId;
+      voicePreset: string;
+      modelUsed: string;
+      detectedLanguage: Exclude<SupportedSpeechLocale, "auto">;
+      voiceModelTier: "native-ai" | "similar-style" | "custom-voice-model";
+      createdAt: number;
+    };
+    const buf = fs.readFileSync(binPath);
+    if (buf.length < 64) return null;
+    const entry = {
+      ...meta,
+      audioBase64: buf.toString("base64"),
+      sizeBytes: buf.length,
+    };
+    ttsMemoryCache.set(key, entry);
+    if (ttsMemoryCache.size > 24) {
+      const oldest = ttsMemoryCache.keys().next().value;
+      if (oldest) ttsMemoryCache.delete(oldest);
+    }
+    return entry;
+  } catch {
+    return null;
+  }
+}
+
+function writeTtsDiskCache(
+  key: string,
+  entry: {
+    audioBase64: string;
+    mimeType: string;
+    providerUsed: Exclude<VoiceProviderId, "auto" | "browser-speech">;
+    voiceIdentity: VoiceIdentityId;
+    voicePreset: string;
+    modelUsed: string;
+    detectedLanguage: Exclude<SupportedSpeechLocale, "auto">;
+    voiceModelTier: "native-ai" | "similar-style" | "custom-voice-model";
+  }
+): void {
+  try {
+    const buf = Buffer.from(entry.audioBase64, "base64");
+    if (buf.length < 64 || buf.length > 4 * 1024 * 1024) return;
+    fs.mkdirSync(TTS_CACHE_DIR, { recursive: true });
+    const createdAt = Date.now();
+    const meta = {
+      mimeType: entry.mimeType,
+      providerUsed: entry.providerUsed,
+      voiceIdentity: entry.voiceIdentity,
+      voicePreset: entry.voicePreset,
+      modelUsed: entry.modelUsed,
+      detectedLanguage: entry.detectedLanguage,
+      voiceModelTier: entry.voiceModelTier,
+      createdAt,
+    };
+    fs.writeFileSync(path.join(TTS_CACHE_DIR, `${key}.bin`), buf, { mode: 0o600 });
+    fs.writeFileSync(path.join(TTS_CACHE_DIR, `${key}.json`), JSON.stringify(meta), {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    ttsMemoryCache.set(key, { ...entry, createdAt, sizeBytes: buf.length });
+    if (ttsMemoryCache.size > 24) {
+      const oldest = ttsMemoryCache.keys().next().value;
+      if (oldest) ttsMemoryCache.delete(oldest);
+    }
+    pruneTtsDiskCache();
+  } catch {
+    // Non-fatal cache write failure
+  }
+}
+
+function pruneTtsDiskCache(): void {
+  try {
+    if (!fs.existsSync(TTS_CACHE_DIR)) return;
+    const files = fs
+      .readdirSync(TTS_CACHE_DIR)
+      .filter((f) => f.endsWith(".bin"))
+      .map((f) => {
+        const full = path.join(TTS_CACHE_DIR, f);
+        const stat = fs.statSync(full);
+        return { key: f.slice(0, -4), full, size: stat.size, mtime: stat.mtimeMs };
+      })
+      .sort((a, b) => a.mtime - b.mtime);
+
+    let totalBytes = files.reduce((acc, item) => acc + item.size, 0);
+    while (files.length > TTS_CACHE_MAX_ENTRIES || totalBytes > TTS_CACHE_MAX_BYTES) {
+      const oldest = files.shift();
+      if (!oldest) break;
+      totalBytes -= oldest.size;
+      try {
+        fs.unlinkSync(oldest.full);
+        const meta = path.join(TTS_CACHE_DIR, `${oldest.key}.json`);
+        if (fs.existsSync(meta)) fs.unlinkSync(meta);
+        ttsMemoryCache.delete(oldest.key);
+      } catch {
+        // Ignore cleanup races
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
+export function getTtsCacheStats(): { entries: number; totalBytes: number } {
+  try {
+    if (!fs.existsSync(TTS_CACHE_DIR)) return { entries: 0, totalBytes: 0 };
+    const bins = fs.readdirSync(TTS_CACHE_DIR).filter((f) => f.endsWith(".bin"));
+    let totalBytes = 0;
+    for (const f of bins) {
+      totalBytes += fs.statSync(path.join(TTS_CACHE_DIR, f)).size;
+    }
+    return { entries: bins.length, totalBytes };
+  } catch {
+    return { entries: 0, totalBytes: 0 };
+  }
+}
+
 const geminiModelCooldownUntil = new Map<string, number>();
-const GEMINI_TTS_MODELS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"] as const;
+// Prefer flash-lite first: faster response latency and avoids long hangs on flash-tts timeouts.
+const GEMINI_TTS_MODELS = ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"] as const;
+
+export function parseRetryAfterMs(err: unknown): number | null {
+  if (!err) return null;
+  const anyErr = err as {
+    headers?: { get?: (name: string) => string | null; [k: string]: unknown };
+    response?: { headers?: { get?: (name: string) => string | null; [k: string]: unknown } };
+    message?: string;
+  };
+  const headerVal =
+    anyErr.headers?.get?.("retry-after") ??
+    anyErr.response?.headers?.get?.("retry-after") ??
+    (typeof anyErr.headers?.["retry-after"] === "string"
+      ? (anyErr.headers["retry-after"] as string)
+      : undefined);
+  if (headerVal) {
+    const asSec = Number(headerVal);
+    if (Number.isFinite(asSec) && asSec > 0) {
+      return Math.min(30_000, Math.round(asSec * 1000));
+    }
+    const asDate = Date.parse(headerVal);
+    if (Number.isFinite(asDate) && asDate > Date.now()) {
+      return Math.min(30_000, asDate - Date.now());
+    }
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  const retryInMatch = msg.match(/retry\s*(?:in|after)\s*(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds)?/i);
+  if (retryInMatch) {
+    const num = Number(retryInMatch[1]);
+    const unit = (retryInMatch[2] || "s").toLowerCase();
+    if (Number.isFinite(num) && num > 0) {
+      const ms = unit === "ms" ? num : num * 1000;
+      return Math.min(30_000, Math.round(ms));
+    }
+  }
+  return null;
+}
 
 function isRateLimitOrQuotaError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err ?? "");
   return /429|rate limit|quota|resource_exhausted/i.test(msg);
 }
 
-function recordGeminiModelCooldown(model: string, err: unknown): void {
+function isTransientProviderError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err ?? "");
-  // Keep per-model cooldown so a quota-limited model never blocks another working Gemini TTS model.
-  if (/per day|daily|limit:\s*\d+\s*requests\s*per\s*day/i.test(msg)) {
-    geminiModelCooldownUntil.set(model, Date.now() + 15 * 60 * 1000);
-  } else {
-    geminiModelCooldownUntil.set(model, Date.now() + 60 * 1000);
+  return /429|500|502|503|504|temporar|overloaded|unavailable|resource_exhausted|rate limit/i.test(msg);
+}
+
+function isDailyQuotaError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /per day|daily|limit:\s*\d+\s*requests\s*per\s*day/i.test(msg);
+}
+
+function recordGeminiModelCooldown(model: string, err: unknown): number {
+  const retryMs = parseRetryAfterMs(err);
+  let waitMs = 20_000;
+  if (isDailyQuotaError(err)) {
+    waitMs = 15 * 60 * 1000;
+  } else if (retryMs !== null) {
+    waitMs = Math.max(4_000, retryMs);
   }
+  geminiModelCooldownUntil.set(model, Date.now() + waitMs);
+  return waitMs;
 }
 
 function isTimeoutError(err: unknown): boolean {
@@ -838,6 +1083,10 @@ function isTimeoutError(err: unknown): boolean {
 
 function isGeminiModelCoolingDown(model: string): boolean {
   return Date.now() < (geminiModelCooldownUntil.get(model) ?? 0);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -866,12 +1115,17 @@ export async function synthesizeVoiceSpeech(params: {
   emotion?: VoiceEmotion;
   speed?: number;
   pitch?: number;
+  geminiVoiceOverride?: string;
   customElevenLabsVoiceId?: string;
+  bypassCache?: boolean;
 }): Promise<{
   audioBase64: string;
   mimeType: string;
   providerUsed: Exclude<VoiceProviderId, "auto" | "browser-speech">;
   voiceIdentity: VoiceIdentityId;
+  voicePreset: string;
+  modelUsed: string;
+  cacheHit: boolean;
   detectedLanguage: Exclude<SupportedSpeechLocale, "auto">;
   voiceModelTier: "native-ai" | "similar-style" | "custom-voice-model";
 }> {
@@ -879,6 +1133,7 @@ export async function synthesizeVoiceSpeech(params: {
   const descriptor = VOICE_IDENTITIES[identity];
   const savedSettings = loadPersistedVoiceSettings();
   const savedProfile = savedSettings.profiles[identity];
+  const resolvedGeminiVoice: GeminiVoicePresetName = UNIVERSAL_GEMINI_VOICE;
   const detectedLanguage = detectLanguage(
     params.text,
     params.language ?? savedProfile.language ?? "auto"
@@ -905,6 +1160,35 @@ export async function synthesizeVoiceSpeech(params: {
     });
   }
 
+  const cacheKey = buildTtsCacheKey({
+    text: shapedText,
+    voiceIdentity: identity,
+    provider: requestedProvider,
+    language: detectedLanguage,
+    emotion,
+    speed,
+    pitch,
+    geminiVoice: resolvedGeminiVoice,
+    customElevenLabsVoiceId: resolvedCustomElevenId,
+  });
+
+  if (!params.bypassCache && shapedText.length <= 2400) {
+    const cached = readTtsDiskCache(cacheKey);
+    if (cached) {
+      return {
+        audioBase64: cached.audioBase64,
+        mimeType: cached.mimeType,
+        providerUsed: cached.providerUsed,
+        voiceIdentity: cached.voiceIdentity,
+        voicePreset: cached.voicePreset,
+        modelUsed: cached.modelUsed,
+        cacheHit: true,
+        detectedLanguage: cached.detectedLanguage,
+        voiceModelTier: cached.voiceModelTier,
+      };
+    }
+  }
+
   // If user configured a custom ElevenLabs Voice ID for this character and provider is auto,
   // try ElevenLabs first if connected so their custom/licensed character voice speaks immediately.
   const order: Array<Exclude<VoiceProviderId, "auto" | "browser-speech">> =
@@ -915,6 +1199,8 @@ export async function synthesizeVoiceSpeech(params: {
       : [requestedProvider];
 
   const errors: string[] = [];
+  let lastStatusCode = 502;
+  let lastRetryAfterMs: number | null = null;
 
   for (const candidate of order) {
     if (candidate === "gemini-tts") {
@@ -925,7 +1211,12 @@ export async function synthesizeVoiceSpeech(params: {
       const ttsAi = getTtsAiClient();
       const activeModels = GEMINI_TTS_MODELS.filter((m) => !isGeminiModelCoolingDown(m));
       if (activeModels.length === 0) {
-        errors.push("Gemini TTS daily/rate quota reached — switching to local voice fallback.");
+        const soonest = Math.min(
+          ...GEMINI_TTS_MODELS.map((m) => (geminiModelCooldownUntil.get(m) ?? Date.now()) - Date.now())
+        );
+        lastStatusCode = 429;
+        lastRetryAfterMs = Math.max(4_000, soonest);
+        errors.push("Gemini TTS rate limit active — retry shortly.");
         continue;
       }
       const style = buildDynamicStyleInstruction({
@@ -934,63 +1225,115 @@ export async function synthesizeVoiceSpeech(params: {
         emotion,
         speed,
         pitch,
+        sampleText: shapedText,
       });
       let synthesized = false;
       for (const model of activeModels) {
-        try {
-          const interaction = await withTimeout(
-            ttsAi.interactions.create({
-              model,
-              input: [
+        const maxAttempts = 2;
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          try {
+            const perCallTimeoutMs = Math.min(
+              45_000,
+              Math.max(15_000, 12_000 + shapedText.length * 45)
+            );
+            const interaction = await withTimeout(
+              ttsAi.interactions.create(
                 {
-                  type: "text",
-                  text: shapedText,
-                  annotations: [
+                  model,
+                  input: [
                     {
-                      type: "speech_metadata",
-                      style,
+                      type: "text",
+                      text: shapedText,
+                      annotations: [
+                        {
+                          type: "speech_metadata",
+                          style,
+                        },
+                      ],
                     },
                   ],
-                },
-              ],
-              response_format: { type: "audio" },
-              generation_config: {
-                speech_config: [
-                  {
-                    language: detectedLanguage,
-                    voice: descriptor.geminiVoice,
+                  response_format: { type: "audio" },
+                  generation_config: {
+                    speech_config: [
+                      {
+                        language: detectedLanguage,
+                        voice: resolvedGeminiVoice,
+                      },
+                    ],
                   },
-                ],
-              },
-              store: false,
-            }),
-            11500,
-            `Gemini TTS (${model})`
-          );
-          const base64Audio = interaction.output_audio?.data;
-          if (base64Audio) {
-            geminiModelCooldownUntil.delete(model);
-            synthesized = true;
-            return {
-              audioBase64: base64Audio,
-              mimeType: "audio/wav",
-              providerUsed: "gemini-tts",
-              voiceIdentity: identity,
-              detectedLanguage,
-              voiceModelTier: descriptor.voiceAuthenticity,
-            };
-          }
-          errors.push(`Gemini TTS (${model}) responded without audio.`);
-        } catch (err) {
-          if (isRateLimitOrQuotaError(err) || isTimeoutError(err)) {
-            recordGeminiModelCooldown(model, err);
-            errors.push(`Gemini TTS (${model}) unavailable/quota reached.`);
-          } else {
-            errors.push(
-              err instanceof Error ? err.message : `Gemini TTS (${model}) failed.`
+                  store: false,
+                },
+                { retries: { strategy: "none" } }
+              ),
+              perCallTimeoutMs,
+              `Gemini TTS (${model})`
             );
+            const rawBase64 = interaction.output_audio?.data;
+            const rawMime =
+              (interaction.output_audio as { mime_type?: string } | undefined)?.mime_type ||
+              "audio/wav";
+            if (rawBase64) {
+              const wrapped = wrapPcmAsWavIfNeeded(rawBase64, rawMime);
+              const outBuf = Buffer.from(wrapped.audioBase64, "base64");
+              if (outBuf.length < 64) {
+                errors.push(`Gemini TTS (${model}) returned empty audio buffer.`);
+                break;
+              }
+              geminiModelCooldownUntil.delete(model);
+              synthesized = true;
+              const result = {
+                audioBase64: wrapped.audioBase64,
+                mimeType: wrapped.mimeType,
+                providerUsed: "gemini-tts" as const,
+                voiceIdentity: identity,
+                voicePreset: resolvedGeminiVoice,
+                modelUsed: model,
+                cacheHit: false,
+                detectedLanguage,
+                voiceModelTier: descriptor.voiceAuthenticity,
+              };
+              if (shapedText.length <= 2400) {
+                writeTtsDiskCache(cacheKey, result);
+              }
+              return result;
+            }
+            errors.push(`Gemini TTS (${model}) responded without audio.`);
+            break;
+          } catch (err) {
+            const rateLimited = isRateLimitOrQuotaError(err);
+            const dailyQuota = isDailyQuotaError(err);
+            const timedOut = isTimeoutError(err);
+            const transient = isTransientProviderError(err);
+            if (rateLimited) {
+              lastStatusCode = 429;
+            }
+            // Retry with backoff only on rate limits / transient 5xx, NOT repeated slow timeouts.
+            if (transient && !dailyQuota && !timedOut && attempt + 1 < maxAttempts) {
+              const retryHint = parseRetryAfterMs(err);
+              const backoffMs =
+                retryHint !== null
+                  ? Math.min(8_000, Math.max(1_500, retryHint))
+                  : Math.min(6_000, 1_800 * Math.pow(2, attempt) + Math.floor(Math.random() * 400));
+              lastRetryAfterMs = backoffMs;
+              await sleep(backoffMs);
+              continue;
+            }
+            if (rateLimited || timedOut) {
+              lastRetryAfterMs = recordGeminiModelCooldown(model, err);
+              errors.push(
+                dailyQuota
+                  ? `Gemini TTS (${model}) daily Free Tier quota reached (10 req/day). Cached clips still play instantly; wait for reset or upgrade tier.`
+                  : `Gemini TTS (${model}) ${rateLimited ? "rate limited (429)" : "timed out"}.`
+              );
+            } else {
+              errors.push(
+                err instanceof Error ? err.message : `Gemini TTS (${model}) failed.`
+              );
+            }
+            break;
           }
         }
+        if (synthesized) break;
       }
       if (!synthesized) {
         continue;
@@ -1014,6 +1357,7 @@ export async function synthesizeVoiceSpeech(params: {
         emotion,
         speed,
         pitch,
+        sampleText: shapedText,
       });
 
       // Prefer gpt-4o-mini-tts for expressive instructions; fall back to tts-1 if unavailable
@@ -1035,14 +1379,19 @@ export async function synthesizeVoiceSpeech(params: {
         });
         if (respExpressive.ok) {
           const buf = Buffer.from(await respExpressive.arrayBuffer());
-          return {
+          const result = {
             audioBase64: buf.toString("base64"),
             mimeType: "audio/mpeg",
-            providerUsed: "openai-tts",
+            providerUsed: "openai-tts" as const,
             voiceIdentity: identity,
+            voicePreset: descriptor.openaiVoice,
+            modelUsed: "gpt-4o-mini-tts",
+            cacheHit: false,
             detectedLanguage,
             voiceModelTier: descriptor.voiceAuthenticity,
           };
+          if (shapedText.length <= 1200) writeTtsDiskCache(cacheKey, result);
+          return result;
         }
 
         const respLegacy = await fetch("https://api.openai.com/v1/audio/speech", {
@@ -1064,14 +1413,19 @@ export async function synthesizeVoiceSpeech(params: {
           continue;
         }
         const buf = Buffer.from(await respLegacy.arrayBuffer());
-        return {
+        const result = {
           audioBase64: buf.toString("base64"),
           mimeType: "audio/mpeg",
-          providerUsed: "openai-tts",
+          providerUsed: "openai-tts" as const,
           voiceIdentity: identity,
+          voicePreset: descriptor.openaiLegacyVoice,
+          modelUsed: "tts-1",
+          cacheHit: false,
           detectedLanguage,
           voiceModelTier: descriptor.voiceAuthenticity,
         };
+        if (shapedText.length <= 1200) writeTtsDiskCache(cacheKey, result);
+        return result;
       } catch (err) {
         errors.push(err instanceof Error ? err.message : "OpenAI TTS error.");
       }
@@ -1120,16 +1474,25 @@ export async function synthesizeVoiceSpeech(params: {
           continue;
         }
         const buf = Buffer.from(await resp.arrayBuffer());
-        return {
+        const modelUsed = rec.modelName || "eleven_multilingual_v2";
+        const result = {
           audioBase64: buf.toString("base64"),
           mimeType: "audio/mpeg",
-          providerUsed: "elevenlabs",
+          providerUsed: "elevenlabs" as const,
           voiceIdentity: identity,
+          voicePreset: targetVoiceId,
+          modelUsed,
+          cacheHit: false,
           detectedLanguage,
-          voiceModelTier: resolvedCustomElevenId
+          voiceModelTier: (resolvedCustomElevenId
             ? "custom-voice-model"
-            : descriptor.voiceAuthenticity,
+            : descriptor.voiceAuthenticity) as
+            | "native-ai"
+            | "similar-style"
+            | "custom-voice-model",
         };
+        if (shapedText.length <= 1200) writeTtsDiskCache(cacheKey, result);
+        return result;
       } catch (err) {
         errors.push(err instanceof Error ? err.message : "ElevenLabs TTS error.");
       }
@@ -1138,7 +1501,10 @@ export async function synthesizeVoiceSpeech(params: {
 
   throw Object.assign(
     new Error(errors[0] || "No neural voice provider succeeded."),
-    { statusCode: 502 }
+    {
+      statusCode: lastStatusCode,
+      ...(lastRetryAfterMs ? { retryAfterMs: lastRetryAfterMs } : {}),
+    }
   );
 }
 
@@ -1168,9 +1534,10 @@ export async function* synthesizeVoiceSpeechStream(params: {
   emotion?: VoiceEmotion;
   speed?: number;
   pitch?: number;
+  geminiVoiceOverride?: string;
   expressive?: boolean;
   quality?: "low" | "auto" | "high";
-}): AsyncGenerator<{ pcmBase64: string; sampleRate: number; voiceIdentity: VoiceIdentityId; detectedLanguage: string }> {
+}): AsyncGenerator<{ pcmBase64: string; sampleRate: number; voiceIdentity: VoiceIdentityId; voicePreset: string; detectedLanguage: string }> {
   if (!getGeminiApiKey()) {
     throw Object.assign(
       new Error("Streaming neural TTS requires GEMINI_API_KEY in Settings > Secrets."),
@@ -1188,6 +1555,7 @@ export async function* synthesizeVoiceSpeechStream(params: {
   const descriptor = VOICE_IDENTITIES[identity];
   const savedSettings = loadPersistedVoiceSettings();
   const savedProfile = savedSettings.profiles[identity];
+  const resolvedGeminiVoice: GeminiVoicePresetName = UNIVERSAL_GEMINI_VOICE;
   const detectedLanguage = detectLanguage(
     params.text,
     params.language ?? savedProfile.language ?? "auto"
@@ -1204,6 +1572,7 @@ export async function* synthesizeVoiceSpeechStream(params: {
     emotion,
     speed,
     pitch,
+    sampleText: shapedText,
   });
 
   const lowBandwidth = params.quality === "low";
@@ -1214,28 +1583,31 @@ export async function* synthesizeVoiceSpeechStream(params: {
     let stream;
     try {
       stream = await withTimeout(
-        ttsAi.interactions.create({
-          model,
-          input: [
-            {
-              type: "text",
-              text: shapedText,
-              annotations: [{ type: "speech_metadata", style }],
-            },
-          ],
-          response_format: { type: "audio" },
-          generation_config: {
-            speech_config: [
+        ttsAi.interactions.create(
+          {
+            model,
+            input: [
               {
-                language: detectedLanguage,
-                voice: descriptor.geminiVoice,
+                type: "text",
+                text: shapedText,
+                annotations: [{ type: "speech_metadata", style }],
               },
             ],
+            response_format: { type: "audio" },
+            generation_config: {
+              speech_config: [
+                {
+                  language: detectedLanguage,
+                  voice: resolvedGeminiVoice,
+                },
+              ],
+            },
+            stream: true,
+            store: false,
           },
-          stream: true,
-          store: false,
-        }),
-        11000,
+          { retries: { strategy: "none" } }
+        ),
+        18000,
         `Streaming Gemini TTS (${model})`
       );
     } catch (err) {
@@ -1260,6 +1632,7 @@ export async function* synthesizeVoiceSpeechStream(params: {
             pcmBase64: lowBandwidth ? downsamplePcm24kTo16kBase64(event.delta.data) : event.delta.data,
             sampleRate: lowBandwidth ? 16000 : 24000,
             voiceIdentity: identity,
+            voicePreset: resolvedGeminiVoice,
             detectedLanguage,
           };
         } else if (event.event_type === "interaction.completed") {
@@ -1393,6 +1766,32 @@ export interface AuthorizedRecordingMeta {
   sizeBytes?: number;
   updatedAt?: number;
   audioUrl?: string;
+  separationQuality?: "clean" | "partial-dsp" | "uploaded";
+  note?: string;
+  hasSecondaryRecording?: boolean;
+  secondaryFileName?: string;
+  secondaryMimeType?: string;
+  secondarySizeBytes?: number;
+  secondaryUpdatedAt?: number;
+  secondaryAudioUrl?: string;
+  secondarySeparationQuality?: "clean" | "partial-dsp" | "uploaded";
+  secondaryNote?: string;
+  hasCombinedRecording?: boolean;
+  combinedFileName?: string;
+  combinedMimeType?: string;
+  combinedSizeBytes?: number;
+  combinedUpdatedAt?: number;
+  combinedAudioUrl?: string;
+  combinedSeparationQuality?: "clean" | "partial-dsp" | "uploaded";
+  combinedNote?: string;
+  hasCleanRecording?: boolean;
+  cleanFileName?: string;
+  cleanMimeType?: string;
+  cleanSizeBytes?: number;
+  cleanUpdatedAt?: number;
+  cleanAudioUrl?: string;
+  cleanSeparationQuality?: "clean" | "partial-dsp" | "uploaded";
+  cleanNote?: string;
 }
 
 const AUTHORIZED_CHARACTERS: Array<{
@@ -1420,6 +1819,16 @@ const ALLOWED_AUDIO_MIMES = new Map<string, string>([
   ["audio/aac", "m4a"],
 ]);
 
+interface StoredSecondaryClip {
+  storedFile: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  updatedAt: number;
+  separationQuality?: "clean" | "partial-dsp" | "uploaded";
+  note?: string;
+}
+
 interface StoredRecordingEntry {
   characterId: AuthorizedCharacterId;
   storedFile: string;
@@ -1427,6 +1836,11 @@ interface StoredRecordingEntry {
   mimeType: string;
   sizeBytes: number;
   updatedAt: number;
+  separationQuality?: "clean" | "partial-dsp" | "uploaded";
+  note?: string;
+  secondaryClip?: StoredSecondaryClip;
+  combinedClip?: StoredSecondaryClip;
+  cleanClip?: StoredSecondaryClip;
 }
 
 function readRecordingsManifest(): Partial<Record<AuthorizedCharacterId, StoredRecordingEntry>> {
@@ -1466,6 +1880,21 @@ export function listAuthorizedRecordings(): AuthorizedRecordingMeta[] {
     const exists = Boolean(
       entry && abs && abs.startsWith(RECORDINGS_DIR + path.sep) && fs.existsSync(abs)
     );
+    const sec = entry?.secondaryClip;
+    const secAbs = sec ? path.resolve(RECORDINGS_DIR, sec.storedFile) : null;
+    const secExists = Boolean(
+      sec && secAbs && secAbs.startsWith(RECORDINGS_DIR + path.sep) && fs.existsSync(secAbs)
+    );
+    const comb = entry?.combinedClip;
+    const combAbs = comb ? path.resolve(RECORDINGS_DIR, comb.storedFile) : null;
+    const combExists = Boolean(
+      comb && combAbs && combAbs.startsWith(RECORDINGS_DIR + path.sep) && fs.existsSync(combAbs)
+    );
+    const clean = entry?.cleanClip;
+    const cleanAbs = clean ? path.resolve(RECORDINGS_DIR, clean.storedFile) : null;
+    const cleanExists = Boolean(
+      clean && cleanAbs && cleanAbs.startsWith(RECORDINGS_DIR + path.sep) && fs.existsSync(cleanAbs)
+    );
     return {
       characterId: char.id,
       characterName: char.name,
@@ -1476,6 +1905,44 @@ export function listAuthorizedRecordings(): AuthorizedRecordingMeta[] {
       sizeBytes: exists ? entry!.sizeBytes : undefined,
       updatedAt: exists ? entry!.updatedAt : undefined,
       audioUrl: exists ? `/api/voice/recordings/${char.id}?v=${entry!.updatedAt}` : undefined,
+      ...(exists && entry!.separationQuality ? { separationQuality: entry!.separationQuality } : {}),
+      ...(exists && entry!.note ? { note: entry!.note } : {}),
+      ...(secExists
+        ? {
+            hasSecondaryRecording: true,
+            secondaryFileName: sec!.fileName,
+            secondaryMimeType: sec!.mimeType,
+            secondarySizeBytes: sec!.sizeBytes,
+            secondaryUpdatedAt: sec!.updatedAt,
+            secondaryAudioUrl: `/api/voice/recordings/${char.id}?slot=2&v=${sec!.updatedAt}`,
+            ...(sec!.separationQuality ? { secondarySeparationQuality: sec!.separationQuality } : {}),
+            ...(sec!.note ? { secondaryNote: sec!.note } : {}),
+          }
+        : {}),
+      ...(combExists
+        ? {
+            hasCombinedRecording: true,
+            combinedFileName: comb!.fileName,
+            combinedMimeType: comb!.mimeType,
+            combinedSizeBytes: comb!.sizeBytes,
+            combinedUpdatedAt: comb!.updatedAt,
+            combinedAudioUrl: `/api/voice/recordings/${char.id}?slot=combined&v=${comb!.updatedAt}`,
+            ...(comb!.separationQuality ? { combinedSeparationQuality: comb!.separationQuality } : {}),
+            ...(comb!.note ? { combinedNote: comb!.note } : {}),
+          }
+        : {}),
+      ...(cleanExists
+        ? {
+            hasCleanRecording: true,
+            cleanFileName: clean!.fileName,
+            cleanMimeType: clean!.mimeType,
+            cleanSizeBytes: clean!.sizeBytes,
+            cleanUpdatedAt: clean!.updatedAt,
+            cleanAudioUrl: `/api/voice/recordings/${char.id}?slot=clean&v=${clean!.updatedAt}`,
+            ...(clean!.separationQuality ? { cleanSeparationQuality: clean!.separationQuality } : {}),
+            ...(clean!.note ? { cleanNote: clean!.note } : {}),
+          }
+        : {}),
     };
   });
 }
@@ -1533,18 +2000,148 @@ export function saveAuthorizedRecording(params: {
 }
 
 export function getAuthorizedRecordingFile(
-  id: AuthorizedCharacterId
+  id: AuthorizedCharacterId,
+  slot: 1 | 2 | "combined" | "clean" = 1
 ): { absPath: string; mimeType: string; sizeBytes: number; fileName: string } | null {
   const manifest = readRecordingsManifest();
   const entry = manifest[id];
   if (!entry) return null;
-  const absPath = path.resolve(RECORDINGS_DIR, entry.storedFile);
+  const target =
+    slot === "clean"
+      ? entry.cleanClip
+      : slot === "combined"
+      ? entry.combinedClip
+      : slot === 2
+      ? entry.secondaryClip
+      : entry;
+  if (!target) return null;
+  const absPath = path.resolve(RECORDINGS_DIR, target.storedFile);
   if (!absPath.startsWith(RECORDINGS_DIR + path.sep) || !fs.existsSync(absPath)) return null;
   return {
     absPath,
-    mimeType: entry.mimeType,
-    sizeBytes: entry.sizeBytes,
-    fileName: entry.fileName,
+    mimeType: target.mimeType,
+    sizeBytes: target.sizeBytes,
+    fileName: target.fileName,
+  };
+}
+
+export const AERIS_INTRO_HINDI_TEXT =
+  "Mera naam AERIS hai. Main ek AI hoon. Aap mujhse koi bhi sawaal pooch sakte hain. Bataiye, aap kya jaanana chahte hain?";
+
+export function getAerisVoiceCloningStatus(profileId: "lyra" | "sera"): {
+  profileId: "lyra" | "sera";
+  elevenLabsConnected: boolean;
+  customVoiceId: string;
+  cloningReady: boolean;
+  presetFallbackVoice: string;
+  reason: string;
+} {
+  const savedSettings = loadPersistedVoiceSettings();
+  const profile = savedSettings.profiles[profileId];
+  const customVoiceId = sanitizeElevenLabsVoiceId(profile?.customElevenLabsVoiceId);
+  const elevenSecret = getDecryptedSecret("elevenlabs");
+  const elevenRec = getIntegrationRecord("elevenlabs");
+  const elevenLabsConnected =
+    Boolean(elevenSecret?.apiKey) &&
+    (elevenRec ? elevenRec.connected || Boolean(process.env.ELEVENLABS_API_KEY?.trim()) : true);
+  const cloningReady = elevenLabsConnected && Boolean(customVoiceId);
+  const presetFallbackVoice = VOICE_IDENTITIES[profileId].geminiVoice;
+  const reason = cloningReady
+    ? `ElevenLabs connected with custom cloned Voice ID for ${profileId.toUpperCase()}.`
+    : !elevenLabsConnected
+    ? "No voice-cloning provider connected. Gemini TTS only offers preset voices (Leda/Aoede), NOT the original Mikasa/Hinata voice from your source videos."
+    : `ElevenLabs is connected, but no authorized cloned Voice ID is entered for ${profileId.toUpperCase()}.`;
+
+  return {
+    profileId,
+    elevenLabsConnected,
+    customVoiceId,
+    cloningReady,
+    presetFallbackVoice,
+    reason,
+  };
+}
+
+export function getAerisIntroFile(profileId?: "lyra" | "sera"): {
+  absPath: string;
+  mimeType: string;
+  sizeBytes: number;
+  fileName: string;
+} | null {
+  const candidateName =
+    profileId === "sera"
+      ? "aeris-intro-sera-cloned.mp3"
+      : profileId === "lyra"
+      ? "aeris-intro-lyra-cloned.mp3"
+      : "aeris-intro-cloned.mp3";
+  const absPath = path.resolve(RECORDINGS_DIR, candidateName);
+  if (!absPath.startsWith(RECORDINGS_DIR + path.sep) || !fs.existsSync(absPath)) {
+    return null;
+  }
+  const stat = fs.statSync(absPath);
+  return {
+    absPath,
+    mimeType: "audio/mpeg",
+    sizeBytes: stat.size,
+    fileName: candidateName,
+  };
+}
+
+export async function synthesizeAerisIntro(params: {
+  voiceIdentity: "lyra" | "sera";
+  provider?: VoiceProviderId;
+  allowPresetPreview?: boolean;
+}): Promise<{
+  audioBase64: string;
+  mimeType: string;
+  providerUsed: Exclude<VoiceProviderId, "auto" | "browser-speech">;
+  voiceIdentity: "lyra" | "sera";
+  isClonedOriginal: boolean;
+  voiceModelTier: "native-ai" | "similar-style" | "custom-voice-model";
+  warning?: string;
+}> {
+  const profileId: "lyra" | "sera" = params.voiceIdentity === "sera" ? "sera" : "lyra";
+  const cloneStatus = getAerisVoiceCloningStatus(profileId);
+
+  if (cloneStatus.cloningReady) {
+    const out = await synthesizeVoiceSpeech({
+      text: AERIS_INTRO_HINDI_TEXT,
+      voiceIdentity: profileId,
+      provider: "elevenlabs",
+      language: "hi-IN",
+      customElevenLabsVoiceId: cloneStatus.customVoiceId,
+    });
+    return {
+      audioBase64: out.audioBase64,
+      mimeType: out.mimeType,
+      providerUsed: out.providerUsed,
+      voiceIdentity: profileId,
+      isClonedOriginal: true,
+      voiceModelTier: "custom-voice-model",
+    };
+  }
+
+  if (!params.allowPresetPreview) {
+    throw Object.assign(new Error(cloneStatus.reason), {
+      statusCode: 409,
+      cloningRequired: true,
+    });
+  }
+
+  const out = await synthesizeVoiceSpeech({
+    text: AERIS_INTRO_HINDI_TEXT,
+    voiceIdentity: profileId,
+    provider: params.provider === "elevenlabs" ? "auto" : params.provider ?? "auto",
+    language: "hi-IN",
+  });
+  return {
+    audioBase64: out.audioBase64,
+    mimeType: out.mimeType,
+    providerUsed: out.providerUsed,
+    voiceIdentity: profileId,
+    isClonedOriginal: false,
+    voiceModelTier: out.voiceModelTier,
+    warning: `AI preset preview (${out.providerUsed} · ${cloneStatus.presetFallbackVoice}) — NOT the original ${profileId === "sera" ? "Hinata" : "Mikasa"} voice from your source video. ${cloneStatus.reason}`,
   };
 }
 

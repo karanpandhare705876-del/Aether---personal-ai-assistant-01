@@ -3,6 +3,7 @@ import http from "node:http";
 import express from "express";
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import { createServer as createViteServer } from "vite";
 import { type Part } from "@google/genai";
 import { getAiClient, getGeminiApiKey, getTtsAiClient } from "./server/gemini.ts";
@@ -18,7 +19,9 @@ import {
   type WebSearchResult,
 } from "./server/webSearch.ts";
 import {
+  buildAndroidCompanionZipBuffer,
   buildFullGithubSourceZipBuffer,
+  findCompiledAndroidApk,
   inspectGitPortabilityStatus,
   validateAndImportProjectZip,
 } from "./server/githubExport.ts";
@@ -39,6 +42,7 @@ import {
   fetchExchangeReadOnlySummary,
   getIntegrationPortabilityStatus,
   getPluginLogs,
+  getDecryptedSecret,
   getIntegrationRecord,
   inspectIntegrationDependencies,
   type IntegrationPermissions,
@@ -51,9 +55,30 @@ import {
   updateIntegrationPermissions,
 } from "./server/integrationsVault.ts";
 import {
+  ALL_DEVELOPER_API_PERMISSIONS,
+  authenticateDeveloperApiKey,
+  createDeveloperApiKey,
+  type DeveloperApiExpiryPreset,
+  type DeveloperApiPermission,
+  extractBearerOrApiKey,
+  getDeveloperApiKeyPublic,
+  hasDeveloperPermission,
+  listDeveloperApiAudit,
+  listDeveloperApiKeys,
+  type PublicDeveloperApiKey,
+  recordDeveloperApiAudit,
+  regenerateDeveloperApiKey,
+  revokeDeveloperApiKey,
+  toggleDeveloperApiKey,
+} from "./server/developerApiKeys.ts";
+import {
+  AERIS_INTRO_HINDI_TEXT,
   deleteAuthorizedRecording,
   detectLanguage,
+  getAerisIntroFile,
+  getAerisVoiceCloningStatus,
   getAuthorizedRecordingFile,
+  getTtsCacheStats,
   getVoiceSystemStatus,
   listAuthorizedRecordings,
   loadPersistedVoiceSettings,
@@ -62,6 +87,7 @@ import {
   normalizeVoiceTranscript,
   saveAuthorizedRecording,
   savePersistedVoiceSettings,
+  synthesizeAerisIntro,
   synthesizeVoiceSpeech,
   synthesizeVoiceSpeechStream,
   verifyVoiceOutput,
@@ -156,19 +182,24 @@ import {
 } from "./server/localLlmManager.ts";
 import {
   createDatabaseBackup,
+  getAppSetting,
   getDatabaseStatusSnapshot,
   initializeAetherDatabase,
   listDatabaseBackups,
   recordSystemDiagnostic,
   restoreDatabaseFromBackup,
+  setAppSetting,
   verifyAndRepairFts5Consistency,
 } from "./server/database.ts";
 import {
+  browseKnowledgeEntries,
   deleteKnowledgeEntryById,
   evaluatePracticeExercise,
   executeLearningWorkflowForSubject,
+  exportKnowledgeLibraryJsonl,
   exportTrainingDatasetJsonl,
   getKnowledgeEntryDetail,
+  getKnowledgeLibraryStats,
   getKnowledgeSourceFile,
   getLearningJobs,
   getUniversalLearningOverview,
@@ -176,6 +207,7 @@ import {
   ingestPasteKnowledge,
   ingestStructuredDocument,
   ingestWebUrl,
+  rebuildKnowledgeIndex,
   registerDynamicDomainOrSkill,
   reprocessKnowledgeEntry,
   runIsolatedCodeSandbox,
@@ -184,6 +216,18 @@ import {
   searchUnifiedKnowledge,
   updateKnowledgeEntryById,
 } from "./server/universalLearning.ts";
+import {
+  APPROVED_REAL_KNOWLEDGE_CATALOG,
+  BASELINE_RESOURCE_IDS,
+  cancelDatasetDownload,
+  createKnowledgeHubBackupSnapshot,
+  getKnowledgeHubOverview,
+  reindexDatasetById,
+  resolveBackupFilePath,
+  restoreKnowledgeHubBackupSnapshot,
+  startApprovedResourceDownload,
+  verifyDatasetIntegrity,
+} from "./server/knowledgeAcquisitionHub.ts";
 import {
   type AcquisitionProviderId,
   type TrainingDatasetCategory,
@@ -385,10 +429,14 @@ import {
   getProviderConnectionDiagnostics,
   getProviderTelemetrySnapshot,
   getServerOperatingMode,
+  getServerUniversalMode,
   isOfflinePolicyActive,
   listAvailableAiModels,
   type ModelRouterPreference,
+  selectUniversalRoute,
   setServerOperatingMode,
+  setServerUniversalMode,
+  type UniversalIntelligenceMode,
 } from "./server/modelRouter.ts";
 import {
   createSkill,
@@ -626,7 +674,7 @@ async function createApp(): Promise<express.Express> {
       );
       res.setHeader(
         "Access-Control-Allow-Headers",
-        "Content-Type, Authorization"
+        "Content-Type, Authorization, X-API-Key"
       );
     }
     if (req.method === "OPTIONS") {
@@ -793,6 +841,14 @@ async function createApp(): Promise<express.Express> {
     res.json({
       ok: true,
       ...getVoiceSystemStatus(),
+      cache: getTtsCacheStats(),
+    });
+  });
+
+  app.get("/api/voice/cache-status", (_req, res) => {
+    res.json({
+      ok: true,
+      ...getTtsCacheStats(),
     });
   });
 
@@ -862,7 +918,16 @@ async function createApp(): Promise<express.Express> {
       res.status(404).json({ error: "Character voice slot not found." });
       return;
     }
-    const file = getAuthorizedRecordingFile(charId);
+    const rawSlot = String(req.query.slot ?? "1").toLowerCase();
+    const slot: 1 | 2 | "combined" | "clean" =
+      rawSlot === "clean"
+        ? "clean"
+        : rawSlot === "combined"
+        ? "combined"
+        : rawSlot === "2"
+        ? 2
+        : 1;
+    const file = getAuthorizedRecordingFile(charId, slot);
     if (!file) {
       res.status(404).json({ error: "Authorized original recording has not been uploaded." });
       return;
@@ -872,6 +937,64 @@ async function createApp(): Promise<express.Express> {
     res.setHeader("Cache-Control", "private, max-age=604800");
     res.setHeader("Accept-Ranges", "bytes");
     res.sendFile(file.absPath);
+  });
+
+  // AERIS Hindi introduction — follows selected LYRA/SERA profile and reports honest cloning status
+  app.get("/api/voice/aeris-intro", (req, res) => {
+    const settings = loadPersistedVoiceSettings();
+    const rawProfile = String(req.query.profile ?? settings.aerisVoice ?? "lyra").toLowerCase();
+    const profileId: "lyra" | "sera" = rawProfile === "sera" ? "sera" : "lyra";
+    const file = getAerisIntroFile(profileId);
+    if (file && req.query.status !== "1") {
+      res.setHeader("Content-Type", file.mimeType);
+      res.setHeader("Content-Length", String(file.sizeBytes));
+      res.setHeader("Cache-Control", "private, max-age=604800");
+      res.setHeader("Accept-Ranges", "bytes");
+      res.sendFile(file.absPath);
+      return;
+    }
+    const status = getAerisVoiceCloningStatus(profileId);
+    res.json({
+      ok: true,
+      text: AERIS_INTRO_HINDI_TEXT,
+      hasClonedFile: Boolean(file),
+      ...status,
+      profiles: {
+        lyra: getAerisVoiceCloningStatus("lyra"),
+        sera: getAerisVoiceCloningStatus("sera"),
+      },
+    });
+  });
+
+  app.post("/api/voice/aeris-intro", async (req, res) => {
+    try {
+      const settings = loadPersistedVoiceSettings();
+      const body = (req.body ?? {}) as {
+        voiceIdentity?: string;
+        provider?: VoiceProviderId;
+        allowPresetPreview?: boolean;
+      };
+      const rawId = normalizeServerVoiceId(body.voiceIdentity ?? settings.aerisVoice ?? "lyra");
+      const voiceIdentity: "lyra" | "sera" = rawId === "sera" ? "sera" : "lyra";
+      const result = await synthesizeAerisIntro({
+        voiceIdentity,
+        provider: body.provider,
+        allowPresetPreview: Boolean(body.allowPresetPreview),
+      });
+      res.json({
+        ok: true,
+        text: AERIS_INTRO_HINDI_TEXT,
+        ...result,
+      });
+    } catch (err) {
+      const statusCode =
+        typeof (err as { statusCode?: number }).statusCode === "number"
+          ? (err as { statusCode: number }).statusCode
+          : 500;
+      const cloningRequired = Boolean((err as { cloningRequired?: boolean }).cloningRequired);
+      const msg = err instanceof Error ? err.message : "Failed to synthesize AERIS intro.";
+      res.status(statusCode).json({ error: msg, cloningRequired });
+    }
   });
 
   app.delete("/api/voice/recordings/:id", (req, res) => {
@@ -1444,6 +1567,48 @@ async function createApp(): Promise<express.Express> {
     }
   });
 
+  // Persistent AERIS Companion 3D Hologram Attachment (survives reloads & restarts)
+  const HOLOGRAM_ATTACHMENT_KEY = "aeris_hologram_attachment_v1";
+  app.get("/api/creative/hologram-attachment", (_req, res) => {
+    try {
+      const saved = getAppSetting<Record<string, unknown> | null>(HOLOGRAM_ATTACHMENT_KEY);
+      res.json({ ok: true, attachment: saved ?? null });
+    } catch {
+      res.json({ ok: true, attachment: null });
+    }
+  });
+
+  app.put("/api/creative/hologram-attachment", (req, res) => {
+    try {
+      const payload = req.body as Record<string, unknown> | undefined;
+      if (!payload || typeof payload !== "object" || typeof payload.id !== "string") {
+        res.status(400).json({ error: "Invalid hologram attachment payload." });
+        return;
+      }
+      // Guard against oversized inline data URLs in settings JSON
+      const serialized = JSON.stringify(payload);
+      if (serialized.length > 8 * 1024 * 1024) {
+        res.status(413).json({ error: "Hologram attachment payload too large (max 8 MB)." });
+        return;
+      }
+      setAppSetting(HOLOGRAM_ATTACHMENT_KEY, { ...payload, updatedAt: Date.now() });
+      res.json({ ok: true, attachment: { ...payload, updatedAt: Date.now() } });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to save hologram attachment.",
+      });
+    }
+  });
+
+  app.delete("/api/creative/hologram-attachment", (_req, res) => {
+    try {
+      setAppSetting(HOLOGRAM_ATTACHMENT_KEY, { removed: true, updatedAt: Date.now() });
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: "Failed to remove hologram attachment." });
+    }
+  });
+
   app.post("/api/creative/3d/generate", async (req, res) => {
     try {
       const {
@@ -1630,7 +1795,9 @@ async function createApp(): Promise<express.Express> {
         emotion = "adaptive",
         speed = 1,
         pitch,
+        geminiVoiceOverride,
         customElevenLabsVoiceId,
+        bypassCache = false,
       } = req.body as {
         text?: string;
         voiceIdentity?: VoiceIdentityId | string;
@@ -1640,7 +1807,9 @@ async function createApp(): Promise<express.Express> {
         emotion?: VoiceEmotion;
         speed?: number;
         pitch?: number;
+        geminiVoiceOverride?: string;
         customElevenLabsVoiceId?: string;
+        bypassCache?: boolean;
       };
 
       if (!text || !text.trim()) {
@@ -1677,26 +1846,42 @@ async function createApp(): Promise<express.Express> {
         emotion,
         speed,
         pitch,
+        geminiVoiceOverride,
         customElevenLabsVoiceId,
+        bypassCache: Boolean(bypassCache),
       });
 
-      res.json(result);
+      res.json({ ok: true, ...result });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "TTS failed.";
+      const status =
+        typeof (err as { statusCode?: number }).statusCode === "number"
+          ? (err as { statusCode: number }).statusCode
+          : 500;
+      const retryAfterMs = (err as { retryAfterMs?: number }).retryAfterMs;
+      const retryAfterSeconds =
+        typeof retryAfterMs === "number" && retryAfterMs > 0
+          ? Math.max(1, Math.ceil(retryAfterMs / 1000))
+          : undefined;
+      if (retryAfterSeconds) {
+        res.setHeader("Retry-After", String(retryAfterSeconds));
+      }
       const requestedProvider = (req.body as { provider?: string } | undefined)?.provider ?? "auto";
       if (requestedProvider === "auto") {
         res.json({
           ok: false,
           fallback: "browser-speech",
           reason: msg,
+          statusCode: status,
+          ...(retryAfterSeconds ? { retryAfterSeconds } : {}),
         });
         return;
       }
-      const status =
-        typeof (err as { statusCode?: number }).statusCode === "number"
-          ? (err as { statusCode: number }).statusCode
-          : 500;
-      res.status(status).json({ error: msg });
+      res.status(status).json({
+        ok: false,
+        error: msg,
+        ...(retryAfterSeconds ? { retryAfterSeconds } : {}),
+      });
     }
   });
 
@@ -1727,6 +1912,7 @@ async function createApp(): Promise<express.Express> {
         emotion,
         speed,
         pitch,
+        geminiVoiceOverride,
         expressive = false,
         quality = "auto",
       } = (req.body ?? {}) as {
@@ -1736,6 +1922,7 @@ async function createApp(): Promise<express.Express> {
         emotion?: VoiceEmotion;
         speed?: number;
         pitch?: number;
+        geminiVoiceOverride?: string;
         expressive?: boolean;
         quality?: "low" | "auto" | "high";
       };
@@ -1777,6 +1964,7 @@ async function createApp(): Promise<express.Express> {
           emotion,
           speed,
           pitch,
+          geminiVoiceOverride,
           expressive: Boolean(expressive),
           quality: normalizedQuality,
         })) {
@@ -2469,6 +2657,776 @@ async function createApp(): Promise<express.Express> {
     }
     const saved = setServerOperatingMode(operatingMode);
     res.json({ ok: true, operatingMode: saved });
+  });
+
+  app.get("/api/models/router/universal-mode", (_req, res) => {
+    res.json({
+      ok: true,
+      universalMode: getServerUniversalMode(),
+      operatingMode: getServerOperatingMode(),
+    });
+  });
+
+  app.put("/api/models/router/universal-mode", (req, res) => {
+    const { universalMode } = (req.body || {}) as { universalMode?: string };
+    const allowed: UniversalIntelligenceMode[] = [
+      "local-first",
+      "local-only",
+      "api-preferred",
+      "cloud-preferred",
+      "hybrid-auto",
+    ];
+    if (!universalMode || !allowed.includes(universalMode as UniversalIntelligenceMode)) {
+      res.status(400).json({
+        error:
+          "universalMode must be one of: local-first, local-only, api-preferred, cloud-preferred, hybrid-auto.",
+      });
+      return;
+    }
+    const saved = setServerUniversalMode(universalMode as UniversalIntelligenceMode);
+    res.json({
+      ok: true,
+      universalMode: saved,
+      operatingMode: getServerOperatingMode(),
+    });
+  });
+
+  app.get("/api/models/router/universal-status", (req, res) => {
+    const task = String(req.query.task || "chat") as
+      | "chat"
+      | "reasoning"
+      | "image"
+      | "video"
+      | "voice"
+      | "3d"
+      | "vision"
+      | "search";
+    const validTasks = ["chat", "reasoning", "image", "video", "voice", "3d", "vision", "search"];
+    const safeTask = validTasks.includes(task) ? task : "chat";
+    const decision = selectUniversalRoute({ task: safeTask });
+    const diagnostics = getProviderConnectionDiagnostics();
+    const hasVault3d =
+      Boolean(getIntegrationRecord("meshy_3d")?.enabled && getDecryptedSecret("meshy_3d")?.apiKey?.trim()) ||
+      Boolean(getIntegrationRecord("tripo_3d")?.enabled && getDecryptedSecret("tripo_3d")?.apiKey?.trim());
+    res.json({
+      ok: true,
+      ...decision,
+      localAiAvailable: diagnostics.some((d) => d.isLocal && d.available),
+      cloudApiAvailable: diagnostics.some((d) => !d.isLocal && d.available),
+      cloud3dAvailable: hasVault3d,
+      diagnostics,
+    });
+  });
+
+  // ========================================================================
+  // AETHER Developer API Key Management (Create API System)
+  // ========================================================================
+  const resolveApiBaseUrl = (req: express.Request): string => {
+    const envUrl = process.env.APP_URL?.trim();
+    if (envUrl && /^https?:\/\//i.test(envUrl)) {
+      return envUrl.replace(/\/+$/, "");
+    }
+    const proto = String(req.headers["x-forwarded-proto"] || req.protocol || "https")
+      .split(",")[0]
+      .trim();
+    const host = String(req.headers["x-forwarded-host"] || req.headers.host || "localhost:3000")
+      .split(",")[0]
+      .trim();
+    return `${proto}://${host}`;
+  };
+
+  app.get("/api/dev-keys", requireAuthIfEnabled, (req, res) => {
+    const keys = listDeveloperApiKeys();
+    const audit = listDeveloperApiAudit(50);
+    const totalRequests = keys.reduce((sum, k) => sum + k.requestCount, 0);
+    const activeCount = keys.filter((k) => k.status === "active").length;
+    res.json({
+      ok: true,
+      baseUrl: `${resolveApiBaseUrl(req)}/api/v1`,
+      permissionsCatalog: ALL_DEVELOPER_API_PERMISSIONS,
+      stats: {
+        totalKeys: keys.length,
+        activeKeys: activeCount,
+        revokedKeys: keys.filter((k) => k.status === "revoked").length,
+        totalRequests,
+      },
+      keys,
+      audit,
+    });
+  });
+
+  app.post("/api/dev-keys", requireAuthIfEnabled, (req, res) => {
+    try {
+      const body = (req.body || {}) as {
+        name?: string;
+        description?: string;
+        appName?: string;
+        permissions?: DeveloperApiPermission[];
+        manualPermissions?: string;
+        expiryPreset?: DeveloperApiExpiryPreset;
+        rateLimitPerMinute?: number;
+      };
+      const created = createDeveloperApiKey({
+        name: String(body.name ?? ""),
+        description: body.description ? String(body.description) : "",
+        appName: body.appName ? String(body.appName) : "",
+        permissions: body.permissions,
+        manualPermissions:
+          typeof body.manualPermissions === "string"
+            ? body.manualPermissions
+            : undefined,
+        expiryPreset: body.expiryPreset,
+        rateLimitPerMinute: body.rateLimitPerMinute,
+      });
+      res.status(201).json({
+        ok: true,
+        credential: created.credential,
+        rawKey: created.rawKey,
+        baseUrl: `${resolveApiBaseUrl(req)}/api/v1`,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Failed to create API key.",
+      });
+    }
+  });
+
+  app.post("/api/dev-keys/:id/regenerate", requireAuthIfEnabled, (req, res) => {
+    try {
+      const rotated = regenerateDeveloperApiKey(String(req.params.id));
+      res.json({
+        ok: true,
+        credential: rotated.credential,
+        rawKey: rotated.rawKey,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Failed to regenerate API key.",
+      });
+    }
+  });
+
+  app.post("/api/dev-keys/:id/toggle", requireAuthIfEnabled, (req, res) => {
+    try {
+      const enabled = Boolean((req.body as { enabled?: boolean })?.enabled);
+      const updated = toggleDeveloperApiKey(String(req.params.id), enabled);
+      res.json({ ok: true, credential: updated });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Failed to update API key status.",
+      });
+    }
+  });
+
+  app.post("/api/dev-keys/:id/revoke", requireAuthIfEnabled, (req, res) => {
+    try {
+      const updated = revokeDeveloperApiKey(String(req.params.id));
+      res.json({ ok: true, credential: updated });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Failed to revoke API key.",
+      });
+    }
+  });
+
+  app.get("/api/dev-keys/audit", requireAuthIfEnabled, (req, res) => {
+    const limit = Number(req.query.limit) || 60;
+    res.json({ ok: true, audit: listDeveloperApiAudit(limit) });
+  });
+
+  app.post("/api/dev-keys/test-suite", requireAuthIfEnabled, async (req, res) => {
+    const { apiKey, includeChat = false } = (req.body || {}) as {
+      apiKey?: string;
+      includeChat?: boolean;
+    };
+    const results: Array<{
+      name: string;
+      ok: boolean;
+      statusCode: number;
+      latencyMs: number;
+      detail: string;
+    }> = [];
+
+    // 1. Real invalid-key rejection check
+    const tInv = Date.now();
+    const invalidAuth = authenticateDeveloperApiKey("aether_sk_invalid_test_key_00000000000000");
+    results.push({
+      name: "Invalid key rejection",
+      ok: !invalidAuth.ok && invalidAuth.statusCode === 401,
+      statusCode: invalidAuth.ok ? 200 : invalidAuth.statusCode,
+      latencyMs: Date.now() - tInv,
+      detail: !invalidAuth.ok
+        ? `Rejected with ${invalidAuth.errorCode} (HTTP ${invalidAuth.statusCode}).`
+        : "Unexpectedly accepted invalid key.",
+    });
+
+    // 2. Real auth + rate-limit check on supplied key (never logged/stored!)
+    const cleanKey = typeof apiKey === "string" ? apiKey.trim() : "";
+    if (!cleanKey) {
+      res.json({ ok: true, results, testedSuppliedKey: false });
+      return;
+    }
+
+    const tAuth = Date.now();
+    const authRes = authenticateDeveloperApiKey(cleanKey, { consumeRateLimit: true });
+    if (!authRes.ok) {
+      results.push({
+        name: "Supplied API key authentication",
+        ok: false,
+        statusCode: authRes.statusCode,
+        latencyMs: Date.now() - tAuth,
+        detail: `${authRes.errorCode}: ${authRes.error}`,
+      });
+      res.json({ ok: false, results, testedSuppliedKey: true });
+      return;
+    }
+    results.push({
+      name: "Supplied API key authentication",
+      ok: true,
+      statusCode: 200,
+      latencyMs: Date.now() - tAuth,
+      detail: `Authenticated '${authRes.credential.appName}' (${authRes.credential.permissions.length} permission(s), ${authRes.remaining}/${authRes.credential.rateLimitPerMinute} remaining this min).`,
+    });
+
+    // 3. Permission enforcement check (verify ungranted sensitive scope is blocked)
+    const missingPerm = ALL_DEVELOPER_API_PERMISSIONS.find(
+      (p) => !hasDeveloperPermission(authRes.credential, p.id)
+    );
+    results.push({
+      name: "Least-privilege permission check",
+      ok: true,
+      statusCode: missingPerm ? 403 : 200,
+      latencyMs: 0,
+      detail: missingPerm
+        ? `Verified scope '${missingPerm.id}' is not granted and will return HTTP 403.`
+        : "All permissions are granted on this credential.",
+    });
+
+    // 4. Optional real chat turn through the shared AETHER Central Intelligence Core
+    if (includeChat) {
+      if (!hasDeveloperPermission(authRes.credential, "chat")) {
+        results.push({
+          name: "Shared Intelligence Core chat response",
+          ok: false,
+          statusCode: 403,
+          latencyMs: 0,
+          detail: "PERMISSION_DENIED: This key does not have 'chat' permission.",
+        });
+      } else {
+        const tChat = Date.now();
+        let reply = "";
+        const turn = await executeAetherBrainTurn({
+          messages: [{ role: "user", content: "Reply with the single word: CONNECTED" }],
+          deepThinking: false,
+          webSearch: false,
+          activeCompanion: "aether",
+          onState: () => {},
+          onMeta: () => {},
+          onGrounding: () => {},
+          onSearchError: () => {},
+          onThought: () => {},
+          onChunk: (chunk) => {
+            reply += chunk;
+          },
+        });
+        results.push({
+          name: "Shared Intelligence Core chat response",
+          ok: turn.ok && Boolean(reply.trim()),
+          statusCode: turn.ok ? 200 : 502,
+          latencyMs: Date.now() - tChat,
+          detail: turn.ok
+            ? `Real response via ${turn.activeProviderName || turn.activeProvider || "core"}: "${reply.trim().slice(0, 60)}"`
+            : turn.error || "Intelligence Core returned an error.",
+        });
+      }
+    }
+
+    res.json({
+      ok: results.every((r) => r.ok),
+      results,
+      testedSuppliedKey: true,
+    });
+  });
+
+  // ========================================================================
+  // Versioned External Developer REST API (/api/v1/*)
+  // Connects directly to the shared AETHER Central Intelligence Core
+  // ========================================================================
+  const authenticateV1 = (
+    req: express.Request,
+    res: express.Response,
+    requiredPermission?: DeveloperApiPermission | DeveloperApiPermission[]
+  ): { credential: PublicDeveloperApiKey; startedAt: number } | null => {
+    const startedAt = Date.now();
+    const rawKey = extractBearerOrApiKey(req.headers);
+    const auth = authenticateDeveloperApiKey(rawKey, { consumeRateLimit: true });
+    if (!auth.ok) {
+      if (auth.retryAfterSec) {
+        res.setHeader("Retry-After", String(auth.retryAfterSec));
+      }
+      if (auth.matchedKey) {
+        recordDeveloperApiAudit({
+          keyId: auth.matchedKey.id,
+          keyName: auth.matchedKey.name,
+          appName: auth.matchedKey.appName,
+          method: req.method,
+          endpoint: req.path,
+          statusCode: auth.statusCode,
+          latencyMs: Date.now() - startedAt,
+          outcome: auth.statusCode === 429 ? "rate_limited" : "denied",
+          errorCode: auth.errorCode,
+        });
+      }
+      res.status(auth.statusCode).json({
+        ok: false,
+        errorCode: auth.errorCode,
+        error: auth.error,
+      });
+      return null;
+    }
+
+    res.setHeader("X-RateLimit-Limit", String(auth.credential.rateLimitPerMinute));
+    res.setHeader("X-RateLimit-Remaining", String(auth.remaining));
+    res.setHeader("X-RateLimit-Reset", String(Math.floor(auth.resetAt / 1000)));
+
+    if (requiredPermission) {
+      const needed = Array.isArray(requiredPermission)
+        ? requiredPermission
+        : [requiredPermission];
+      const allowed = needed.some((p) => hasDeveloperPermission(auth.credential, p));
+      if (!allowed) {
+        recordDeveloperApiAudit({
+          keyId: auth.credential.id,
+          keyName: auth.credential.name,
+          appName: auth.credential.appName,
+          method: req.method,
+          endpoint: req.path,
+          statusCode: 403,
+          latencyMs: Date.now() - startedAt,
+          outcome: "denied",
+          errorCode: "PERMISSION_DENIED",
+        });
+        res.status(403).json({
+          ok: false,
+          errorCode: "PERMISSION_DENIED",
+          error: `Missing required permission: ${needed.join(" or ")}.`,
+        });
+        return null;
+      }
+    }
+
+    return { credential: auth.credential, startedAt };
+  };
+
+  app.get("/api/v1/status", (req, res) => {
+    const ctx = authenticateV1(req, res);
+    if (!ctx) return;
+    recordDeveloperApiAudit({
+      keyId: ctx.credential.id,
+      keyName: ctx.credential.name,
+      appName: ctx.credential.appName,
+      method: "GET",
+      endpoint: "/api/v1/status",
+      statusCode: 200,
+      latencyMs: Date.now() - ctx.startedAt,
+      outcome: "ok",
+    });
+    res.json({
+      ok: true,
+      apiVersion: "v1",
+      core: "AETHER Central Intelligence Core",
+      sharedWith: ["AETHER", "AERIS"],
+      appName: ctx.credential.appName,
+      keyName: ctx.credential.name,
+      permissions: ctx.credential.permissions,
+      rateLimitPerMinute: ctx.credential.rateLimitPerMinute,
+      remainingInCurrentWindow: ctx.credential.remainingInCurrentWindow,
+      online: !isOfflinePolicyActive(),
+      endpoints: [
+        "GET /api/v1/status",
+        "POST /api/v1/chat",
+        "POST /api/v1/reason",
+        "POST /api/v1/search",
+        "POST /api/v1/images/generate",
+        "POST /api/v1/voice",
+      ],
+    });
+  });
+
+  app.post("/api/v1/chat", async (req, res) => {
+    const ctx = authenticateV1(req, res, "chat");
+    if (!ctx) return;
+    try {
+      const body = (req.body || {}) as {
+        prompt?: string;
+        messages?: Array<{ role: "user" | "assistant"; content: string }>;
+        companion?: "aether" | "aeris";
+        memoryContext?: string;
+        webSearch?: boolean;
+      };
+      const rawMessages: ChatMessageInput[] = Array.isArray(body.messages) && body.messages.length > 0
+        ? body.messages
+            .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
+            .slice(-20)
+            .map((m) => ({ role: m.role, content: m.content.slice(0, 8000) }))
+        : typeof body.prompt === "string" && body.prompt.trim()
+        ? [{ role: "user", content: body.prompt.trim().slice(0, 8000) }]
+        : [];
+      if (rawMessages.length === 0) {
+        res.status(400).json({
+          ok: false,
+          errorCode: "INVALID_REQUEST",
+          error: "Provide either 'prompt' (string) or non-empty 'messages' array.",
+        });
+        return;
+      }
+
+      const allowMemory = hasDeveloperPermission(ctx.credential, "memory_access");
+      const allowWeb = Boolean(body.webSearch) && hasDeveloperPermission(ctx.credential, "web_search");
+      const allowSources = allowWeb || hasDeveloperPermission(ctx.credential, "knowledge_search");
+      let reply = "";
+      let metaOut: Record<string, unknown> = {};
+      let sourcesOut: unknown[] = [];
+
+      const turn = await executeAetherBrainTurn({
+        messages: rawMessages,
+        deepThinking: false,
+        webSearch: allowWeb,
+        memoryContext: allowMemory && typeof body.memoryContext === "string" ? body.memoryContext.slice(0, 2000) : "",
+        activeCompanion: body.companion === "aeris" ? "aeris" : "aether",
+        onState: () => {},
+        onMeta: (m) => {
+          metaOut = m as unknown as Record<string, unknown>;
+        },
+        onGrounding: (g) => {
+          if (!allowSources) return;
+          sourcesOut = Array.isArray((g as { sources?: unknown[] })?.sources)
+            ? (g as { sources: unknown[] }).sources
+            : [];
+        },
+        onSearchError: () => {},
+        onThought: () => {},
+        onChunk: (c) => {
+          reply += c;
+        },
+      });
+
+      const latencyMs = Date.now() - ctx.startedAt;
+      if (!turn.ok) {
+        recordDeveloperApiAudit({
+          keyId: ctx.credential.id,
+          keyName: ctx.credential.name,
+          appName: ctx.credential.appName,
+          method: "POST",
+          endpoint: "/api/v1/chat",
+          statusCode: 502,
+          latencyMs,
+          outcome: "error",
+          errorCode: turn.errorCode || "CORE_ERROR",
+        });
+        res.status(502).json({
+          ok: false,
+          errorCode: turn.errorCode || "CORE_ERROR",
+          error: turn.error || "Intelligence Core could not complete this request.",
+        });
+        return;
+      }
+
+      recordDeveloperApiAudit({
+        keyId: ctx.credential.id,
+        keyName: ctx.credential.name,
+        appName: ctx.credential.appName,
+        method: "POST",
+        endpoint: "/api/v1/chat",
+        statusCode: 200,
+        latencyMs,
+        outcome: "ok",
+      });
+
+      res.json({
+        ok: true,
+        reply,
+        companion: body.companion === "aeris" ? "aeris" : "aether",
+        providerUsed: turn.activeProviderName || turn.activeProvider || metaOut.activeProvider || "aether-core",
+        modelUsed: turn.activeModel || metaOut.activeModel || null,
+        memoryApplied: allowMemory && Boolean(body.memoryContext),
+        webSearchApplied: allowWeb,
+        sources: sourcesOut,
+        latencyMs,
+      });
+    } catch (err) {
+      const info = formatFriendlyAiError(err);
+      res.status(info.status).json({
+        ok: false,
+        errorCode: "INTERNAL_ERROR",
+        error: info.friendlyMessage,
+      });
+    }
+  });
+
+  app.post("/api/v1/reason", async (req, res) => {
+    const ctx = authenticateV1(req, res, "reasoning");
+    if (!ctx) return;
+    try {
+      const { prompt, companion = "aether" } = (req.body || {}) as {
+        prompt?: string;
+        companion?: "aether" | "aeris";
+      };
+      const cleanPrompt = typeof prompt === "string" ? prompt.trim().slice(0, 8000) : "";
+      if (!cleanPrompt) {
+        res.status(400).json({
+          ok: false,
+          errorCode: "INVALID_REQUEST",
+          error: "Provide a non-empty 'prompt' string.",
+        });
+        return;
+      }
+
+      let answer = "";
+      let thoughtSummary = "";
+      const turn = await executeAetherBrainTurn({
+        messages: [{ role: "user", content: cleanPrompt }],
+        deepThinking: true,
+        webSearch: hasDeveloperPermission(ctx.credential, "web_search"),
+        activeCompanion: companion === "aeris" ? "aeris" : "aether",
+        onState: () => {},
+        onMeta: () => {},
+        onGrounding: () => {},
+        onSearchError: () => {},
+        onThought: (t) => {
+          if (thoughtSummary.length < 2500) thoughtSummary += t;
+        },
+        onChunk: (c) => {
+          answer += c;
+        },
+      });
+      const latencyMs = Date.now() - ctx.startedAt;
+      if (!turn.ok) {
+        recordDeveloperApiAudit({
+          keyId: ctx.credential.id,
+          keyName: ctx.credential.name,
+          appName: ctx.credential.appName,
+          method: "POST",
+          endpoint: "/api/v1/reason",
+          statusCode: 502,
+          latencyMs,
+          outcome: "error",
+          errorCode: turn.errorCode || "REASONING_ERROR",
+        });
+        res.status(502).json({
+          ok: false,
+          errorCode: turn.errorCode || "REASONING_ERROR",
+          error: turn.error || "Reasoning turn failed.",
+        });
+        return;
+      }
+
+      recordDeveloperApiAudit({
+        keyId: ctx.credential.id,
+        keyName: ctx.credential.name,
+        appName: ctx.credential.appName,
+        method: "POST",
+        endpoint: "/api/v1/reason",
+        statusCode: 200,
+        latencyMs,
+        outcome: "ok",
+      });
+
+      res.json({
+        ok: true,
+        answer,
+        thoughtSummary: thoughtSummary.trim() || null,
+        providerUsed: turn.activeProviderName || turn.activeProvider || "aether-core",
+        modelUsed: turn.activeModel || null,
+        latencyMs,
+      });
+    } catch (err) {
+      const info = formatFriendlyAiError(err);
+      res.status(info.status).json({
+        ok: false,
+        errorCode: "INTERNAL_ERROR",
+        error: info.friendlyMessage,
+      });
+    }
+  });
+
+  app.post("/api/v1/search", async (req, res) => {
+    const ctx = authenticateV1(req, res, ["web_search", "knowledge_search"]);
+    if (!ctx) return;
+    try {
+      const { query, scope = "auto", fresh = false } = (req.body || {}) as {
+        query?: string;
+        scope?: "auto" | "web" | "knowledge";
+        fresh?: boolean;
+      };
+      const cleanQuery = typeof query === "string" ? query.trim().slice(0, 400) : "";
+      if (!cleanQuery) {
+        res.status(400).json({
+          ok: false,
+          errorCode: "INVALID_REQUEST",
+          error: "Provide a non-empty 'query' string.",
+        });
+        return;
+      }
+      const canWeb = hasDeveloperPermission(ctx.credential, "web_search") && !isOfflinePolicyActive();
+      const canKnowledge = hasDeveloperPermission(ctx.credential, "knowledge_search");
+
+      const webResults =
+        canWeb && (scope === "auto" || scope === "web")
+          ? await runLiveSearchWithSynthesis(cleanQuery, { fresh: Boolean(fresh) })
+          : null;
+      const knowledgeResults =
+        canKnowledge && (scope === "auto" || scope === "knowledge")
+          ? searchUnifiedKnowledge(cleanQuery, 6)
+          : null;
+
+      const latencyMs = Date.now() - ctx.startedAt;
+      recordDeveloperApiAudit({
+        keyId: ctx.credential.id,
+        keyName: ctx.credential.name,
+        appName: ctx.credential.appName,
+        method: "POST",
+        endpoint: "/api/v1/search",
+        statusCode: 200,
+        latencyMs,
+        outcome: "ok",
+      });
+
+      res.json({
+        ok: true,
+        query: cleanQuery,
+        web: webResults,
+        knowledge: knowledgeResults,
+        latencyMs,
+      });
+    } catch (err) {
+      const info = formatFriendlyAiError(err);
+      res.status(info.status).json({
+        ok: false,
+        errorCode: "SEARCH_ERROR",
+        error: info.friendlyMessage,
+      });
+    }
+  });
+
+  app.post("/api/v1/images/generate", async (req, res) => {
+    const ctx = authenticateV1(req, res, "image_generate");
+    if (!ctx) return;
+    try {
+      const { prompt, aspectRatio = "1:1", quality = "standard" } = (req.body || {}) as {
+        prompt?: string;
+        aspectRatio?: string;
+        quality?: "standard" | "high" | "ultra";
+      };
+      const cleanPrompt = typeof prompt === "string" ? prompt.trim().slice(0, 1200) : "";
+      if (!cleanPrompt) {
+        res.status(400).json({
+          ok: false,
+          errorCode: "INVALID_REQUEST",
+          error: "Provide a non-empty 'prompt' string.",
+        });
+        return;
+      }
+
+      const outputs = await generateCreativeImages({
+        prompt: cleanPrompt,
+        aspectRatio,
+        quality,
+        count: 1,
+      });
+      const first = outputs[0];
+      const latencyMs = Date.now() - ctx.startedAt;
+      recordDeveloperApiAudit({
+        keyId: ctx.credential.id,
+        keyName: ctx.credential.name,
+        appName: ctx.credential.appName,
+        method: "POST",
+        endpoint: "/api/v1/images/generate",
+        statusCode: 200,
+        latencyMs,
+        outcome: "ok",
+      });
+
+      res.json({
+        ok: true,
+        image: {
+          dataUrl: first.dataUrl,
+          mimeType: first.mimeType,
+          aspectRatio: first.aspectRatio,
+          resolution: first.resolution,
+          providerUsed: first.providerUsed,
+          modelUsed: first.modelUsed,
+          isProceduralFallback: first.isProceduralFallback,
+          fallbackReason: first.fallbackReason,
+        },
+        latencyMs,
+      });
+    } catch (err) {
+      const info = formatFriendlyAiError(err);
+      res.status(info.status).json({
+        ok: false,
+        errorCode: "IMAGE_ERROR",
+        error: info.friendlyMessage,
+      });
+    }
+  });
+
+  app.post("/api/v1/voice", async (req, res) => {
+    const ctx = authenticateV1(req, res, "voice_tts");
+    if (!ctx) return;
+    try {
+      const { text, language = "auto" } = (req.body || {}) as {
+        text?: string;
+        language?: VoiceLanguage;
+      };
+      const cleanText = typeof text === "string" ? text.trim().slice(0, 1200) : "";
+      if (!cleanText) {
+        res.status(400).json({
+          ok: false,
+          errorCode: "INVALID_REQUEST",
+          error: "Provide a non-empty 'text' string.",
+        });
+        return;
+      }
+      const synthesized = await synthesizeVoiceSpeech({
+        text: cleanText,
+        language,
+        voiceIdentity: "aether",
+      });
+      const latencyMs = Date.now() - ctx.startedAt;
+      recordDeveloperApiAudit({
+        keyId: ctx.credential.id,
+        keyName: ctx.credential.name,
+        appName: ctx.credential.appName,
+        method: "POST",
+        endpoint: "/api/v1/voice",
+        statusCode: 200,
+        latencyMs,
+        outcome: "ok",
+      });
+
+      res.json({
+        ok: true,
+        audioBase64: synthesized.audioBase64,
+        mimeType: synthesized.mimeType,
+        providerUsed: synthesized.providerUsed,
+        modelUsed: synthesized.modelUsed,
+        voicePreset: synthesized.voicePreset,
+        cacheHit: synthesized.cacheHit,
+        latencyMs,
+      });
+    } catch (err) {
+      const info = formatFriendlyAiError(err);
+      res.status(info.status).json({
+        ok: false,
+        errorCode: "VOICE_ERROR",
+        error: info.friendlyMessage,
+      });
+    }
   });
 
   app.get("/api/models/list/:id", async (req, res) => {
@@ -3876,7 +4834,273 @@ async function createApp(): Promise<express.Express> {
   app.get("/api/learning/universal/knowledge/search", (req, res) => {
     const q = String(req.query.q || "").trim();
     const limit = Math.min(20, Math.max(1, Number(req.query.limit) || 6));
-    res.json({ ok: true, query: q, hits: searchUniversalKnowledge(q, limit) });
+    const domain = String(req.query.domain || "").trim() || undefined;
+    res.json({ ok: true, query: q, hits: searchUniversalKnowledge(q, limit, { domain }) });
+  });
+
+  app.get("/api/learning/universal/library/stats", (_req, res) => {
+    try {
+      const stats = getKnowledgeLibraryStats();
+      const modelOverview = getIndependentModelOverview();
+      let diskFreeBytes: number | null = null;
+      let diskTotalBytes: number | null = null;
+      try {
+        const s = fs.statfsSync(process.cwd());
+        diskFreeBytes = Number(s.bavail) * Number(s.bsize);
+        diskTotalBytes = Number(s.blocks) * Number(s.bsize);
+      } catch {
+        diskFreeBytes = null;
+        diskTotalBytes = null;
+      }
+      res.json({
+        ok: true,
+        ...stats,
+        disk: {
+          freeBytes: diskFreeBytes,
+          totalBytes: diskTotalBytes,
+        },
+        communicationCorpus: {
+          totalExamples: modelOverview.dataset.totalEntries,
+          activeModelVersion: modelOverview.activeVersion,
+          trainAccuracy: modelOverview.activeMetrics.trainAccuracy,
+          validationAccuracy: modelOverview.activeMetrics.validationAccuracy,
+          macroPrecision: modelOverview.activeMetrics.macroPrecision ?? null,
+          macroRecall: modelOverview.activeMetrics.macroRecall ?? null,
+          macroF1: modelOverview.activeMetrics.macroF1 ?? null,
+          leakageFreeSplit: modelOverview.activeMetrics.leakageFreeSplit ?? false,
+          tokenizerVocabSize: modelOverview.tokenizer.vocabSize,
+        },
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to compute knowledge library stats.",
+      });
+    }
+  });
+
+  app.get("/api/learning/universal/library/browse", (req, res) => {
+    try {
+      const rawSource = String(req.query.source || "all").toLowerCase();
+      const source: "all" | "seed" | "user" =
+        rawSource === "seed" || rawSource === "user" ? rawSource : "all";
+      const result = browseKnowledgeEntries({
+        q: String(req.query.q || ""),
+        domain: String(req.query.domain || ""),
+        level: String(req.query.level || "all"),
+        source,
+        page: Number(req.query.page) || 1,
+        limit: Number(req.query.limit) || 15,
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to browse knowledge library.",
+      });
+    }
+  });
+
+  app.post("/api/learning/universal/library/rebuild-index", (_req, res) => {
+    try {
+      const rebuilt = rebuildKnowledgeIndex();
+      res.json({ ok: true, ...rebuilt });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to rebuild knowledge index.",
+      });
+    }
+  });
+
+  app.get("/api/learning/universal/library/export.jsonl.gz", (_req, res) => {
+    try {
+      const jsonl = exportKnowledgeLibraryJsonl();
+      const gz = zlib.gzipSync(Buffer.from(jsonl, "utf8"));
+      res.setHeader("Content-Type", "application/gzip");
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="aether-knowledge-library-${new Date().toISOString().slice(0, 10)}.jsonl.gz"`
+      );
+      res.setHeader("Content-Length", String(gz.length));
+      res.send(gz);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to export compressed backup.",
+      });
+    }
+  });
+
+  // ---- Real Knowledge Acquisition Hub (1 GB+ Verified Open Datasets) ----
+  app.get("/api/learning/hub/overview", (_req, res) => {
+    try {
+      res.json({ ok: true, ...getKnowledgeHubOverview() });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to load Knowledge Hub overview.",
+      });
+    }
+  });
+
+  app.post("/api/learning/hub/download", async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as { resourceId?: string; batch?: "core" | "expansion" | "all" };
+      if (body.resourceId) {
+        const cleanId = String(body.resourceId).trim();
+        const exists = APPROVED_REAL_KNOWLEDGE_CATALOG.some((r) => r.id === cleanId);
+        if (!exists) {
+          res.status(404).json({ error: `Unknown approved resource '${cleanId}'.` });
+          return;
+        }
+        const result = await startApprovedResourceDownload(cleanId, {
+          waitForCompletion: false,
+          raiseQuotaIfNeeded: true,
+        });
+        res.status(202).json({ ok: true, started: [cleanId], result });
+        return;
+      }
+
+      if (body.batch === "core" || body.batch === "expansion" || body.batch === "all") {
+        const targets = APPROVED_REAL_KNOWLEDGE_CATALOG.filter((r) => {
+          if (body.batch === "all") return true;
+          if (body.batch === "expansion") return !BASELINE_RESOURCE_IDS.has(r.id);
+          return r.priority === "core";
+        });
+        const queued: string[] = [];
+        for (const t of targets) {
+          try {
+            await startApprovedResourceDownload(t.id, {
+              waitForCompletion: false,
+              raiseQuotaIfNeeded: true,
+            });
+            queued.push(t.id);
+          } catch {
+            // individual failure reported in overview
+          }
+        }
+        res.status(202).json({ ok: true, batch: body.batch, queued });
+        return;
+      }
+
+      res.status(400).json({ error: "Provide resourceId or batch ('core' | 'expansion' | 'all')." });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Failed to start approved download.",
+      });
+    }
+  });
+
+  app.post("/api/learning/hub/downloads/:datasetId/pause", (req, res) => {
+    try {
+      const result = pauseDatasetDownload(String(req.params.datasetId));
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Pause failed.",
+      });
+    }
+  });
+
+  app.post("/api/learning/hub/downloads/:datasetId/resume", async (req, res) => {
+    try {
+      const result = await resumeOrRetryDataset(String(req.params.datasetId), false);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Resume failed.",
+      });
+    }
+  });
+
+  app.post("/api/learning/hub/downloads/:datasetId/cancel", (req, res) => {
+    try {
+      const result = cancelDatasetDownload(String(req.params.datasetId));
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Cancel failed.",
+      });
+    }
+  });
+
+  app.post("/api/learning/hub/datasets/:datasetId/reindex", async (req, res) => {
+    try {
+      const result = await reindexDatasetById(String(req.params.datasetId));
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Re-index failed.",
+      });
+    }
+  });
+
+  app.delete("/api/learning/hub/datasets/:datasetId", (req, res) => {
+    try {
+      const result = purgeDatasetPermanently(String(req.params.datasetId));
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(404).json({
+        error: err instanceof Error ? err.message : "Failed to remove dataset.",
+      });
+    }
+  });
+
+  app.post("/api/learning/hub/verify-integrity", async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as { datasetId?: string };
+      const cleanId = body.datasetId ? String(body.datasetId).trim() : undefined;
+      const report = await verifyDatasetIntegrity(cleanId || undefined);
+      res.json({ ok: true, ...report });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Integrity verification failed.",
+      });
+    }
+  });
+
+  app.post("/api/learning/hub/backup", (_req, res) => {
+    try {
+      const snap = createKnowledgeHubBackupSnapshot();
+      res.json({ ok: true, ...snap });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Backup creation failed.",
+      });
+    }
+  });
+
+  app.post("/api/learning/hub/restore", (req, res) => {
+    try {
+      const body = (req.body ?? {}) as { fileName?: string };
+      const cleanName = String(body.fileName || "").trim();
+      if (!cleanName) {
+        res.status(400).json({ error: "Backup fileName is required." });
+        return;
+      }
+      const restored = restoreKnowledgeHubBackupSnapshot(cleanName);
+      res.json({ ok: true, ...restored });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Backup restore verification failed.",
+      });
+    }
+  });
+
+  app.get("/api/learning/hub/backup/:fileName", (req, res) => {
+    try {
+      const filePath = resolveBackupFilePath(String(req.params.fileName));
+      if (!filePath) {
+        res.status(404).json({ error: "Backup file not found." });
+        return;
+      }
+      const safeName = path.basename(filePath);
+      const stat = fs.statSync(filePath);
+      res.setHeader("Content-Type", "application/gzip");
+      res.setHeader("Content-Disposition", `attachment; filename="${safeName}"`);
+      res.setHeader("Content-Length", String(stat.size));
+      fs.createReadStream(filePath).pipe(res);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to download backup.",
+      });
+    }
   });
 
   app.post("/api/learning/universal/knowledge", (req, res) => {
@@ -4225,6 +5449,63 @@ async function createApp(): Promise<express.Express> {
           err instanceof Error ? err.message : "Failed to package GitHub source ZIP.",
       });
     }
+  });
+
+  app.get("/api/system/export-options", (_req, res) => {
+    const apk = findCompiledAndroidApk();
+    res.json({
+      ok: true,
+      zipReady: true,
+      androidZipReady: true,
+      githubWorkflowIncluded: true,
+      apkReady: apk.exists,
+      apkFileName: apk.exists ? apk.fileName : null,
+      apkSizeBytes: apk.exists ? apk.sizeBytes : 0,
+      reason: apk.exists ? "Compiled Android APK ready to download." : apk.reason,
+      urls: {
+        fullZip: "/api/system/export-github.zip",
+        androidZip: "/api/system/export-android.zip",
+        apk: "/api/system/export-apk",
+      },
+    });
+  });
+
+  app.get("/api/system/export-android.zip", async (_req, res) => {
+    try {
+      const { buffer } = await buildAndroidCompanionZipBuffer();
+      res.setHeader("Content-Type", "application/zip");
+      res.setHeader(
+        "Content-Disposition",
+        'attachment; filename="aether-aeris-android-companion.zip"'
+      );
+      res.send(buffer);
+    } catch (err) {
+      res.status(500).json({
+        error:
+          err instanceof Error ? err.message : "Failed to package Android Companion ZIP.",
+      });
+    }
+  });
+
+  app.get("/api/system/export-apk", (_req, res) => {
+    const apk = findCompiledAndroidApk();
+    if (!apk.exists) {
+      res.status(409).json({
+        ok: false,
+        apkReady: false,
+        error: apk.reason,
+        androidZipUrl: "/api/system/export-android.zip",
+        fullZipUrl: "/api/system/export-github.zip",
+      });
+      return;
+    }
+    res.setHeader("Content-Type", "application/vnd.android.package-archive");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="${apk.fileName}"`
+    );
+    res.setHeader("Content-Length", String(apk.sizeBytes));
+    res.sendFile(apk.absPath);
   });
 
   app.get("/api/system/git-status", async (_req, res) => {

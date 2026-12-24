@@ -711,12 +711,18 @@ export async function orchestrateIntelligenceTurn(params: {
   const activeLangDef = getLanguageDefinition(commAnalysis.language);
   const langGuidance = isCompactLocalModel
     ? commAnalysis.language === "hinglish"
-      ? "Language: Answer clearly in natural Hinglish (simple everyday Hindi in Roman script combined with accurate English technical terms) or easy English-Hinglish mix."
-      : commAnalysis.language === "hi" || commAnalysis.language === "mr"
+      ? "Language: Answer clearly in natural conversational Hinglish (Roman Hindi mixed cleanly with accurate English technical terms). Never switch randomly mid-sentence."
+      : commAnalysis.language === "hi"
+      ? "Language: The user wrote in Hindi. Answer clearly in natural, grammatically correct Hindi (Devanagari preferred). Avoid unnecessary English words inside Hindi sentences."
+      : commAnalysis.language === "mr"
       ? `Language: The user wrote in ${activeLangDef.name}. Answer the question clearly and accurately in easy English or clear Roman Hindi/Hinglish so every fact stays crisp.`
-      : `Language: Answer naturally and accurately in ${activeLangDef.name}.`
+      : `Language: Answer fluently and professionally in ${activeLangDef.name}.`
     : commAnalysis.language === "hinglish"
-    ? "Language: Respond naturally in Hinglish (Hindi + English in Roman script) keeping technical/coding terms accurate."
+    ? "Language: Respond naturally in conversational Hinglish (Hindi + English in Roman script). Keep technical/coding terms accurate in English and do not randomly switch languages mid-sentence."
+    : commAnalysis.language === "hi"
+    ? "Language: Respond like an educated native Hindi speaker in complete, natural, grammatically correct Devanagari Hindi sentences. Avoid unnecessary English filler words inside Hindi sentences (say 'मैं आपको बताता हूँ कि यह कैसे काम करता है।' instead of 'Main aapko batata hoon ki ye kaise work karta hai.'). Keep only essential technical terms, code symbols, or proper nouns in English."
+    : commAnalysis.language === "en"
+    ? "Language: Respond in fluent, clear, natural, professional English with correct grammar and conversational rhythm. Do not inject Hindi words unless the user asks for them."
     : `Language: Respond naturally in ${activeLangDef.name} (${activeLangDef.nativeName}), switching immediately if requested.`;
 
   const styleGuidance =

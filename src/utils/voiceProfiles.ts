@@ -5,7 +5,11 @@ import {
   VoiceSettingsState,
 } from "../types/aether";
 
-const VOICE_SETTINGS_KEY = "aether-voice-settings-v3";
+export const UNIVERSAL_GEMINI_VOICE = "Sulafat" as const;
+export const UNIVERSAL_VOICE_LABEL = "Universal AI Voice (Sulafat)";
+
+const VOICE_SETTINGS_KEY = "aether-voice-settings-v4";
+const LEGACY_VOICE_SETTINGS_KEY_V3 = "aether-voice-settings-v3";
 const LEGACY_VOICE_SETTINGS_KEY_V2 = "aether-voice-settings-v2";
 const LEGACY_VOICE_SETTINGS_KEY = "aether-voice-settings-v1";
 
@@ -57,154 +61,54 @@ export interface VoiceIdentityMetadata {
   sampleKo: string;
 }
 
+const UNIVERSAL_SAMPLE_EN =
+  "Hello! I am your universal AI voice for AETHER and AERIS. Ask me anything and I will answer quickly and naturally.";
+const UNIVERSAL_SAMPLE_HI =
+  "नमस्ते! मैं ईथर और एरिस की एकल, स्पष्ट और प्राकृतिक एआई आवाज़ हूँ। बताइए आज हम किस विषय पर बात करें।";
+const UNIVERSAL_SAMPLE_MR =
+  "नमस्कार! मी ईथर आणि एरिसचा एकच, स्पष्ट आणि नैसर्गिक एआय आवाज आहे. सांगा आज कशात मदत करू?";
+const UNIVERSAL_SAMPLE_JA =
+  "こんにちは！AETHERとAERISの統合AI音声です。何でも自然に聞いてください。";
+const UNIVERSAL_SAMPLE_KO =
+  "안녕하세요! AETHER와 AERIS의 통합 AI 음성입니다. 무엇이든 편하게 물어보세요.";
+
+function makeUniversalMetadata(
+  id: VoiceIdentityId,
+  name: "AETHER" | "AERIS" | "LYRA" | "SERA" | "ORION"
+): VoiceIdentityMetadata {
+  return {
+    id,
+    name,
+    personaName: "Universal AI Voice",
+    belongsTo: "AETHER & AERIS",
+    voiceType: "Female",
+    authenticityType: "native-ai",
+    authenticityBadge: "Universal AI Voice · Sulafat",
+    tagline:
+      "One fast, warm, natural, and professional AI voice shared by AETHER, AERIS, ORION, LYRA & SERA",
+    personality: [
+      "Warm, calm, clear, expressive, and professionally composed",
+      "Speaks Hindi, English, Hinglish, Marathi, Japanese, and Korean naturally",
+      "Consistent identity across every companion with zero duplicate profiles",
+    ],
+    styleNotes: [
+      "Active Neural Voice: Sulafat (Gemini TTS · Warm, clear, human-like middle-pitch)",
+      "Auto-adapts native pronunciation & cadence to the language you speak",
+    ],
+    sampleEn: UNIVERSAL_SAMPLE_EN,
+    sampleHi: UNIVERSAL_SAMPLE_HI,
+    sampleMr: UNIVERSAL_SAMPLE_MR,
+    sampleJa: UNIVERSAL_SAMPLE_JA,
+    sampleKo: UNIVERSAL_SAMPLE_KO,
+  };
+}
+
 export const VOICE_IDENTITY_METADATA: Record<VoiceIdentityId, VoiceIdentityMetadata> = {
-  aeris: {
-    id: "aeris",
-    name: "AERIS",
-    personaName: "AIRA",
-    belongsTo: "AERIS",
-    voiceType: "Female",
-    authenticityType: "native-ai",
-    authenticityBadge: "Legacy Companion Slot",
-    tagline: "AERIS — switches between Mikasa-inspired & Hinata-inspired",
-    personality: [
-      "Warm, calm, emotionally expressive, and naturally intelligent",
-      "Speaks with human rhythm, subtle pauses, and clear pronunciation",
-      "Adapts fluidly across English, Hindi, Hinglish, Marathi, Japanese, and Korean",
-    ],
-    styleNotes: [
-      "Default AERIS personas are Mikasa-inspired (LYRA) and Hinata-inspired (SERA)",
-      "No background music or copied audio samples",
-    ],
-    sampleEn:
-      "Hi! I am AERIS. You can switch my voice between Mikasa-inspired and Hinata-inspired anytime.",
-    sampleHi:
-      "Hello! Main AERIS hoon. Aap kabhi bhi Mikasa-inspired ya Hinata-inspired voice select kar sakte hain.",
-    sampleMr:
-      "नमस्कार! मी AERIS आहे. तुम्ही कधीही Mikasa-inspired किंवा Hinata-inspired आवाज निवडू शकता.",
-    sampleJa:
-      "こんにちは！AERISです。いつでもミカサ風とヒナタ風の声を切り替えられます。",
-    sampleKo:
-      "안녕하세요! AERIS입니다. 언제든 미카사풍과 히나타풍 목소리를 전환할 수 있어요.",
-  },
-  aether: {
-    id: "aether",
-    name: "AETHER",
-    personaName: "ATLAS",
-    belongsTo: "AETHER",
-    voiceType: "Male",
-    authenticityType: "native-ai",
-    authenticityBadge: "Legacy Core Slot",
-    tagline: "AETHER — defaults to Itachi-inspired male voice",
-    personality: [
-      "Deep, calm, confident, analytical, and composed central voice",
-      "Designed for AETHER Core Orb live dialogue and technical mastery",
-    ],
-    styleNotes: [
-      "Default AETHER persona is Itachi-inspired (ORION)",
-      "No background music or copied audio samples",
-    ],
-    sampleEn:
-      "This is AETHER Core. Ready for real-time voice conversation.",
-    sampleHi:
-      "मैं AETHER Core हूँ। बताइए आज हम किस विषय को समझें या तैयार करें।",
-    sampleMr:
-      "मी AETHER Core आहे. आज आपल्याला काय समजून घ्यायचे ते सांगा.",
-    sampleJa:
-      "AETHERコアです。リアルタイム対話の準備ができています。",
-    sampleKo:
-      "안녕하세요, AETHER 코어입니다. 무엇을 도와드릴까요?",
-  },
-  lyra: {
-    id: "lyra",
-    name: "LYRA",
-    personaName: "Mikasa-inspired",
-    belongsTo: "AERIS",
-    voiceType: "Female",
-    authenticityType: "similar-style",
-    authenticityBadge: "AERIS · Mikasa-inspired",
-    tagline: "Mature, calm, slightly deep, elegant & emotionally controlled",
-    personality: [
-      "Mature, calm, slightly deep, steady, and emotionally controlled",
-      "Crisp articulation with quiet focus and practical resolve",
-      "Pure original AI speech — zero background song, soundtrack, or copied voiceprint",
-    ],
-    styleNotes: [
-      "Calibrated from uploaded dialogue reference (F0 ~222 Hz, range 182–239 Hz, music excluded)",
-      "Speed 0.96× · Pitch 0.94 · Emotion: Calm · Distinct neural voice (Leda / sage)",
-      "Enter an authorized ElevenLabs Voice ID below only if you want a custom licensed clone",
-    ],
-    sampleEn:
-      "Stay calm and focused. Tell me what needs to be done, and I will handle it cleanly.",
-    sampleHi:
-      "शांत और केंद्रित रहें। बस मुझे बताइए क्या करना है, मैं इसे पूरी स्पष्टता से संभाल लूँगी।",
-    sampleMr:
-      "शांत आणि केंद्रित राहा. काय करायचे ते सांगा, मी ते अचूकपणे पूर्ण करेन.",
-    sampleJa:
-      "落ち着いて集中しましょう。やるべきことを教えてくれれば、きちんとやり遂げます。",
-    sampleKo:
-      "침착하게 집중하세요. 해야 할 일을 알려주시면 깔끔하게 처리하겠습니다.",
-  },
-  sera: {
-    id: "sera",
-    name: "SERA",
-    personaName: "Hinata-inspired",
-    belongsTo: "AERIS",
-    voiceType: "Female",
-    authenticityType: "similar-style",
-    authenticityBadge: "AERIS · Hinata-inspired",
-    tagline: "Soft, gentle, warm, sweet & polite female delivery",
-    personality: [
-      "Soft, gentle, warm, sweet, polite, and emotionally supportive",
-      "Delicate natural pacing with sincere warmth and friendly inflection",
-      "Pure original AI speech — zero background song, soundtrack, or copied voiceprint",
-    ],
-    styleNotes: [
-      "Calibrated from uploaded dialogue reference (F0 ~355 Hz, range 225–410 Hz, clean speech)",
-      "Speed 0.92× · Pitch 1.18 · Emotion: Warm · Distinct neural voice (Aoede / shimmer)",
-      "Enter an authorized ElevenLabs Voice ID below only if you want a custom licensed clone",
-    ],
-    sampleEn:
-      "I am right here with you. Take your time, and we will work through everything gently together.",
-    sampleHi:
-      "मैं यहीं आपके साथ हूँ। आराम से बताइए, हम हर बात को धीरे-धीरे और अच्छे से पूरा करेंगे।",
-    sampleMr:
-      "मी इथेच तुमच्या सोबत आहे. निवांत सांगा, आपण प्रत्येक गोष्ट प्रेमाने आणि नीट पूर्ण करू.",
-    sampleJa:
-      "私がそばにいますよ。焦らずに、ひとつずつ一緒に進めていきましょうね。",
-    sampleKo:
-      "제가 바로 곁에 있어요. 천천히 하나씩 함께 해봐요.",
-  },
-  orion: {
-    id: "orion",
-    name: "ORION",
-    personaName: "Itachi-inspired",
-    belongsTo: "AETHER",
-    voiceType: "Male",
-    authenticityType: "similar-style",
-    authenticityBadge: "AETHER Default · Itachi-inspired",
-    tagline: "Calm, deep, mature, composed & serious male delivery",
-    personality: [
-      "Calm, deep, mature, composed, and serious central AETHER voice",
-      "Unhurried deliberate pauses with quiet authority and crisp clarity",
-      "Pure original AI speech — zero background song, soundtrack, or copied voiceprint",
-    ],
-    styleNotes: [
-      "Calibrated from uploaded dialogue reference (F0 ~95 Hz, range 88–172 Hz, music excluded)",
-      "Speed 0.88× · Pitch 0.72 · Emotion: Serious · Distinct neural voice (Orus / ash)",
-      "Enter an authorized ElevenLabs Voice ID below only if you want a custom licensed clone",
-    ],
-    sampleEn:
-      "Look closely beneath the surface. Clarity arrives only when the mind becomes completely still.",
-    sampleHi:
-      "सतह से आगे ध्यान से देखिए। जब मन पूरी तरह शांत होता है, तभी वास्तविक स्पष्टता दिखाई देती है।",
-    sampleMr:
-      "वरवरच्या पलीकडे नीट पहा. मन पूर्ण शांत झाल्यावरच खरी स्पष्टता दिसते.",
-    sampleJa:
-      "表面の奥をよく見ることだ。心が完全に静まったとき、初めて本質が見えてくる。",
-    sampleKo:
-      "표면 너머를 차분히 보세요. 마음이 고요해질 때 진정한 명확함이 보입니다.",
-  },
+  aeris: makeUniversalMetadata("aeris", "AERIS"),
+  aether: makeUniversalMetadata("aether", "AETHER"),
+  lyra: makeUniversalMetadata("lyra", "LYRA"),
+  sera: makeUniversalMetadata("sera", "SERA"),
+  orion: makeUniversalMetadata("orion", "ORION"),
 };
 
 export function normalizeVoiceId(raw?: string | null): VoiceIdentityId {
@@ -222,12 +126,50 @@ function sanitizeClientElevenLabsId(raw?: string | null): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64);
 }
 
+export const GEMINI_VOICE_OPTIONS: Array<{
+  id: string;
+  label: string;
+  group: "male" | "female";
+  note: string;
+}> = [
+  {
+    id: UNIVERSAL_GEMINI_VOICE,
+    label: "Sulafat — Universal AI Voice",
+    group: "female",
+    note: "Warm, clear, calm & expressive · Hindi, English, Hinglish, Marathi, Japanese & Korean",
+  },
+];
+
+function sanitizeClientGeminiVoiceId(_raw?: string | null): string {
+  return UNIVERSAL_GEMINI_VOICE;
+}
+
+function makeUniversalProfile(
+  id: VoiceIdentityId,
+  name: "AETHER" | "AERIS" | "LYRA" | "SERA" | "ORION"
+): VoiceProfileConfig {
+  return {
+    id,
+    name,
+    personaName: "Universal AI Voice",
+    belongsTo: "AETHER & AERIS",
+    voiceType: "Female",
+    speed: 1.0,
+    pitch: 1.0,
+    volume: 1.0,
+    language: "auto",
+    emotion: "adaptive",
+    geminiVoiceOverride: UNIVERSAL_GEMINI_VOICE,
+    customElevenLabsVoiceId: "",
+  };
+}
+
 export const DEFAULT_VOICE_SETTINGS: VoiceSettingsState = {
-  activeVoice: "lyra",
-  aetherVoice: "orion",
+  activeVoice: "aeris",
+  aetherVoice: "aether",
   aerisVoice: "lyra",
   updatedAt: 1,
-  syncWithVisualMode: true,
+  syncWithVisualMode: false,
   provider: "auto",
   muted: false,
   autoSpeakReplies: false,
@@ -240,71 +182,11 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettingsState = {
   autoTurnDetection: true,
   bargeInEnabled: true,
   profiles: {
-    aether: {
-      id: "aether",
-      name: "AETHER",
-      personaName: "ATLAS",
-      belongsTo: "AETHER",
-      voiceType: "Male",
-      speed: 0.98,
-      pitch: 0.9,
-      volume: 1.0,
-      language: "auto",
-      emotion: "confident",
-      customElevenLabsVoiceId: "",
-    },
-    aeris: {
-      id: "aeris",
-      name: "AERIS",
-      personaName: "AIRA",
-      belongsTo: "AERIS",
-      voiceType: "Female",
-      speed: 1.0,
-      pitch: 1.04,
-      volume: 1.0,
-      language: "auto",
-      emotion: "warm",
-      customElevenLabsVoiceId: "",
-    },
-    lyra: {
-      id: "lyra",
-      name: "LYRA",
-      personaName: "Mikasa-inspired",
-      belongsTo: "AERIS",
-      voiceType: "Female",
-      speed: 0.96,
-      pitch: 0.94,
-      volume: 1.0,
-      language: "auto",
-      emotion: "calm",
-      customElevenLabsVoiceId: "",
-    },
-    sera: {
-      id: "sera",
-      name: "SERA",
-      personaName: "Hinata-inspired",
-      belongsTo: "AERIS",
-      voiceType: "Female",
-      speed: 0.92,
-      pitch: 1.18,
-      volume: 1.0,
-      language: "auto",
-      emotion: "warm",
-      customElevenLabsVoiceId: "",
-    },
-    orion: {
-      id: "orion",
-      name: "ORION",
-      personaName: "Itachi-inspired",
-      belongsTo: "AETHER",
-      voiceType: "Male",
-      speed: 0.88,
-      pitch: 0.72,
-      volume: 1.0,
-      language: "auto",
-      emotion: "serious",
-      customElevenLabsVoiceId: "",
-    },
+    aether: makeUniversalProfile("aether", "AETHER"),
+    aeris: makeUniversalProfile("aeris", "AERIS"),
+    lyra: makeUniversalProfile("lyra", "LYRA"),
+    sera: makeUniversalProfile("sera", "SERA"),
+    orion: makeUniversalProfile("orion", "ORION"),
   },
 };
 
@@ -315,34 +197,49 @@ export function normalizeVoiceSettings(
     string,
     Partial<VoiceProfileConfig> | undefined
   >;
+  const activeVoice = normalizeVoiceId(parsed?.activeVoice);
+  const sharedIncoming =
+    rawProfiles[activeVoice] ??
+    rawProfiles.aeris ??
+    rawProfiles.aether ??
+    rawProfiles.lyra ??
+    rawProfiles.orion ??
+    rawProfiles.sera;
+  const speedNum = Number(sharedIncoming?.speed ?? 1.0);
+  const pitchNum = Number(sharedIncoming?.pitch ?? 1.0);
+  const volumeNum = Number(sharedIncoming?.volume ?? 1.0);
+  const shared = {
+    speed: Number.isFinite(speedNum) ? Math.min(1.6, Math.max(0.6, speedNum)) : 1.0,
+    pitch: Number.isFinite(pitchNum) ? Math.min(1.4, Math.max(0.6, pitchNum)) : 1.0,
+    volume: Number.isFinite(volumeNum) ? Math.min(1.0, Math.max(0.1, volumeNum)) : 1.0,
+    language: (sharedIncoming?.language ?? "auto") as VoiceLanguage,
+    emotion: sharedIncoming?.emotion ?? "adaptive",
+    geminiVoiceOverride: UNIVERSAL_GEMINI_VOICE,
+    customElevenLabsVoiceId: sanitizeClientElevenLabsId(
+      sharedIncoming?.customElevenLabsVoiceId
+    ),
+  };
+
   const buildProfile = (
     id: VoiceIdentityId,
     base: VoiceProfileConfig
   ): VoiceProfileConfig => ({
     ...base,
-    ...(rawProfiles[id] ?? {}),
+    ...shared,
     id: base.id,
     name: base.name,
     personaName: base.personaName,
     belongsTo: base.belongsTo,
     voiceType: base.voiceType,
-    customElevenLabsVoiceId: sanitizeClientElevenLabsId(
-      rawProfiles[id]?.customElevenLabsVoiceId
-    ),
+    geminiVoiceOverride: UNIVERSAL_GEMINI_VOICE,
   });
 
-  const incomingAeris = normalizeVoiceId(parsed?.aerisVoice);
-  const aerisVoice: "lyra" | "sera" = incomingAeris === "sera" ? "sera" : "lyra";
-  const activeVoice = normalizeVoiceId(parsed?.activeVoice);
   return {
     activeVoice,
-    aetherVoice: "orion",
-    aerisVoice,
+    aetherVoice: "aether",
+    aerisVoice: "lyra",
     updatedAt: typeof parsed?.updatedAt === "number" && parsed.updatedAt > 0 ? parsed.updatedAt : Date.now(),
-    syncWithVisualMode:
-      typeof parsed?.syncWithVisualMode === "boolean"
-        ? parsed.syncWithVisualMode
-        : DEFAULT_VOICE_SETTINGS.syncWithVisualMode,
+    syncWithVisualMode: false,
     provider: parsed?.provider ?? "auto",
     muted: Boolean(parsed?.muted),
     autoSpeakReplies: Boolean(parsed?.autoSpeakReplies),
@@ -377,6 +274,7 @@ export function loadVoiceSettings(): VoiceSettingsState {
   try {
     const raw =
       localStorage.getItem(VOICE_SETTINGS_KEY) ||
+      localStorage.getItem(LEGACY_VOICE_SETTINGS_KEY_V3) ||
       localStorage.getItem(LEGACY_VOICE_SETTINGS_KEY_V2) ||
       localStorage.getItem(LEGACY_VOICE_SETTINGS_KEY);
     if (!raw) return DEFAULT_VOICE_SETTINGS;
@@ -460,7 +358,7 @@ export function detectScriptLanguage(
   }
   if (/[\u0900-\u097F]/.test(text)) {
     if (
-      /(मराठी|तुला|मला|आहे|आहेत|येते|बोलता|माझं|माझा|माझी|तुझं|तुझा|तुझी|काय|आपण|नक्की|नमस्कार|सांगा|तुमचं|माझ्या|कशी|कसा|कसे|करा|करतो|करते|शिकायचं|बोलूया)/.test(
+      /(मराठी|तुला|मला|आहे|आहेत|येते|बोलता|माझं|माझा|माझी|तुझं|तुझा|तुझी|काय|आपण|नक्की|नमस्कार|सांगा|तुमचं|तुमच्या|माझ्या|कशी|कसा|कसे|करा|करतो|करते|करेन|करू|करूया|शिकायचं|बोलूया|मी|आणि|राहा|गोष्ट|अचूकपणे|वाटतंय|सगळं|दिसते|झाल्यावरच|पलीकडे|वरवरच्या|इथेच|निवांत|नीट)/.test(
         text
       )
     ) {
@@ -476,7 +374,10 @@ export function detectClientSpeechLanguage(
   preferred: VoiceLanguage
 ): Exclude<VoiceLanguage, "auto"> {
   // 1. Always honor unmistakable non-Latin scripts in the actual text so Japanese/Hindi/Marathi/etc.
-  //    never get read with a wrong English voice even if a profile dropdown was left on en-US.
+  //    never get read with a wrong English voice, while honoring explicit mr-IN/hi-IN for Devanagari.
+  if (/[\u0900-\u097F]/.test(text) && (preferred === "mr-IN" || preferred === "hi-IN")) {
+    return preferred;
+  }
   const scriptLang = detectScriptLanguage(text);
   if (scriptLang) return scriptLang;
 
@@ -575,31 +476,258 @@ export function splitTextIntoTtsChunks(
   return chunks.length > 0 ? chunks : [cleaned];
 }
 
+/**
+ * Progressive chunker optimized for low-latency first audio AND low quota / gapless speech:
+ * - Short & medium replies (<= restChunkMax) stay in a single call for zero inter-chunk gaps.
+ * - Longer replies emit a fast opening sentence chunk (<= firstChunkMax) followed by
+ *   larger (~restChunkMax) chunks prefetched in parallel.
+ */
+export function splitTextIntoProgressiveTtsChunks(
+  text: string,
+  firstChunkMax = 190,
+  restChunkMax = 650
+): string[] {
+  const cleaned = text.replace(/\s+/g, " ").trim();
+  if (!cleaned) return [];
+  if (cleaned.length <= restChunkMax) return [cleaned];
+
+  const clauses = splitTextIntoNaturalClauses(cleaned);
+  if (clauses.length <= 1) {
+    return splitTextIntoTtsChunks(cleaned, restChunkMax);
+  }
+
+  const chunks: string[] = [];
+  let current = "";
+  let isOpening = true;
+
+  const pushOversized = (segment: string, cap: number) => {
+    const words = segment.split(/\s+/);
+    let buf = "";
+    for (const word of words) {
+      if (!buf) {
+        buf = word;
+      } else if (buf.length + 1 + word.length <= cap) {
+        buf += ` ${word}`;
+      } else {
+        chunks.push(buf);
+        isOpening = false;
+        buf = word;
+      }
+    }
+    if (buf) {
+      chunks.push(buf);
+      isOpening = false;
+    }
+  };
+
+  for (const clause of clauses) {
+    const cap = isOpening ? firstChunkMax : restChunkMax;
+    if (clause.length > cap) {
+      if (current) {
+        chunks.push(current);
+        current = "";
+        isOpening = false;
+      }
+      pushOversized(clause, isOpening ? firstChunkMax : restChunkMax);
+      continue;
+    }
+    if (!current) {
+      current = clause;
+    } else if (current.length + 1 + clause.length <= cap) {
+      current = `${current} ${clause}`;
+    } else {
+      chunks.push(current);
+      isOpening = false;
+      current = clause;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks.length > 0 ? chunks : [cleaned];
+}
+
+/**
+ * Extracts the first complete speakable sentence from a streaming assistant reply so
+ * TTS can begin before the full paragraph finishes generating, without cutting words
+ * or speaking incomplete code blocks.
+ */
+export function extractFirstCompleteSentence(
+  rawText: string,
+  minChars = 24,
+  maxChars = 220
+): { sentence: string; endIndex: number } | null {
+  if (!rawText || rawText.length < minChars) return null;
+  // Wait if a fenced code block started inside the opening span
+  const openerIdx = rawText.indexOf("```");
+  if (openerIdx !== -1 && openerIdx < maxChars) {
+    const closerIdx = rawText.indexOf("```", openerIdx + 3);
+    if (closerIdx === -1) return null;
+  }
+
+  const limit = Math.min(rawText.length, maxChars);
+  const re = /[।?!.。！？](?=\s|\n|$)/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(rawText)) !== null) {
+    const endPunctIdx = match.index + 1;
+    if (endPunctIdx > limit) break;
+    // Skip decimal numbers (e.g. 3.14) and single-letter abbreviations (e.g. A.)
+    const prev = rawText[match.index - 1] ?? "";
+    const next = rawText[match.index + 1] ?? "";
+    if (match[0] === "." && (/\d/.test(prev) && /\d/.test(next))) continue;
+    const candidate = rawText.slice(0, endPunctIdx).trim();
+    // Skip markdown list numbers like "1."
+    if (/^\d+\.$/.test(candidate)) continue;
+    const speakable = candidate
+      .replace(/[*_#>~`]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (speakable.length >= minChars) {
+      let endIndex = endPunctIdx;
+      while (endIndex < rawText.length && /\s/.test(rawText[endIndex])) {
+        endIndex += 1;
+      }
+      return { sentence: candidate, endIndex };
+    }
+  }
+  return null;
+}
+
 export function getActiveVoiceProfile(
   settings: VoiceSettingsState,
-  overrideId?: VoiceIdentityId
+  _overrideId?: VoiceIdentityId
 ): VoiceProfileConfig {
-  const normalized = normalizeVoiceId(overrideId ?? settings.activeVoice);
-  const resolved: VoiceIdentityId =
-    normalized === "aether"
-      ? "orion"
-      : normalized === "aeris"
-      ? settings.aerisVoice === "sera"
-        ? "sera"
-        : "lyra"
-      : normalized;
-  return settings.profiles[resolved] ?? settings.profiles.orion ?? settings.profiles.lyra;
+  const canonical = settings.profiles.aeris ?? settings.profiles.aether ?? settings.profiles.lyra;
+  return {
+    ...canonical,
+    geminiVoiceOverride: UNIVERSAL_GEMINI_VOICE,
+  };
 }
 
 export function resolveVoiceForCompanion(
-  settings: VoiceSettingsState,
-  companion: "aether" | "aeris"
+  _settings: VoiceSettingsState,
+  _companion: "aether" | "aeris"
 ): VoiceIdentityId {
-  // Permanent character voice assignments:
-  // - AETHER always defaults to Itachi-inspired male voice ("orion") independently
-  // - AERIS uses the user's persisted selection between Mikasa-inspired ("lyra") and Hinata-inspired ("sera")
-  if (companion === "aether") {
-    return "orion";
-  }
-  return settings.aerisVoice === "sera" ? "sera" : "lyra";
+  // Single universal AI voice (Sulafat) shared identically by AETHER, AERIS, ORION, LYRA, and SERA.
+  return "aeris";
 }
+
+/**
+ * Normalizes OS/Android BCP-47 speech tags (e.g. "mr_IN" -> "mr-IN", "hi_in" -> "hi-IN").
+ */
+export function normalizeSpeechLangTag(raw?: string | null): string {
+  if (!raw) return "en-IN";
+  const parts = raw.trim().replace(/_/g, "-").split("-").filter(Boolean);
+  if (parts.length === 0) return "en-IN";
+  if (parts.length === 1) return parts[0].toLowerCase();
+  return `${parts[0].toLowerCase()}-${parts[1].toUpperCase()}`;
+}
+
+/**
+ * Ordered fallback language tags for browsers/phones missing the exact OS voice pack.
+ * For example, Marathi (mr-IN) shares Devanagari script with Hindi (hi-IN), which is
+ * preinstalled on far more Android devices than mr-IN.
+ */
+export function getRelatedFallbackLanguages(lang: string): string[] {
+  const norm = normalizeSpeechLangTag(lang);
+  const base = norm.split("-")[0];
+  switch (base) {
+    case "mr":
+      return ["hi-IN"];
+    case "hi":
+      return ["mr-IN"];
+    case "ur":
+      return ["hi-IN", "ar-SA"];
+    case "bn":
+    case "gu":
+    case "pa":
+    case "ta":
+    case "te":
+      return ["hi-IN"];
+    case "en":
+      return norm === "en-IN" ? ["en-US", "en-GB"] : ["en-IN", "en-GB", "en-US"];
+    case "pt":
+      return ["pt-PT", "pt-BR", "es-ES"];
+    case "zh":
+      return ["zh-TW", "zh-HK", "zh-CN"];
+    default:
+      return [];
+  }
+}
+
+const DEVA_VOWELS: Record<string, string> = {
+  अ: "a", आ: "aa", इ: "i", ई: "ee", उ: "u", ऊ: "oo",
+  ऋ: "ri", ए: "e", ऐ: "ai", ओ: "o", औ: "au", ॲ: "ae", ऑ: "o",
+};
+
+const DEVA_MATRAS: Record<string, string> = {
+  "ा": "aa", "ि": "i", "ी": "ee", "ु": "u", "ू": "oo",
+  "ृ": "ri", "े": "e", "ै": "ai", "ो": "o", "ौ": "au", "ॅ": "e", "ॉ": "o",
+};
+
+const DEVA_CONSONANTS: Record<string, string> = {
+  क: "k", ख: "kh", ग: "g", घ: "gh", ङ: "ng",
+  च: "ch", छ: "chh", ज: "j", झ: "jh", ञ: "ny",
+  ट: "t", ठ: "th", ड: "d", ढ: "dh", ण: "n",
+  त: "t", थ: "th", द: "d", ध: "dh", न: "n",
+  प: "p", फ: "ph", ब: "b", भ: "bh", म: "m",
+  य: "y", र: "r", ल: "l", ळ: "l", व: "v",
+  श: "sh", ष: "sh", स: "s", ह: "h",
+  क़: "q", ख़: "kh", ग़: "gh", ज़: "z", ड़: "r", ढ़: "rh", फ़: "f",
+};
+
+/**
+ * Last-resort readable phonetic Devanagari -> Latin transliterator so Marathi/Hindi text
+ * still speaks out loud on devices/browsers with ZERO Devanagari TTS voices installed.
+ */
+export function transliterateDevanagariToLatin(text: string): string {
+  if (!/[\u0900-\u097F]/.test(text)) return text;
+  const chars = Array.from(text);
+  let out = "";
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    const next = chars[i + 1];
+    if (ch === "।") {
+      out += ". ";
+      continue;
+    }
+    if (ch === "ँ" || ch === "ं") {
+      out += "n";
+      continue;
+    }
+    if (ch === "ः") {
+      out += "h";
+      continue;
+    }
+    if (ch === "्" || ch === "़") {
+      continue;
+    }
+    if (DEVA_VOWELS[ch]) {
+      out += DEVA_VOWELS[ch];
+      continue;
+    }
+    if (DEVA_MATRAS[ch]) {
+      out += DEVA_MATRAS[ch];
+      continue;
+    }
+    // Check consonant + nukta pair
+    const pair = next === "़" ? ch + next : null;
+    const cons = (pair && DEVA_CONSONANTS[pair]) || DEVA_CONSONANTS[ch];
+    if (cons) {
+      if (pair) i += 1;
+      const after = chars[i + 1];
+      if (after === "्") {
+        out += cons;
+      } else if (after && DEVA_MATRAS[after]) {
+        out += cons;
+      } else if (!after || /[\s.,!?;:\-–—।]/.test(after)) {
+        // Drop silent trailing schwa for natural Hindi/Marathi cadence
+        out += cons;
+      } else {
+        out += `${cons}a`;
+      }
+      continue;
+    }
+    out += ch;
+  }
+  return out.replace(/\s+/g, " ").trim();
+}
+

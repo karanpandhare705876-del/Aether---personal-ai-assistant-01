@@ -2,6 +2,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { type SupportedLanguageCode } from "./languageEngine.ts";
+import { COMMUNICATION_CORPUS_PART1 } from "./knowledgeLibrary/communicationCorpusPart1.ts";
+import { COMMUNICATION_CORPUS_PART2 } from "./knowledgeLibrary/communicationCorpusPart2.ts";
 
 export type CommunicationLanguage = SupportedLanguageCode;
 export type CommunicationRegister =
@@ -72,6 +74,15 @@ export interface ClassifierTrainingMetrics {
   finalTrainLoss: number;
   trainAccuracy: number;
   validationAccuracy: number;
+  macroPrecision?: number;
+  macroRecall?: number;
+  macroF1?: number;
+  deduplicatedSamples?: number;
+  leakageFreeSplit?: boolean;
+  perClassMetrics?: Record<
+    string,
+    { support: number; precision: number; recall: number; f1: number }
+  >;
   perClassCount: Record<string, number>;
   note: string;
 }
@@ -645,7 +656,278 @@ export const BASE_COMMUNICATION_CORPUS: CommunicationDatasetEntry[] = [
     ["trading", "finance", "hinglish"],
     "example_driven"
   ),
+  entry(
+    "cc-50",
+    "hinglish",
+    "teaching_beginner",
+    "explanation_request",
+    "RAG aur fine-tuning mein kya farq hai?",
+    "Simple example se samjho: RAG matlab open-book exam — AI jawab dene se pehle aapke documents se sahi info dhoondh kar padhta hai. Fine-tuning matlab AI ko baar-baar practice karwa kar uske andar ka style ya habit permanently badalna.",
+    "RAG retrieves external context while fine-tuning modifies parametric model weights.",
+    ["rag", "fine-tuning", "ai", "hinglish"],
+    "analogy"
+  ),
+  entry(
+    "cc-51",
+    "en",
+    "teaching_beginner",
+    "explanation_request",
+    "What is the difference between RAG and fine-tuning?",
+    "Think of RAG as an open-book test: the AI looks up your latest notes before answering. Fine-tuning trains the model's weights to learn a new style, format, or narrow skill permanently. Use RAG for changing facts, and fine-tuning for consistent behavior.",
+    "RAG is retrieval augmented generation and fine-tuning is gradient optimization.",
+    ["rag", "fine-tuning", "ai", "english"],
+    "analogy"
+  ),
+  entry(
+    "cc-52",
+    "hinglish",
+    "teaching_beginner",
+    "step_by_step_teaching",
+    "Git aur GitHub kaise use karein step by step batao",
+    "Chalo 4 simple steps mein seekhte hain:\n1) git init — folder mein Git start karo.\n2) git add . — jo files save karni hain unhe stage karo.\n3) git commit -m \"pehla save\" — ek snapshot banao.\n4) git push — apna code GitHub par upload karo. Chaaho toh branch banana bhi seekhein?",
+    "Git is a distributed version control system utilizing DAG commit objects.",
+    ["git", "github", "hinglish", "step_by_step"],
+    "step_by_step"
+  ),
+  entry(
+    "cc-53",
+    "hinglish",
+    "teaching_beginner",
+    "coding_help",
+    "API mein 401 aur 403 error ka matlab kya hota hai?",
+    "401 (Unauthorized) ka matlab hai server ko pata hi nahi aap kaun ho — login ya token missing/galat hai. 403 (Forbidden) ka matlab hai server aapko pehchanta hai, par us resource ko access karne ki permission nahi hai.",
+    "HTTP 401 and 403 are client error status codes in RFC 9110.",
+    ["api", "http", "debugging", "hinglish"],
+    "example_driven"
+  ),
+  entry(
+    "cc-54",
+    "en",
+    "professional",
+    "coding_help",
+    "How do I debug an async/await API call that fails silently?",
+    "Wrap the fetch/await block in try/catch, check resp.ok before calling resp.json(), log the HTTP status plus response body on failure, and verify the endpoint URL and CORS/auth headers. That immediately turns silent failures into actionable errors.",
+    "Please inspect your JavaScript code for potential promise rejections.",
+    ["async", "debugging", "javascript", "english"],
+    "error_based"
+  ),
+  entry(
+    "cc-55",
+    "hinglish",
+    "teaching_beginner",
+    "skill_learning",
+    "Mujhe Python zero se seekhna hai",
+    "Badhiya decision bro! Aaj Day 1 ka mini plan:\n1) Variables & data types (int, str, list, dict)\n2) if/else conditions\n3) for/while loops\n4) Functions\nBolo, pehla chhota example abhi banayein?",
+    "Python is an interpreted high-level programming language.",
+    ["python", "skill_learning", "hinglish"],
+    "project_based"
+  ),
+  entry(
+    "cc-56",
+    "hinglish",
+    "teaching_beginner",
+    "explanation_request",
+    "50 30 20 budget rule kya hota hai?",
+    "Ye simple salary planning formula hai: 50% zaroori cheezon pe (rent, ration, bills), 30% pasand ki cheezon pe (gumna, shopping, entertainment), aur 20% saving/emergency fund ya debt khatam karne mein.",
+    "Budget allocation models optimize personal household cashflow ratios.",
+    ["finance", "budget", "hinglish"],
+    "example_driven"
+  ),
+  entry(
+    "cc-57",
+    "hinglish",
+    "teaching_beginner",
+    "planning_strategy",
+    "Exam ke liye fast study plan bana do",
+    "Simple high-retention plan:\n1) Syllabus ko chhote topics mein baanto.\n2) Har 40 min padho + 10 min break.\n3) Sirf padhne ke bajaye bina dekhe khud ko test karo (Active Recall).\n4) Day 1, 3 aur 7 pe quick revision karo (Spaced Repetition). Subject batao toh daily schedule bana doon!",
+    "Effective studying requires consistent reading and time management.",
+    ["study", "planning", "hinglish"],
+    "step_by_step"
+  ),
+  entry(
+    "cc-58",
+    "en",
+    "professional",
+    "planning_strategy",
+    "Help me prioritize a busy week of tasks",
+    "Use the Eisenhower Matrix: tackle Urgent + Important tasks first, time-block deep work for Important (not urgent) goals, batch or minimize Urgent-only interruptions, and drop low-value clutter. List your top 5 tasks and I will help rank them.",
+    "Prioritization involves organizing your tasks by deadline.",
+    ["productivity", "planning", "english"],
+    "step_by_step"
+  ),
+  entry(
+    "cc-59",
+    "hinglish",
+    "professional",
+    "skill_learning",
+    "Interview mein apna project kaise explain karein?",
+    "STAR formula use karo: Situation (kya problem thi), Task (aapka role kya tha), Action (aapne kya build/fix kiya), Result (kya impact aaya, jaise speed 40% badhi ya bugs kam hue). 60 second mein crisp answer ban jata hai!",
+    "Present your project clearly and highlight technical skills.",
+    ["interview", "career", "hinglish"],
+    "example_driven"
+  ),
+  entry(
+    "cc-60",
+    "hinglish",
+    "casual_friendly",
+    "research_comparison",
+    "React aur plain HTML JS mein kya choose karoon?",
+    "Chhote static page ya simple game ke liye plain HTML/CSS/JS fastest hai. Agar app mein multiple screens, live state, dashboards ya reusable components hain, toh React zyada clean aur manageable rahega.",
+    "React is a UI library whereas HTML and JS are core web technologies.",
+    ["react", "javascript", "comparison", "hinglish"],
+    "example_driven"
+  ),
+  entry(
+    "cc-61",
+    "en",
+    "professional",
+    "research_comparison",
+    "Should I store app data in localStorage or a database?",
+    "Use localStorage for small single-device preferences, offline drafts, or simple client-only tools. Use a database (SQLite, Firestore, or Postgres) whenever you need large searchable data, user accounts, multi-device sync, or reliable server backups.",
+    "Databases offer persistent storage while localStorage is browser-based.",
+    ["database", "localstorage", "comparison", "english"],
+    "example_driven"
+  ),
+  entry(
+    "cc-62",
+    "hinglish",
+    "teaching_beginner",
+    "explanation_request",
+    "API key leak hone se kaise bachayein?",
+    "3 golden rules: 1) API key kabhi frontend React code mein ya GitHub par push mat karo. 2) Hamesha server-side environment variable (.env / Secrets) mein rakho. 3) .env ko .gitignore mein daalo. Agar kabhi leak ho jaye toh turant rotate/revoke kar do.",
+    "Maintain credential hygiene by avoiding hardcoded secrets.",
+    ["security", "api_key", "hinglish"],
+    "step_by_step"
+  ),
+  entry(
+    "cc-63",
+    "hinglish",
+    "teaching_beginner",
+    "confusion_retry",
+    "Bhai ye thoda complex lag raha hai, aasaan bhasha mein samjhao",
+    "Koi baat nahi bro, ekdum simple tareeke se batata hoon! Pehle sirf main idea samjho, technical terms abhi side mein rakhte hain. Batao kaunsa line confusing laga — usko ek daily life example se jod kar samjhata hoon.",
+    "Let me restate the previous information.",
+    ["confusion", "hinglish", "teaching"],
+    "analogy"
+  ),
+  entry(
+    "cc-64",
+    "hinglish",
+    "casual_friendly",
+    "user_correction",
+    "Nahi bhai, mera matlab ye nahi tha, mujhe Hinglish mein chahiye",
+    "Sorry bro, meri galti! Ab se seedha simple Roman Hinglish mein hi jawab doonga. Chalo wahin se phir se shuru karte hain — batao kya clarify karna hai?",
+    "Understood. I will adjust my response language accordingly.",
+    ["correction", "hinglish", "adaptation"]
+  ),
+  entry(
+    "cc-65",
+    "hi",
+    "teaching_beginner",
+    "explanation_request",
+    "SQLite और FTS5 क्या होता है?",
+    "SQLite एक हल्का और तेज़ डेटाबेस है जो सारा डेटा एक लोकल फ़ाइल में सुरक्षित रखता है। FTS5 (Full-Text Search 5) उसका सर्च इंजन है, जो बड़े टेक्स्ट और नोट्स में से सेकंडों में सही शब्द खोज कर निकालता है।",
+    "SQLite is an embedded relational database management system.",
+    ["sqlite", "fts5", "hindi"],
+    "analogy"
+  ),
+  entry(
+    "cc-66",
+    "hi",
+    "casual_friendly",
+    "greeting",
+    "नमस्ते, आज क्या सीख सकते हैं?",
+    "नमस्ते! आज आप कोडिंग, AI, पढ़ाई की रणनीति, फ़ाइनेंस बेसिक्स या अपनी पसंद का कोई भी नया टॉपिक सीख सकते हैं। बताइए, कहाँ से शुरुआत करें?",
+    "Hello. How may I assist you today?",
+    ["greeting", "hindi"]
+  ),
+  entry(
+    "cc-67",
+    "hinglish",
+    "language_coaching",
+    "language_coaching",
+    "Is line ki English sahi karo: I am go to office yesterday",
+    "Sahi sentence hoga: \"I went to the office yesterday.\" Reason: 'yesterday' past tense hai, isliye 'am go' ki jagah 'go' ka past form 'went' aata hai!",
+    "The grammatically correct form is: I went to the office yesterday.",
+    ["english_coaching", "grammar", "hinglish"],
+    "error_based"
+  ),
+  entry(
+    "cc-68",
+    "en",
+    "language_coaching",
+    "language_coaching",
+    "Polish this message to sound polite and clear: Send me file fast",
+    "Try: \"Could you please share the file when you get a chance? I need it to wrap up the next step.\" It stays direct while sounding respectful and professional.",
+    "Please send the file promptly.",
+    ["writing", "communication", "english"],
+    "example_driven"
+  ),
+  entry(
+    "cc-69",
+    "hinglish",
+    "teaching_beginner",
+    "math_logic",
+    "Compound interest simple tarike se samjhao",
+    "Simple interest mein sirf asli paise pe byaj milta hai. Compound interest mein 'byaj ke upar bhi byaj' milta hai! Example: ₹1000 par 10% saalana se pehle saal ₹100 milenge (₹1100), aur doosre saal ₹1100 par 10% yani ₹110 milenge (₹1210).",
+    "Compound interest follows the formula A = P(1 + r/n)^(nt).",
+    ["math", "finance", "compounding", "hinglish"],
+    "example_driven"
+  ),
+  entry(
+    "cc-70",
+    "en",
+    "teaching_beginner",
+    "math_logic",
+    "How do I calculate percentage increase from 80 to 100?",
+    "Subtract old from new (100 - 80 = 20), divide by the original value (20 / 80 = 0.25), and multiply by 100. That gives a 25% increase.",
+    "Percentage increase equals delta divided by base.",
+    ["math", "percentage", "english"],
+    "step_by_step"
+  ),
+  entry(
+    "cc-71",
+    "hinglish",
+    "casual_friendly",
+    "capabilities_query",
+    "Tum mere AI mein kaunsa safe data seekh sakte ho?",
+    "Main AETHER Original clean-room knowledge, CC0/Public Domain data, aur MIT/Apache-2.0 notices ke saath permissive sources ko RAG chunks + communication training mein index karke seekh sakta hoon — bina kisi restricted CC-BY-NC ya CC-BY-SA data ke!",
+    "I can process various text datasets depending on system limits.",
+    ["capabilities", "license", "training", "hinglish"]
+  ),
+  entry(
+    "cc-72",
+    "hinglish",
+    "casual_friendly",
+    "follow_up",
+    "Iska ek real life example aur de do",
+    "Bilkul! Maan lo aap ek study assistant bana rahe ho: jab aap notes add karte ho, AI unhe search karke exam ke sawalon ka exact jawab deta hai — yahi practical RAG ka example hai.",
+    "Here is another example of the concept.",
+    ["follow_up", "example", "hinglish"],
+    "example_driven"
+  ),
+  entry(
+    "cc-73",
+    "hinglish",
+    "teaching_beginner",
+    "planning_strategy",
+    "Freelancing start karne ka practical roadmap kya hai?",
+    "4 clear steps:\n1) Ek strong skill pick karo (jaise React website, automation, design).\n2) 2-3 real demo projects bana kar portfolio ready karo.\n3) Small fixed-scope offer likho (kya milega, kab tak, kitne ka).\n4) Local businesses ya online communities mein value dikha kar pehla client lao.",
+    "Freelancing requires acquiring clients and delivering services.",
+    ["freelancing", "business", "roadmap", "hinglish"],
+    "step_by_step"
+  ),
 ];
+
+// Merge the expanded clean-room multilingual communication corpus (deduplicated by id & hash)
+const BASE_CC_IDS = new Set(BASE_COMMUNICATION_CORPUS.map((e) => e.id));
+const BASE_CC_HASHES = new Set(BASE_COMMUNICATION_CORPUS.map((e) => e.hash));
+for (const item of [...COMMUNICATION_CORPUS_PART1, ...COMMUNICATION_CORPUS_PART2]) {
+  if (BASE_CC_IDS.has(item.id) || BASE_CC_HASHES.has(item.hash)) continue;
+  BASE_CC_IDS.add(item.id);
+  BASE_CC_HASHES.add(item.hash);
+  BASE_COMMUNICATION_CORPUS.push(item);
+}
 
 let cachedModelStore: PersistedModelStore | null = null;
 let cachedVocabVersion = -1;
@@ -1016,10 +1298,20 @@ export function trainIndependentCommunicationModel(options?: {
     })),
   ];
 
-  const allSamples = [
+  const rawSamples = [
     ...entries.map((e) => ({ prompt: e.prompt, intent: e.intent })),
     ...syntheticExtra,
   ];
+
+  // Hash-deduplicate normalized prompts BEFORE splitting so zero leakage crosses train/val
+  const seenPromptNorm = new Set<string>();
+  const allSamples: typeof rawSamples = [];
+  for (const s of rawSamples) {
+    const normKey = s.prompt.trim().toLowerCase().replace(/\s+/g, " ");
+    if (!normKey || seenPromptNorm.has(normKey)) continue;
+    seenPromptNorm.add(normKey);
+    allSamples.push(s);
+  }
 
   const classes: DialogIntentClass[] = [
     "greeting",
@@ -1038,18 +1330,31 @@ export function trainIndependentCommunicationModel(options?: {
     "planning_strategy",
   ];
 
-  // Deterministic 80/20 stratified-style split (every 5th sample -> validation)
+  // Deterministic stratified 80/20 split per intent class (zero data leakage)
   const trainSet: typeof allSamples = [];
   const valSet: typeof allSamples = [];
-  allSamples.forEach((s, idx) => {
-    if (idx % 5 === 4) valSet.push(s);
-    else trainSet.push(s);
-  });
+  const bucketsByClass = new Map<DialogIntentClass, typeof allSamples>();
+  for (const s of allSamples) {
+    const bucket = bucketsByClass.get(s.intent);
+    if (bucket) bucket.push(s);
+    else bucketsByClass.set(s.intent, [s]);
+  }
+  for (const cls of classes) {
+    const bucket = bucketsByClass.get(cls) ?? [];
+    // Deterministic hash order so split isn't biased by insertion order
+    const ordered = [...bucket].sort((a, b) =>
+      makeEntryHash(a.prompt, a.intent).localeCompare(makeEntryHash(b.prompt, b.intent))
+    );
+    ordered.forEach((s, idx) => {
+      if (ordered.length >= 4 && idx % 5 === 4) valSet.push(s);
+      else trainSet.push(s);
+    });
+  }
 
   // Retrain BPE tokenizer cleanly alongside model
   trainBpeTokenizer(
     entries.flatMap((e) => [e.prompt, e.idealResponse]),
-    90
+    120
   );
 
   // Build vocabulary from training split ONLY (zero data leakage into validation)
@@ -1138,6 +1443,94 @@ export function trainIndependentCommunicationModel(options?: {
     return Number(((correct / split.length) * 100).toFixed(1));
   };
 
+  const evaluateDetailed = (split: typeof allSamples) => {
+    if (split.length === 0) {
+      return {
+        accuracy: 0,
+        macroPrecision: 0,
+        macroRecall: 0,
+        macroF1: 0,
+        perClassMetrics: {} as Record<
+          string,
+          { support: number; precision: number; recall: number; f1: number }
+        >,
+      };
+    }
+    const tp: Record<string, number> = {};
+    const fp: Record<string, number> = {};
+    const fn: Record<string, number> = {};
+    const support: Record<string, number> = {};
+    for (const c of classes) {
+      tp[c] = 0;
+      fp[c] = 0;
+      fn[c] = 0;
+      support[c] = 0;
+    }
+
+    let correct = 0;
+    for (const sample of split) {
+      support[sample.intent] = (support[sample.intent] ?? 0) + 1;
+      const activeIdx = vectorizeIndices(sample.prompt);
+      const scale = activeIdx.length > 0 ? 1 / Math.sqrt(activeIdx.length) : 1;
+      const logits = classes.map((_, c) => {
+        let z = bias[c];
+        for (const fIdx of activeIdx) z += weights[c][fIdx] * scale;
+        return z;
+      });
+      const probs = softmax(logits);
+      let bestC = 0;
+      for (let c = 1; c < probs.length; c++) {
+        if (probs[c] > probs[bestC]) bestC = c;
+      }
+      const pred = classes[bestC];
+      if (pred === sample.intent) {
+        correct++;
+        tp[pred]++;
+      } else {
+        fp[pred]++;
+        fn[sample.intent]++;
+      }
+    }
+
+    const perClassMetrics: Record<
+      string,
+      { support: number; precision: number; recall: number; f1: number }
+    > = {};
+    let sumP = 0;
+    let sumR = 0;
+    let sumF1 = 0;
+    let activeClasses = 0;
+    for (const c of classes) {
+      const sup = support[c];
+      if (sup === 0 && tp[c] === 0 && fp[c] === 0) continue;
+      const p = tp[c] + fp[c] > 0 ? tp[c] / (tp[c] + fp[c]) : 0;
+      const r = tp[c] + fn[c] > 0 ? tp[c] / (tp[c] + fn[c]) : 0;
+      const f1 = p + r > 0 ? (2 * p * r) / (p + r) : 0;
+      perClassMetrics[c] = {
+        support: sup,
+        precision: Number((p * 100).toFixed(1)),
+        recall: Number((r * 100).toFixed(1)),
+        f1: Number((f1 * 100).toFixed(1)),
+      };
+      if (sup > 0) {
+        sumP += p;
+        sumR += r;
+        sumF1 += f1;
+        activeClasses++;
+      }
+    }
+    const denom = Math.max(1, activeClasses);
+    return {
+      accuracy: Number(((correct / split.length) * 100).toFixed(1)),
+      macroPrecision: Number(((sumP / denom) * 100).toFixed(1)),
+      macroRecall: Number(((sumR / denom) * 100).toFixed(1)),
+      macroF1: Number(((sumF1 / denom) * 100).toFixed(1)),
+      perClassMetrics,
+    };
+  };
+
+  const valEval = evaluateDetailed(valSet);
+
   const perClassCount: Record<string, number> = {};
   for (const s of allSamples) {
     perClassCount[s.intent] = (perClassCount[s.intent] ?? 0) + 1;
@@ -1151,7 +1544,7 @@ export function trainIndependentCommunicationModel(options?: {
     createdAt: Date.now(),
     note:
       options?.note?.trim() ||
-      `Trained v${nextVersion} on ${trainSet.length} cleaned multilingual samples (${epochs} epochs)`,
+      `Trained v${nextVersion} on ${trainSet.length} deduplicated multilingual samples (${epochs} epochs, stratified leakage-free)`,
     metrics: {
       version: nextVersion,
       trainedAt: Date.now(),
@@ -1161,9 +1554,15 @@ export function trainIndependentCommunicationModel(options?: {
       validationSamples: valSet.length,
       finalTrainLoss,
       trainAccuracy: evalSplit(trainSet),
-      validationAccuracy: evalSplit(valSet),
+      validationAccuracy: valEval.accuracy,
+      macroPrecision: valEval.macroPrecision,
+      macroRecall: valEval.macroRecall,
+      macroF1: valEval.macroF1,
+      deduplicatedSamples: allSamples.length,
+      leakageFreeSplit: true,
+      perClassMetrics: valEval.perClassMetrics,
       perClassCount,
-      note: "Trained locally on CPU via multinomial softmax cross-entropy + char/word n-grams.",
+      note: "Trained locally on CPU via multinomial softmax cross-entropy + char/word n-grams with hash-deduplicated stratified 80/20 split.",
     },
     classes,
     featureVocab,

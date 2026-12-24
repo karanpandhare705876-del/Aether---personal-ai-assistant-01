@@ -32,6 +32,7 @@ const ALLOWED_DIRECTORIES = [
   "server",
   "public/assets",
   "android-companion",
+  ".github",
 ];
 
 const BLOCKED_SEGMENTS = new Set([
@@ -47,6 +48,11 @@ const BLOCKED_SEGMENTS = new Set([
   "bun.lock",
 ]);
 
+const REFERENCED_AISTUDIO_ASSETS = new Set([
+  "public/assets/aistudio/file_0000000079e48210a6d1380db451365a_215df9ac.png",
+  "public/assets/aistudio/1000099752-3840x5040_8b627bbc.png",
+]);
+
 function isSafeExportRelativePath(relPath: string): boolean {
   if (!relPath || relPath.includes("\0") || relPath.includes("\\")) return false;
   if (relPath.startsWith("/") || /^[a-zA-Z]:/.test(relPath)) return false;
@@ -59,6 +65,14 @@ function isSafeExportRelativePath(relPath: string): boolean {
     if (BLOCKED_SEGMENTS.has(seg)) return false;
     if (seg.startsWith(".env") && seg !== ".env.example") return false;
     if (/\.(pem|key|p12|pfx|db|db-wal|db-shm|sqlite|sqlite3|gguf)$/i.test(seg)) return false;
+  }
+  // Exclude personal chat attachments / screen recordings under public/assets/aistudio/
+  // except the specific bundled artwork files referenced by application code.
+  if (
+    normalized.startsWith("public/assets/aistudio/") &&
+    !REFERENCED_AISTUDIO_ASSETS.has(normalized)
+  ) {
+    return false;
   }
   return true;
 }
@@ -213,6 +227,89 @@ export async function buildFullGithubSourceZipBuffer(
   });
 
   return { buffer, files: addedPaths, manifest };
+}
+
+export async function buildAndroidCompanionZipBuffer(
+  baseDir = process.cwd()
+): Promise<{ buffer: Buffer; files: string[] }> {
+  const rootDir = path.resolve(baseDir);
+  const zip = new JSZip();
+  const addedPaths: string[] = [];
+
+  collectFilesRecursively(rootDir, "android-companion", zip, addedPaths);
+  const workflowRel = ".github/workflows/build-android-apk.yml";
+  const workflowAbs = path.join(rootDir, workflowRel);
+  if (fs.existsSync(workflowAbs) && fs.statSync(workflowAbs).isFile()) {
+    zip.file(workflowRel, fs.readFileSync(workflowAbs));
+    addedPaths.push(workflowRel);
+  }
+
+  const quickstart = [
+    "# AETHER & AERIS Android Companion — Real APK Build Quickstart",
+    "",
+    "This ZIP contains the standalone Android Kotlin project with:",
+    "- **AETHER Floating 3D Core** (`AetherOverlayService` + `hologram_core.html?companion=aether`)",
+    "- **AERIS Floating 3D Hologram** (`AerisOverlayService` + `hologram_core.html?companion=aeris`)",
+    "- Independent drag, edge-snap, expand/minimize, battery-save screen receiver, mic & accessibility bridge",
+    "",
+    "## Option 1: Build APK with Android Studio (Recommended)",
+    "1. Unzip this file and open the `android-companion/` folder in **Android Studio**.",
+    "2. Let Gradle sync (JDK 17 + Android SDK 34).",
+    "3. Run **Build → Build Bundle(s) / APK(s) → Build APK(s)**.",
+    "4. Install `app/build/outputs/apk/debug/app-debug.apk` on your Android phone.",
+    "",
+    "## Option 2: Build APK Automatically on GitHub (No PC Setup Needed)",
+    "1. Push this repo/ZIP to GitHub.",
+    "2. Open **Actions → Build AETHER & AERIS Android APK → Run workflow**.",
+    "3. Download the compiled `aether-aeris-companion-debug-apk` artifact right on your phone!",
+    "",
+    "## Phone Permissions After Installing",
+    "- Display over other apps (required for floating 3D AETHER & AERIS cores)",
+    "- Microphone (for voice chat/commands)",
+    "- Battery Optimization: Unrestricted (keeps floating companions alive)",
+    "- Accessibility Service (optional, for controlling other apps)",
+    "",
+  ].join("\n");
+
+  zip.file("ANDROID_APK_QUICKSTART.md", quickstart);
+  addedPaths.push("ANDROID_APK_QUICKSTART.md");
+
+  const buffer = await zip.generateAsync({
+    type: "nodebuffer",
+    compression: "DEFLATE",
+    compressionOptions: { level: 6 },
+  });
+
+  return { buffer, files: addedPaths };
+}
+
+export function findCompiledAndroidApk(
+  baseDir = process.cwd()
+): { exists: true; absPath: string; fileName: string; sizeBytes: number } | { exists: false; reason: string } {
+  const rootDir = path.resolve(baseDir);
+  const candidates = [
+    path.join(rootDir, ".aether-data", "releases", "aether-aeris-companion.apk"),
+    path.join(rootDir, "android-companion", "app", "build", "outputs", "apk", "release", "app-release.apk"),
+    path.join(rootDir, "android-companion", "app", "build", "outputs", "apk", "debug", "app-debug.apk"),
+  ];
+  for (const absPath of candidates) {
+    if (fs.existsSync(absPath)) {
+      const stat = fs.statSync(absPath);
+      if (stat.isFile() && stat.size > 0) {
+        return {
+          exists: true,
+          absPath,
+          fileName: path.basename(absPath),
+          sizeBytes: stat.size,
+        };
+      }
+    }
+  }
+  return {
+    exists: false,
+    reason:
+      "Android SDK / JDK 17 is not installed on this Linux server, so no compiled .apk can be built here. Download Option 1 (Complete Source Code ZIP), which includes the full android-companion/ Gradle project and .github/workflows/build-android-apk.yml to build the real installable APK via Android Studio or GitHub Actions.",
+  };
 }
 
 export interface GitPortabilityStatus {

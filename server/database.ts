@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync, backup } from "node:sqlite";
-import { cosineSimilarity } from "./semanticEmbeddings.ts";
+import { computeMultilingualEmbedding, cosineSimilarity } from "./semanticEmbeddings.ts";
 
 export interface MigrationRecord {
   version: number;
@@ -2216,6 +2216,130 @@ export function listAllDbKnowledgeChunks(): DbKnowledgeChunkRow[] {
   }
 }
 
+export function listDbKnowledgeChunksForEntryIds(entryIds: string[]): DbKnowledgeChunkRow[] {
+  if (!Array.isArray(entryIds) || entryIds.length === 0) return [];
+  const cleanIds = [...new Set(entryIds.filter((id) => typeof id === "string" && id.length > 0))].slice(0, 64);
+  if (cleanIds.length === 0) return [];
+  try {
+    const db = getAetherDatabase();
+    const placeholders = cleanIds.map(() => "?").join(",");
+    const rows = db
+      .prepare(
+        `SELECT * FROM knowledge_chunks WHERE entry_id IN (${placeholders}) ORDER BY entry_id ASC, chunk_index ASC`
+      )
+      .all(...cleanIds) as Array<Record<string, unknown>>;
+    return rows.map(mapKnowledgeChunkRow);
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+    return [];
+  }
+}
+
+export function batchUpsertDbKnowledgeEntriesWithChunks(
+  items: Array<{
+    entry: DbKnowledgeEntryRow;
+    chunks: Array<Omit<DbKnowledgeChunkRow, "entryId">>;
+  }>
+): { upsertedEntries: number; upsertedChunks: number } {
+  if (!Array.isArray(items) || items.length === 0) {
+    return { upsertedEntries: 0, upsertedChunks: 0 };
+  }
+  let upsertedEntries = 0;
+  let upsertedChunks = 0;
+  try {
+    const db = getAetherDatabase();
+    const upsertEntryStmt = db.prepare(
+      `INSERT INTO knowledge_entries (
+        id, title, domain, source_kind, source_url, source_file_name, source_file_path,
+        level, language, content_type, content, citation, tags_json, content_hash,
+        version, verified, chunk_count, embedding_model, history_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        title = excluded.title,
+        domain = excluded.domain,
+        source_kind = excluded.source_kind,
+        source_url = excluded.source_url,
+        source_file_name = excluded.source_file_name,
+        source_file_path = excluded.source_file_path,
+        level = excluded.level,
+        language = excluded.language,
+        content_type = excluded.content_type,
+        content = excluded.content,
+        citation = excluded.citation,
+        tags_json = excluded.tags_json,
+        content_hash = excluded.content_hash,
+        version = excluded.version,
+        verified = excluded.verified,
+        chunk_count = excluded.chunk_count,
+        embedding_model = excluded.embedding_model,
+        history_json = excluded.history_json,
+        updated_at = excluded.updated_at`
+    );
+    const deleteChunksStmt = db.prepare("DELETE FROM knowledge_chunks WHERE entry_id = ?");
+    const insertChunkStmt = db.prepare(
+      `INSERT INTO knowledge_chunks (
+        id, entry_id, chunk_index, content, token_estimate, vector_json, embedding_dim, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+
+    db.exec("BEGIN");
+    try {
+      for (const { entry, chunks } of items) {
+        upsertEntryStmt.run(
+          entry.id,
+          entry.title,
+          entry.domain,
+          entry.sourceKind,
+          entry.sourceUrl ?? null,
+          entry.sourceFileName ?? null,
+          entry.sourceFilePath ?? null,
+          entry.level,
+          entry.language || "en",
+          entry.contentType || "text",
+          entry.content,
+          entry.citation,
+          JSON.stringify(entry.tags ?? []),
+          entry.contentHash,
+          entry.version,
+          entry.verified ? 1 : 0,
+          chunks.length,
+          entry.embeddingModel || "offline-hash-v1",
+          JSON.stringify(entry.history ?? []),
+          entry.createdAt,
+          entry.updatedAt
+        );
+        deleteChunksStmt.run(entry.id);
+        for (const ch of chunks) {
+          insertChunkStmt.run(
+            ch.id,
+            entry.id,
+            ch.chunkIndex,
+            ch.content,
+            ch.tokenEstimate,
+            JSON.stringify(ch.vector ?? []),
+            ch.embeddingDim,
+            ch.createdAt,
+            ch.updatedAt
+          );
+          upsertedChunks++;
+        }
+        upsertedEntries++;
+      }
+      db.exec("COMMIT");
+    } catch (innerErr) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // Ignore rollback failure
+      }
+      throw innerErr;
+    }
+  } catch (err) {
+    lastDbError = err instanceof Error ? err.message : String(err);
+  }
+  return { upsertedEntries, upsertedChunks };
+}
+
 export function deleteDbKnowledgeEntry(entryId: string): {
   deleted: boolean;
   deletedChunks: number;
@@ -3208,16 +3332,26 @@ export function searchDatasetRecordsSemanticCandidates(
       .all(maxScan) as Array<Record<string, unknown>>;
 
     const scored: Array<{ score: number; row: EnrichedDatasetRecord }> = [];
+    let onDemandEmbeddings = 0;
     for (const r of rows) {
       const id = String(r.id);
       if (options?.excludeIds?.has(id)) continue;
       let recVec: number[] = [];
-      try {
-        recVec = JSON.parse(String(r.vector_json || "[]")) as number[];
-      } catch {
-        continue;
+      const rawVec = String(r.vector_json || "[]");
+      if (rawVec.length > 4) {
+        try {
+          recVec = JSON.parse(rawVec) as number[];
+        } catch {
+          recVec = [];
+        }
       }
-      if (!Array.isArray(recVec) || recVec.length === 0) continue;
+      if (!Array.isArray(recVec) || recVec.length === 0) {
+        if (onDemandEmbeddings >= 800) continue;
+        onDemandEmbeddings++;
+        recVec = computeMultilingualEmbedding(
+          `${String(r.title || "")} ${String(r.instruction || "")} ${String(r.content_text || "").slice(0, 600)}`
+        );
+      }
       const sim = cosineSimilarity(queryVector, recVec);
       if (sim < minScore) continue;
       scored.push({

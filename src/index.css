@@ -24,6 +24,19 @@
   }
 }
 
+/* Real Light Mode theme surface (activated by Display settings or natural-language command) */
+html.light-theme {
+  color-scheme: light;
+  filter: invert(0.92) hue-rotate(180deg);
+}
+
+html.light-theme img,
+html.light-theme video,
+html.light-theme canvas,
+html.light-theme [data-preserve-color="true"] {
+  filter: invert(1) hue-rotate(180deg);
+}
+
 /* Custom sleek scrollbars for dark workspace */
 ::-webkit-scrollbar {
   width: 7px;

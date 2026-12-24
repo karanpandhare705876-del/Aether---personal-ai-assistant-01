@@ -17,6 +17,9 @@ export type IntegrationProviderId =
   | "llama_cpp"
   | "opensource_llm"
   | "elevenlabs"
+  | "deepgram_stt"
+  | "meshy_3d"
+  | "tripo_3d"
   | "binance"
   | "coinex"
   | "github"
@@ -33,6 +36,7 @@ export type IntegrationProviderId =
 export type IntegrationCategory =
   | "ai"
   | "voice"
+  | "3d"
   | "exchange"
   | "developer"
   | "productivity"
@@ -62,9 +66,11 @@ export interface StoredIntegrationRecord {
   availableModels?: string[];
   permissions: IntegrationPermissions;
   lastTestedAt?: number;
+  lastConnectedAt?: number;
   lastTestStatus?: "ok" | "error" | "untested";
   lastTestMessage?: string;
   lastLatencyMs?: number;
+  quotaNote?: string;
   usageCount: number;
   updatedAt: number;
 }
@@ -73,6 +79,7 @@ export type IntegrationConnectionStatus =
   | "connected"
   | "missing_credentials"
   | "invalid_credentials"
+  | "quota_exceeded"
   | "connection_failed"
   | "disabled";
 
@@ -80,6 +87,8 @@ export interface PublicIntegrationView {
   id: IntegrationProviderId;
   name: string;
   category: IntegrationCategory;
+  capabilities?: string[];
+  docsUrl?: string;
   connected: boolean;
   enabled: boolean;
   managedByServer: boolean;
@@ -89,9 +98,11 @@ export interface PublicIntegrationView {
   availableModels?: string[];
   permissions: IntegrationPermissions;
   lastTestedAt?: number;
+  lastConnectedAt?: number;
   lastTestStatus?: "ok" | "error" | "untested";
   lastTestMessage?: string;
   lastLatencyMs?: number;
+  quotaNote?: string;
   usageCount: number;
   connectionStatus?: IntegrationConnectionStatus;
   statusDetail?: string;
@@ -505,6 +516,48 @@ const DEFAULT_RECORDS: StoredIntegrationRecord[] = [
     updatedAt: Date.now(),
   },
   {
+    id: "deepgram_stt",
+    name: "Deepgram Speech-to-Text",
+    category: "voice",
+    connected: Boolean(process.env.DEEPGRAM_API_KEY?.trim()),
+    enabled: true,
+    endpointUrl: "https://api.deepgram.com/v1",
+    modelName: "nova-3",
+    availableModels: ["nova-3", "nova-2", "enhanced"],
+    permissions: { readData: true, generateContent: false, executeActions: false },
+    lastTestStatus: "untested",
+    usageCount: 0,
+    updatedAt: Date.now(),
+  },
+  {
+    id: "meshy_3d",
+    name: "Meshy AI (Text & Image to 3D)",
+    category: "3d",
+    connected: Boolean(process.env.MESHY_API_KEY?.trim()),
+    enabled: true,
+    endpointUrl: "https://api.meshy.ai/openapi/v2",
+    modelName: "meshy-4",
+    availableModels: ["meshy-4", "meshy-3-turbo"],
+    permissions: { readData: true, generateContent: true, executeActions: false },
+    lastTestStatus: "untested",
+    usageCount: 0,
+    updatedAt: Date.now(),
+  },
+  {
+    id: "tripo_3d",
+    name: "Tripo3D AI (Text & Image to 3D)",
+    category: "3d",
+    connected: Boolean(process.env.TRIPO_API_KEY?.trim()),
+    enabled: true,
+    endpointUrl: "https://api.tripo3d.ai/v2/openapi",
+    modelName: "v2.5-20250123",
+    availableModels: ["v2.5-20250123", "v2.0-20240919"],
+    permissions: { readData: true, generateContent: true, executeActions: false },
+    lastTestStatus: "untested",
+    usageCount: 0,
+    updatedAt: Date.now(),
+  },
+  {
     id: "binance",
     name: "Binance",
     category: "exchange",
@@ -662,12 +715,124 @@ const ENV_KEY_LOOKUP: Partial<Record<IntegrationProviderId, () => string | undef
   ollama: () => process.env.OLLAMA_BASE_URL?.trim() || undefined,
   llama_cpp: () => process.env.LLAMA_CPP_BASE_URL?.trim() || undefined,
   elevenlabs: () => process.env.ELEVENLABS_API_KEY?.trim() || undefined,
+  deepgram_stt: () => process.env.DEEPGRAM_API_KEY?.trim() || undefined,
+  meshy_3d: () => process.env.MESHY_API_KEY?.trim() || undefined,
+  tripo_3d: () => process.env.TRIPO_API_KEY?.trim() || undefined,
   tavily_search: () => process.env.TAVILY_API_KEY?.trim() || undefined,
   brave_search: () => process.env.BRAVE_SEARCH_API_KEY?.trim() || undefined,
   google_search: () =>
     process.env.GOOGLE_SEARCH_API_KEY?.trim() && process.env.GOOGLE_SEARCH_CX?.trim()
       ? process.env.GOOGLE_SEARCH_API_KEY.trim()
       : undefined,
+};
+
+const PROVIDER_META: Record<
+  IntegrationProviderId,
+  { docsUrl?: string; capabilities: string[] }
+> = {
+  gemini: {
+    docsUrl: "https://ai.google.dev/gemini-api/docs",
+    capabilities: ["chat", "reasoning", "image", "video", "tts", "stt", "search"],
+  },
+  openai: {
+    docsUrl: "https://platform.openai.com/docs",
+    capabilities: ["chat", "reasoning", "image", "stt"],
+  },
+  anthropic: {
+    docsUrl: "https://docs.anthropic.com",
+    capabilities: ["chat", "reasoning"],
+  },
+  openrouter: {
+    docsUrl: "https://openrouter.ai/docs",
+    capabilities: ["chat", "reasoning"],
+  },
+  groq: {
+    docsUrl: "https://console.groq.com/docs",
+    capabilities: ["chat", "reasoning"],
+  },
+  mistral: {
+    docsUrl: "https://docs.mistral.ai",
+    capabilities: ["chat", "reasoning"],
+  },
+  deepseek: {
+    docsUrl: "https://api-docs.deepseek.com",
+    capabilities: ["chat", "reasoning"],
+  },
+  ollama: {
+    docsUrl: "https://github.com/ollama/ollama/blob/main/docs/api.md",
+    capabilities: ["chat", "reasoning", "local"],
+  },
+  llama_cpp: {
+    docsUrl: "https://github.com/ggerganov/llama.cpp/tree/master/examples/server",
+    capabilities: ["chat", "reasoning", "local"],
+  },
+  opensource_llm: {
+    docsUrl: "https://docs.together.ai/docs/inference-models",
+    capabilities: ["chat", "reasoning"],
+  },
+  elevenlabs: {
+    docsUrl: "https://elevenlabs.io/docs/api-reference",
+    capabilities: ["tts"],
+  },
+  deepgram_stt: {
+    docsUrl: "https://developers.deepgram.com/docs",
+    capabilities: ["stt"],
+  },
+  meshy_3d: {
+    docsUrl: "https://docs.meshy.ai",
+    capabilities: ["3d"],
+  },
+  tripo_3d: {
+    docsUrl: "https://platform.tripo3d.ai/docs",
+    capabilities: ["3d"],
+  },
+  binance: {
+    docsUrl: "https://developers.binance.com/docs/binance-spot-api-docs",
+    capabilities: ["exchange"],
+  },
+  coinex: {
+    docsUrl: "https://docs.coinex.com/api/v2",
+    capabilities: ["exchange"],
+  },
+  github: {
+    docsUrl: "https://docs.github.com/en/rest",
+    capabilities: ["developer"],
+  },
+  gitlab: {
+    docsUrl: "https://docs.gitlab.com/ee/api/rest/",
+    capabilities: ["developer"],
+  },
+  replit: {
+    docsUrl: "https://docs.replit.com",
+    capabilities: ["developer"],
+  },
+  tavily_search: {
+    docsUrl: "https://docs.tavily.com",
+    capabilities: ["search"],
+  },
+  brave_search: {
+    docsUrl: "https://brave.com/search/api/",
+    capabilities: ["search"],
+  },
+  google_search: {
+    docsUrl: "https://developers.google.com/custom-search/v1/overview",
+    capabilities: ["search"],
+  },
+  google_calendar: {
+    docsUrl: "https://developers.google.com/calendar/api/guides/overview",
+    capabilities: ["productivity"],
+  },
+  gmail_api: {
+    docsUrl: "https://developers.google.com/gmail/api/guides",
+    capabilities: ["productivity"],
+  },
+  todoist_tasks: {
+    docsUrl: "https://developer.todoist.com/rest/v2/",
+    capabilities: ["productivity"],
+  },
+  custom_api: {
+    capabilities: ["custom"],
+  },
 };
 
 function saveVaultToDisk(): void {
@@ -825,7 +990,9 @@ export function listIntegrations(): PublicIntegrationView[] {
       statusDetail = "Integration is disabled.";
     } else if (rec.lastTestStatus === "error") {
       const msg = rec.lastTestMessage ?? "";
-      if (/invalid credentials|api key not valid|invalid api key|unauthorized|forbidden|http 400|http 401|http 403/i.test(msg)) {
+      if (/quota|resource_exhausted|insufficient_quota|rate limit|http 429/i.test(msg)) {
+        connectionStatus = "quota_exceeded";
+      } else if (/invalid credentials|api key not valid|invalid api key|unauthorized|forbidden|http 400|http 401|http 403/i.test(msg)) {
         connectionStatus = "invalid_credentials";
       } else {
         connectionStatus = "connection_failed";
@@ -835,10 +1002,13 @@ export function listIntegrations(): PublicIntegrationView[] {
       connectionStatus = "connected";
     }
 
+    const meta = PROVIDER_META[rec.id];
     return {
       id: rec.id,
       name: rec.name,
       category: rec.category,
+      capabilities: meta?.capabilities ?? [rec.category],
+      docsUrl: meta?.docsUrl,
       connected: isConnected,
       enabled: rec.enabled,
       managedByServer,
@@ -849,9 +1019,11 @@ export function listIntegrations(): PublicIntegrationView[] {
       availableModels: rec.availableModels,
       permissions: rec.permissions,
       lastTestedAt: rec.lastTestedAt,
+      lastConnectedAt: rec.lastConnectedAt,
       lastTestStatus: rec.lastTestStatus,
       lastTestMessage: rec.lastTestMessage,
       lastLatencyMs: rec.lastLatencyMs,
+      quotaNote: rec.quotaNote,
       usageCount: rec.usageCount,
       connectionStatus,
       statusDetail,
@@ -1316,16 +1488,17 @@ export async function testIntegrationConnection(
     if (id === "gemini") {
       const secret = getDecryptedSecret("gemini");
       if (!secret?.apiKey) {
-        message = "No GEMINI_API_KEY configured in server environment or vault.";
+        message = "No GEMINI_API_KEY configured in server environment.";
       } else {
         const ai = getAiClient();
-        const resp = await ai.models.generateContent({
+        const interaction = await ai.interactions.create({
           model: "gemini-3.5-flash-lite",
-          contents: "Reply with the single word OK.",
+          input: "Reply with the single word OK.",
+          store: false,
         });
-        if (resp.text?.trim()) {
+        if (interaction.output_text?.trim()) {
           status = "ok";
-          message = "Verified Google Gemini API connection.";
+          message = "Verified Google Gemini API connection (Interactions API).";
         } else {
           message = "Gemini responded without output.";
         }
@@ -1442,6 +1615,58 @@ export async function testIntegrationConnection(
           message = "Connected to ElevenLabs multilingual voice synthesis API.";
         } else {
           message = `ElevenLabs returned HTTP ${resp.status}. Verify API key.`;
+        }
+      }
+    } else if (id === "deepgram_stt") {
+      const secret = getDecryptedSecret("deepgram_stt");
+      if (!secret?.apiKey) {
+        message = "Deepgram API key is not connected.";
+      } else {
+        const resp = await fetchTimed("https://api.deepgram.com/v1/projects", {
+          headers: { Authorization: `Token ${secret.apiKey}` },
+        });
+        if (resp.ok) {
+          status = "ok";
+          message = "Verified Deepgram Speech-to-Text API connection.";
+        } else {
+          message = `Deepgram returned HTTP ${resp.status}. Verify API key.`;
+        }
+      }
+    } else if (id === "meshy_3d") {
+      const secret = getDecryptedSecret("meshy_3d");
+      if (!secret?.apiKey) {
+        message = "Meshy API key is not connected.";
+      } else {
+        const resp = await fetchTimed(
+          "https://api.meshy.ai/openapi/v2/text-to-3d?page_size=1",
+          { headers: { Authorization: `Bearer ${secret.apiKey}` } }
+        );
+        if (resp.ok) {
+          status = "ok";
+          message = "Verified Meshy AI 3D generation API connection.";
+        } else {
+          message =
+            resp.status === 429
+              ? "Meshy quota exceeded (HTTP 429)."
+              : `Meshy API returned HTTP ${resp.status}. Verify API key.`;
+        }
+      }
+    } else if (id === "tripo_3d") {
+      const secret = getDecryptedSecret("tripo_3d");
+      if (!secret?.apiKey) {
+        message = "Tripo3D API key is not connected.";
+      } else {
+        const resp = await fetchTimed("https://api.tripo3d.ai/v2/openapi/user/balance", {
+          headers: { Authorization: `Bearer ${secret.apiKey}` },
+        });
+        if (resp.ok) {
+          status = "ok";
+          message = "Verified Tripo3D AI generation API connection.";
+        } else {
+          message =
+            resp.status === 429
+              ? "Tripo3D quota exceeded (HTTP 429)."
+              : `Tripo3D API returned HTTP ${resp.status}. Verify API key.`;
         }
       }
     } else if (id === "binance") {
@@ -1651,15 +1876,25 @@ export async function testIntegrationConnection(
   }
 
   const latencyMs = Date.now() - startedAt;
+  const nowTs = Date.now();
+  const isQuota =
+    status === "error" &&
+    /quota|resource_exhausted|insufficient_quota|rate limit|http 429/i.test(message);
 
   vaultMap.set(id, {
     ...existing,
     availableModels: discoveredModels,
-    lastTestedAt: Date.now(),
+    lastTestedAt: nowTs,
+    lastConnectedAt: status === "ok" ? nowTs : existing.lastConnectedAt,
     lastTestStatus: status,
     lastTestMessage: message,
     lastLatencyMs: latencyMs,
-    updatedAt: Date.now(),
+    quotaNote: isQuota
+      ? "Provider reported rate limit or quota exceeded (HTTP 429)."
+      : status === "ok"
+      ? undefined
+      : existing.quotaNote,
+    updatedAt: nowTs,
   });
   saveVaultToDisk();
 
@@ -1971,6 +2206,9 @@ const PROVIDER_ENV_VAR_NAMES: Partial<Record<IntegrationProviderId, string[]>> =
   ollama: ["OLLAMA_BASE_URL"],
   llama_cpp: ["LLAMA_CPP_BASE_URL"],
   elevenlabs: ["ELEVENLABS_API_KEY"],
+  deepgram_stt: ["DEEPGRAM_API_KEY"],
+  meshy_3d: ["MESHY_API_KEY"],
+  tripo_3d: ["TRIPO_API_KEY"],
   tavily_search: ["TAVILY_API_KEY"],
   brave_search: ["BRAVE_SEARCH_API_KEY"],
   google_search: ["GOOGLE_SEARCH_API_KEY", "GOOGLE_SEARCH_CX"],

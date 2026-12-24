@@ -4,6 +4,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Download,
+  ExternalLink,
   KeyRound,
   Loader2,
   Mail,
@@ -29,7 +30,6 @@ import {
   CustomPluginMethod,
   CustomPluginRunResult,
   CustomPluginTemplate,
-  IntegrationCategory,
   IntegrationItem,
   IntegrationProviderId,
   PluginLogEntry,
@@ -51,6 +51,7 @@ interface IntegrationDependencyReport {
 
 interface IntegrationsViewProps {
   onStatusChanged?: () => void;
+  embedded?: boolean;
 }
 
 interface ExchangeSummaryData {
@@ -65,12 +66,41 @@ interface ExchangeSummaryData {
 
 type HubTab = "plugins" | "workspace" | "webhooks" | "logs" | "market";
 type LogFilter = "all" | "ok" | "error" | "blocked";
+type ApiFilterCategory =
+  | "all"
+  | "chat"
+  | "image"
+  | "video"
+  | "voice"
+  | "3d"
+  | "search"
+  | "developer"
+  | "exchange"
+  | "productivity"
+  | "custom";
 
-const CATEGORY_OPTIONS: Array<{ id: "all" | IntegrationCategory; label: string }> = [
+type UniversalModeOption = {
+  id: "local-first" | "local-only" | "api-preferred" | "cloud-preferred" | "hybrid-auto";
+  label: string;
+  shortDesc: string;
+};
+
+const UNIVERSAL_MODE_OPTIONS: UniversalModeOption[] = [
+  { id: "local-first", label: "Local First", shortDesc: "Private & local default, cloud when requested" },
+  { id: "local-only", label: "No-API Only", shortDesc: "Strict zero external cloud API calls" },
+  { id: "api-preferred", label: "API Preferred", shortDesc: "Configured APIs first with local fallback" },
+  { id: "cloud-preferred", label: "Cloud Preferred", shortDesc: "Highest-capability cloud models first" },
+  { id: "hybrid-auto", label: "Hybrid Auto", shortDesc: "Balances privacy, speed, and complexity" },
+];
+
+const CATEGORY_OPTIONS: Array<{ id: ApiFilterCategory; label: string }> = [
   { id: "all", label: "All" },
-  { id: "ai", label: "AI" },
-  { id: "voice", label: "Voice" },
-  { id: "research", label: "Search" },
+  { id: "chat", label: "AI Models & Chat" },
+  { id: "image", label: "Image" },
+  { id: "video", label: "Video" },
+  { id: "voice", label: "Voice & Speech" },
+  { id: "3d", label: "3D Generation" },
+  { id: "search", label: "Web Search" },
   { id: "developer", label: "Dev" },
   { id: "exchange", label: "Exchange" },
   { id: "productivity", label: "Productivity" },
@@ -79,8 +109,11 @@ const CATEGORY_OPTIONS: Array<{ id: "all" | IntegrationCategory; label: string }
 
 export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   onStatusChanged,
+  embedded = false,
 }) => {
   const [activeTab, setActiveTab] = useState<HubTab>("plugins");
+  const [universalMode, setUniversalMode] = useState<UniversalModeOption["id"]>("local-first");
+  const [savingMode, setSavingMode] = useState(false);
   const [items, setItems] = useState<IntegrationItem[]>([]);
   const [customPlugins, setCustomPlugins] = useState<CustomPluginItem[]>([]);
   const [templates, setTemplates] = useState<CustomPluginTemplate[]>([]);
@@ -88,7 +121,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   const [loading, setLoading] = useState(true);
 
   const [searchQuery, setSearchQuery] = useState("");
-  const [categoryFilter, setCategoryFilter] = useState<"all" | IntegrationCategory>("all");
+  const [categoryFilter, setCategoryFilter] = useState<ApiFilterCategory>("all");
   const [logFilter, setLogFilter] = useState<LogFilter>("all");
   const [logQuery, setLogQuery] = useState("");
 
@@ -207,14 +240,64 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
     }
   }, []);
 
+  const loadUniversalMode = useCallback(async () => {
+    try {
+      const resp = await authFetch("/api/models/router/universal-mode");
+      if (resp.ok) {
+        const data = (await resp.json()) as { universalMode?: UniversalModeOption["id"] };
+        if (data.universalMode) setUniversalMode(data.universalMode);
+      }
+    } catch {
+      // Non-fatal offline check
+    }
+  }, []);
+
+  const handleChangeUniversalMode = async (nextMode: UniversalModeOption["id"]) => {
+    setSavingMode(true);
+    setFeedback(null);
+    try {
+      const resp = await authFetch("/api/models/router/universal-mode", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ universalMode: nextMode }),
+      });
+      const data = (await resp.json()) as {
+        universalMode?: UniversalModeOption["id"];
+        error?: string;
+      };
+      if (!resp.ok || !data.universalMode) {
+        throw new Error(data.error || "Could not update routing mode.");
+      }
+      setUniversalMode(data.universalMode);
+      const label =
+        UNIVERSAL_MODE_OPTIONS.find((m) => m.id === data.universalMode)?.label ??
+        data.universalMode;
+      setFeedback({ type: "ok", text: `Intelligence routing mode updated to ${label}.` });
+      onStatusChanged?.();
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "Failed to update routing mode.",
+      });
+    } finally {
+      setSavingMode(false);
+    }
+  };
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      await Promise.all([loadIntegrations(), loadPortability(), loadCustomPlugins(), loadLogs()]);
+      await Promise.all([
+        loadIntegrations(),
+        loadPortability(),
+        loadCustomPlugins(),
+        loadLogs(),
+        loadUniversalMode(),
+      ]);
     } finally {
       setLoading(false);
     }
-  }, [loadIntegrations, loadPortability, loadCustomPlugins, loadLogs]);
+  }, [loadIntegrations, loadPortability, loadCustomPlugins, loadLogs, loadUniversalMode]);
 
   useEffect(() => {
     void loadAll();
@@ -244,12 +327,26 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return items.filter((item) => {
-      if (categoryFilter !== "all" && item.category !== categoryFilter) return false;
+      const caps = item.capabilities ?? [item.category];
+      if (categoryFilter !== "all") {
+        if (categoryFilter === "voice") {
+          if (item.category !== "voice" && !caps.includes("tts") && !caps.includes("stt")) return false;
+        } else if (categoryFilter === "chat") {
+          if (item.category !== "ai" && !caps.includes("chat") && !caps.includes("reasoning")) return false;
+        } else if (categoryFilter === "search") {
+          if (item.category !== "research" && !caps.includes("search")) return false;
+        } else if (categoryFilter === "image" || categoryFilter === "video" || categoryFilter === "3d") {
+          if (item.category !== categoryFilter && !caps.includes(categoryFilter)) return false;
+        } else if (item.category !== categoryFilter) {
+          return false;
+        }
+      }
       if (!q) return true;
       return (
         item.name.toLowerCase().includes(q) ||
         item.id.toLowerCase().includes(q) ||
-        item.category.toLowerCase().includes(q)
+        item.category.toLowerCase().includes(q) ||
+        caps.some((c) => c.toLowerCase().includes(q))
       );
     });
   }, [items, searchQuery, categoryFilter]);
@@ -307,16 +404,31 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
       if (!resp.ok || !data.integration) {
         throw new Error(data.error || "Failed to connect integration.");
       }
+      const savedId = editingId;
       setEditingId(null);
       setApiKey("");
       setApiSecret("");
+      setTestingId(savedId);
+      const testResp = await authFetch("/api/integrations/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: savedId }),
+      });
+      const testData = (await testResp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        message?: string;
+      };
+      setTestingId(null);
       setFeedback({
-        type: "ok",
-        text: `${data.integration.name} credentials saved in encrypted server vault.`,
+        type: testData.ok ? "ok" : "error",
+        text: testData.message
+          ? `${data.integration.name}: ${testData.message}`
+          : `${data.integration.name} credentials saved in encrypted server vault.`,
       });
       await Promise.all([loadIntegrations(), loadLogs()]);
       onStatusChanged?.();
     } catch (err) {
+      setTestingId(null);
       setFeedback({
         type: "error",
         text: err instanceof Error ? err.message : "Connection failed.",
@@ -741,16 +853,22 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   };
 
   return (
-    <div className="flex flex-1 flex-col overflow-y-auto bg-black p-4 sm:p-6 text-neutral-100">
-      <div className="mx-auto w-full max-w-5xl space-y-4">
+    <div
+      className={
+        embedded
+          ? "flex flex-col text-neutral-100"
+          : "flex flex-1 flex-col overflow-y-auto bg-black p-4 sm:p-6 text-neutral-100"
+      }
+    >
+      <div className={embedded ? "w-full space-y-4" : "mx-auto w-full max-w-5xl space-y-4"}>
         {/* Header + Batch Health Check */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="font-display text-lg sm:text-xl font-semibold text-white">
-              Plugins &amp; Integrations Hub
+              Universal API Management Center
             </h1>
             <p className="text-xs text-neutral-400 mt-0.5">
-              Encrypted vault, granular permissions, custom webhooks, and live audit logs.
+              Encrypted server vault, live API validation, routing policy, and audit logs.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -814,6 +932,39 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
             <div className="mt-0.5 font-display text-lg font-semibold text-white">
               {stats.totalCalls}
             </div>
+          </div>
+        </div>
+
+        {/* Universal AI Routing Mode Selector */}
+        <div className="rounded-xl border border-neutral-800 bg-[#0d0d0f] p-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-medium text-white">AI Provider Routing Mode</span>
+            <span className="text-[11px] text-neutral-400">
+              {UNIVERSAL_MODE_OPTIONS.find((m) => m.id === universalMode)?.shortDesc}
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {UNIVERSAL_MODE_OPTIONS.map((opt) => {
+              const active = universalMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={savingMode}
+                  onClick={() => void handleChangeUniversalMode(opt.id)}
+                  data-testid={`api-routing-mode-${opt.id}`}
+                  className={`rounded-lg px-2.5 py-1.5 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                    active
+                      ? opt.id === "local-only"
+                        ? "border border-emerald-400/60 bg-emerald-500/15 text-emerald-200"
+                        : "border border-sky-400/60 bg-sky-500/15 text-sky-200"
+                      : "border border-neutral-800 bg-black text-neutral-400 hover:text-white"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -1109,20 +1260,35 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                                 {item.name}
                               </h2>
                             </div>
-                            <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-neutral-500">
+                            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-neutral-500">
                               <span className="uppercase">{item.category}</span>
                               {item.modelName && <span>· {item.modelName}</span>}
                               {(item.usageCount ?? 0) > 0 && <span>· {item.usageCount} calls</span>}
                               {item.lastLatencyMs !== undefined && (
                                 <span className="text-sky-400">· {item.lastLatencyMs}ms</span>
                               )}
+                              {item.docsUrl && (
+                                <a
+                                  href={item.docsUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-0.5 text-sky-400/80 hover:text-sky-300"
+                                >
+                                  <span>Docs</span>
+                                  <ExternalLink className="h-2.5 w-2.5" />
+                                </a>
+                              )}
                             </div>
                           </div>
 
                           <span
                             className={`rounded-md px-2 py-0.5 text-[11px] font-medium whitespace-nowrap border ${
-                              item.connectionStatus === "invalid_credentials" ||
-                              item.connectionStatus === "connection_failed"
+                              isTesting
+                                ? "border-sky-500/40 bg-sky-500/10 text-sky-300"
+                                : item.connectionStatus === "quota_exceeded"
+                                ? "border-amber-500/45 bg-amber-500/15 text-amber-200"
+                                : item.connectionStatus === "invalid_credentials" ||
+                                  item.connectionStatus === "connection_failed"
                                 ? "border-rose-500/35 bg-rose-500/10 text-rose-300"
                                 : item.connectionStatus === "disabled" ||
                                   (item.connected && !item.enabled)
@@ -1132,8 +1298,12 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                                 : "border-neutral-800 bg-black text-neutral-400"
                             }`}
                           >
-                            {item.connectionStatus === "invalid_credentials"
-                              ? "Invalid Key"
+                            {isTesting
+                              ? "Testing"
+                              : item.connectionStatus === "quota_exceeded"
+                              ? "Quota Exceeded"
+                              : item.connectionStatus === "invalid_credentials"
+                              ? "Failed"
                               : item.connectionStatus === "connection_failed"
                               ? "Failed"
                               : item.connectionStatus === "disabled" ||
@@ -1141,6 +1311,8 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                               ? "Disabled"
                               : item.connectionStatus === "connected" || item.connected
                               ? "Connected"
+                              : item.id === "gemini" || item.id === "google_search"
+                              ? "Config Required"
                               : "Not Connected"}
                           </span>
                         </div>
@@ -1149,6 +1321,16 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                           <div className="rounded-xl border border-neutral-800 bg-black px-3 py-1.5 text-[11px] font-mono text-neutral-300 truncate">
                             Key: {item.maskedKey}
                             {item.endpointUrl ? ` · ${item.endpointUrl}` : ""}
+                          </div>
+                        )}
+
+                        {item.quotaNote && (
+                          <div className="text-[11px] text-amber-300">{item.quotaNote}</div>
+                        )}
+
+                        {item.lastConnectedAt && (
+                          <div className="text-[10px] text-neutral-500">
+                            Last connected: {new Date(item.lastConnectedAt).toLocaleString()}
                           </div>
                         )}
 
@@ -1289,7 +1471,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                               disabled={isBusy}
                               className="min-h-[36px] rounded-xl bg-white px-3.5 py-1 text-xs font-semibold text-black hover:bg-neutral-200 cursor-pointer"
                             >
-                              {isBusy ? "Saving..." : "Save"}
+                              {isBusy ? "Validating..." : "Save & Test"}
                             </button>
                           </div>
                         </form>

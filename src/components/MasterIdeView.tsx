@@ -31,6 +31,7 @@ import {
   X,
 } from "lucide-react";
 import { getAuthHeaders } from "../utils/apiClient";
+import { SourceExportMenu } from "./SourceExportMenu";
 import {
   CodeMirrorEditor,
   type CodeMirrorEditorHandle,
@@ -1621,10 +1622,17 @@ export const MasterIdeView: React.FC<MasterIdeViewProps> = ({
                     <>
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-neutral-400">
                         <span>{androidReport.note}</span>
-                        <span className="font-mono">
-                          Gradle: {androidReport.gradleInstalled ? "Yes" : "No"} · ADB:{" "}
-                          {androidReport.adbInstalled ? "Yes" : "No"}
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono">
+                            Gradle: {androidReport.gradleInstalled ? "Yes" : "No"} · ADB:{" "}
+                            {androidReport.adbInstalled ? "Yes" : "No"}
+                          </span>
+                          <SourceExportMenu
+                            compact
+                            label="Export APK / ZIP"
+                            className="inline-flex min-h-[28px] items-center gap-1 rounded-lg border border-sky-500/45 bg-sky-950/40 px-2.5 py-1 text-[11px] font-medium text-sky-100 hover:bg-sky-900/50 cursor-pointer"
+                          />
+                        </div>
                       </div>
                       <div className="flex flex-wrap gap-1.5">
                         {androidReport.files.map((f) => (

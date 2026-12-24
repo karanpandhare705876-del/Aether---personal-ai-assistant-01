@@ -10,6 +10,21 @@ import React, {
 } from "react";
 import type { CreativePendingIntent } from "./ThreeAssetStudio";
 import {
+  CameraMenuIcon,
+  ExploreGridMenuIcon,
+  FilesMenuIcon,
+  GenerateImageMenuIcon,
+  GlobeMenuIcon,
+  ImagesStackMenuIcon,
+  LibraryBooksMenuIcon,
+  PhotosMenuIcon,
+  PluginsMenuIcon,
+  ProjectFolderMenuIcon,
+  ScreenNodeMenuIcon,
+  SlidersNodeMenuIcon,
+  ThinkGaugeMenuIcon,
+} from "./MenuIcons";
+import {
   Plus,
   ArrowLeft,
   AudioLines,
@@ -92,13 +107,24 @@ import {
   VoiceSettingsState,
 } from "../types/aether";
 import { AetherSafeBackupPayload } from "../architecture/aetherCapabilities";
-import { getActiveVoiceProfile } from "../utils/voiceProfiles";
+import {
+  extractFirstCompleteSentence,
+  getActiveVoiceProfile,
+} from "../utils/voiceProfiles";
 import { VoicePlaybackStatus, voiceAudioController } from "../utils/voicePlayer";
 import {
   AerisCommandType,
   AppVoiceCommandType,
   classifyVoiceCommand,
 } from "../utils/aerisVoiceCommands";
+import {
+  type AppCommand,
+  type AppCommandExecutionResult,
+  type CommandLang,
+  detectAddressedCompanion,
+  parseConfirmationReply,
+  routeAppCommand,
+} from "../utils/appCommandRouter";
 import {
   computeMobileChatHeight,
   ConversationScrollState,
@@ -196,6 +222,12 @@ interface MainChatbotProps {
   onSpeechAmplitude: (amp: number) => void;
   onAerisVoiceCommand?: (cmd: AerisCommandType) => void;
   onAppVoiceCommand?: (cmd: AppVoiceCommandType, rawText?: string) => void;
+  onExecuteAppCommand?: (
+    cmd: AppCommand,
+    lang: CommandLang,
+    localHandlers?: { setDeepThinking?: (next: boolean) => void }
+  ) => AppCommandExecutionResult;
+  onAppendCommandMessage?: (userText: string, assistantText: string) => void;
   onUpdateMemoryPrefs: (prefs: AetherMemoryPreferences) => void;
   onSelectConversation: (id: string) => void;
   onNewConversation: (projectId?: string) => void;
@@ -305,7 +337,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
   workflows,
   notifications,
   tasks,
-  onChangeCompanion: _onChangeCompanion,
+  onChangeCompanion,
   onUpdateVoiceSettings: _onUpdateVoiceSettings,
   onUpdateUserProfile,
   onUpdateModelRouterPref,
@@ -317,6 +349,8 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
   onSpeechAmplitude,
   onAerisVoiceCommand,
   onAppVoiceCommand,
+  onExecuteAppCommand,
+  onAppendCommandMessage,
   onUpdateMemoryPrefs,
   onSelectConversation,
   onNewConversation,
@@ -543,6 +577,12 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [plusOpen, setPlusOpen] = useState(false);
   const [deepThinking, setDeepThinking] = useState(false);
+  const [pendingAppCommand, setPendingAppCommand] = useState<{
+    command: AppCommand;
+    lang: CommandLang;
+    rawText: string;
+    prompt: string;
+  } | null>(null);
 
   const [cameraOpen, setCameraOpen] = useState(false);
   const [permissionModal, setPermissionModal] = useState<{
@@ -617,6 +657,21 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
       : null
   );
   const lastAutoSpeakConvIdRef = useRef<string>(activeConversationId);
+  const earlySpeechRef = useRef<{
+    msgId: string | null;
+    spokenUpTo: number;
+    segmentActive: boolean;
+    streamEnded: boolean;
+    pendingTail: string | null;
+    tailQueued: boolean;
+  }>({
+    msgId: null,
+    spokenUpTo: 0,
+    segmentActive: false,
+    streamEnded: false,
+    pendingTail: null,
+    tailQueued: false,
+  });
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const submitLockRef = useRef(false);
   const lastDispatchedRef = useRef<{ text: string; at: number }>({ text: "", at: 0 });
@@ -848,7 +903,19 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
 
   const micCancelledRef = useRef(false);
 
+  const resetEarlySpeechState = useCallback(() => {
+    earlySpeechRef.current = {
+      msgId: null,
+      spokenUpTo: 0,
+      segmentActive: false,
+      streamEnded: false,
+      pendingTail: null,
+      tailQueued: false,
+    };
+  }, []);
+
   const stopVoicePlayback = useCallback(() => {
+    resetEarlySpeechState();
     voiceAudioController.stop(false);
     setSpeakingId(null);
     setLoadingTtsId(null);
@@ -858,7 +925,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     if (!isStreaming && !recording) {
       onActivityChange("idle");
     }
-  }, [isStreaming, recording, onSpeechAmplitude, onActivityChange]);
+  }, [resetEarlySpeechState, isStreaming, recording, onSpeechAmplitude, onActivityChange]);
 
   const stopMicAmplitudeMeter = () => {
     if (micAmpRafRef.current) {
@@ -949,10 +1016,13 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     };
   }, []);
 
-  // Automatically speak completed AI replies (skipping muted, empty, & error messages) when Voice Mode or Auto-Speak is active
+  // Progressive low-latency auto-speak:
+  // - While streaming, starts speaking the first complete sentence as soon as it arrives.
+  // - Once streaming ends, plays the remaining tail as one smooth batched call (zero duplicates).
   useEffect(() => {
     if (lastAutoSpeakConvIdRef.current !== activeConversationId) {
       lastAutoSpeakConvIdRef.current = activeConversationId;
+      resetEarlySpeechState();
       const tail = messages[messages.length - 1];
       if (!isStreaming && tail && tail.role === "assistant" && !tail.isStreaming) {
         lastSpokenAssistantIdRef.current = tail.id;
@@ -961,20 +1031,107 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     }
     if (
       voiceSettings.muted ||
-      (!voiceConversationMode && !voiceSettings.autoSpeakReplies) ||
-      isStreaming
+      (!voiceConversationMode && !voiceSettings.autoSpeakReplies)
     ) {
       return;
     }
     const last = messages[messages.length - 1];
-    if (
-      last &&
-      last.role === "assistant" &&
-      !last.isStreaming &&
-      !last.error &&
-      last.content.trim() &&
-      lastSpokenAssistantIdRef.current !== last.id
-    ) {
+    if (!last || last.role !== "assistant" || last.error || !last.content.trim()) {
+      return;
+    }
+
+    const launchTailOrDone = (targetMsg: ChatMessage, tailText: string) => {
+      const cleanedTail = tailText.trim();
+      if (!cleanedTail) {
+        resetEarlySpeechState();
+        if (voiceLoopRef.current) {
+          startSingleVoiceTurn(true);
+        }
+        return;
+      }
+      earlySpeechRef.current.tailQueued = true;
+      earlySpeechRef.current.segmentActive = true;
+      void playSpeechForMessage(
+        targetMsg,
+        () => {
+          if (earlySpeechRef.current.msgId === targetMsg.id) {
+            resetEarlySpeechState();
+          }
+          if (voiceLoopRef.current) {
+            startSingleVoiceTurn(true);
+          }
+        },
+        { overrideText: cleanedTail, isContinuation: true }
+      );
+    };
+
+    // Case 1: Assistant message is actively streaming — fire sentence 1 immediately!
+    if (isStreaming || last.isStreaming) {
+      if (
+        earlySpeechRef.current.msgId !== last.id &&
+        lastSpokenAssistantIdRef.current !== last.id
+      ) {
+        const opening = extractFirstCompleteSentence(last.content, 24, 220);
+        if (opening) {
+          lastSpokenAssistantIdRef.current = last.id;
+          earlySpeechRef.current = {
+            msgId: last.id,
+            spokenUpTo: opening.endIndex,
+            segmentActive: true,
+            streamEnded: false,
+            pendingTail: null,
+            tailQueued: false,
+          };
+          void playSpeechForMessage(
+            last,
+            () => {
+              const state = earlySpeechRef.current;
+              if (state.msgId !== last.id) return;
+              if (state.pendingTail !== null) {
+                const queuedTail = state.pendingTail;
+                state.pendingTail = null;
+                launchTailOrDone(last, queuedTail);
+                return;
+              }
+              state.segmentActive = false;
+              if (state.streamEnded && !state.tailQueued) {
+                resetEarlySpeechState();
+                if (voiceLoopRef.current) {
+                  startSingleVoiceTurn(true);
+                }
+              }
+            },
+            { overrideText: opening.sentence, isContinuation: true }
+          );
+        }
+      }
+      return;
+    }
+
+    // Case 2: Stream completed — if we started early, flush the remaining tail once
+    if (earlySpeechRef.current.msgId === last.id) {
+      earlySpeechRef.current.streamEnded = true;
+      if (!earlySpeechRef.current.tailQueued) {
+        const remaining = last.content.slice(earlySpeechRef.current.spokenUpTo).trim();
+        if (!remaining) {
+          earlySpeechRef.current.tailQueued = true;
+          if (!earlySpeechRef.current.segmentActive) {
+            resetEarlySpeechState();
+            if (voiceLoopRef.current) {
+              startSingleVoiceTurn(true);
+            }
+          }
+        } else if (earlySpeechRef.current.segmentActive) {
+          earlySpeechRef.current.pendingTail = remaining;
+        } else {
+          launchTailOrDone(last, remaining);
+        }
+      }
+      return;
+    }
+
+    // Case 3: Short reply that finished before sentence-1 trigger fired
+    if (lastSpokenAssistantIdRef.current !== last.id) {
       lastSpokenAssistantIdRef.current = last.id;
       void playSpeechForMessage(last, () => {
         if (voiceLoopRef.current) {
@@ -982,7 +1139,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
         }
       });
     }
-  }, [activeConversationId, voiceConversationMode, voiceSettings.autoSpeakReplies, voiceSettings.muted, isStreaming, messages]);
+  }, [activeConversationId, voiceConversationMode, voiceSettings.autoSpeakReplies, voiceSettings.muted, isStreaming, messages, resetEarlySpeechState]);
 
   const { activeConversationsList, archivedConversationsList } = useMemo(() => {
     const active = conversations
@@ -1172,15 +1329,20 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
 
   const playSpeechForMessage = async (
     msg: ChatMessage,
-    onDoneCallback?: () => void
+    onDoneCallback?: () => void,
+    options?: { overrideText?: string; isContinuation?: boolean }
   ) => {
-    if (playbackIdsRef.current.loadingTtsId === msg.id) return;
-    stopVoicePlayback();
+    if (!options?.isContinuation && playbackIdsRef.current.loadingTtsId === msg.id) return;
+    if (options?.isContinuation) {
+      voiceAudioController.stop(false);
+    } else {
+      stopVoicePlayback();
+    }
     if (msg.error) {
       onDoneCallback?.();
       return;
     }
-    const speakText = msg.content.trim();
+    const speakText = (options?.overrideText ?? msg.content).trim();
     if (!speakText) {
       onDoneCallback?.();
       return;
@@ -1230,9 +1392,18 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
         });
       },
       onAmplitude: onSpeechAmplitude,
+      onProviderUsed: (providerLabel) => {
+        if (/browser-speech|fallback|device/i.test(providerLabel)) {
+          setVoiceBanner(`Voice: ${providerLabel} (fallback — voices may sound similar)`);
+          setTimeout(() => setVoiceBanner(null), 4800);
+        } else {
+          setVoiceBanner(`Voice: ${profile.name} · ${providerLabel}`);
+          setTimeout(() => setVoiceBanner(null), 2600);
+        }
+      },
       onWarning: (warningMsg) => {
         setVoiceBanner(warningMsg);
-        setTimeout(() => setVoiceBanner(null), 4200);
+        setTimeout(() => setVoiceBanner(null), 4800);
       },
       onError: (errMsg) => {
         setVoiceBanner(errMsg);
@@ -1583,6 +1754,8 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
   const dispatchMessage = async (textToSend: string, atts: ChatAttachment[]) => {
     const trimmed = textToSend.trim();
     if ((!trimmed && atts.length === 0) || isStreaming) return;
+    // Interrupt any currently speaking assistant audio immediately on a new user turn
+    stopVoicePlayback();
 
     const now = Date.now();
     if (
@@ -1594,6 +1767,69 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
       return;
     }
     lastDispatchedRef.current = { text: trimmed, at: now };
+
+    // Handle explicit confirmation / cancellation for a pending destructive or sensitive action
+    if (atts.length === 0 && trimmed && pendingAppCommand && onExecuteAppCommand) {
+      const reply = parseConfirmationReply(trimmed);
+      if (reply === "confirm") {
+        const pending = pendingAppCommand;
+        setPendingAppCommand(null);
+        const res = onExecuteAppCommand(pending.command, pending.lang, {
+          setDeepThinking,
+        });
+        if (pending.command.type !== "clear_all_chats" || !res.ok) {
+          onAppendCommandMessage?.(trimmed, res.message);
+        }
+        setVoiceBanner(res.ok ? res.message : `Failed: ${res.message}`);
+        setTimeout(() => setVoiceBanner(null), 2800);
+        return;
+      }
+      if (reply === "cancel") {
+        const pending = pendingAppCommand;
+        setPendingAppCommand(null);
+        const cancelledText =
+          pending.lang === "hi"
+            ? "ठीक है, यह क्रिया रद्द कर दी गई है।"
+            : pending.lang === "hinglish"
+            ? "Theek hai, action cancel kar diya."
+            : "Okay, action cancelled.";
+        onAppendCommandMessage?.(trimmed, cancelledText);
+        setVoiceBanner(cancelledText);
+        setTimeout(() => setVoiceBanner(null), 2200);
+        return;
+      }
+      setPendingAppCommand(null);
+    }
+
+    // Centralized natural-language app command router (Hindi, English, Hinglish)
+    if (atts.length === 0 && trimmed && onExecuteAppCommand) {
+      const routed = routeAppCommand(trimmed);
+      if (routed.kind === "clarify") {
+        onAppendCommandMessage?.(trimmed, routed.question);
+        setVoiceBanner(routed.question);
+        setTimeout(() => setVoiceBanner(null), 3600);
+        return;
+      }
+      if (routed.kind === "command") {
+        if (routed.requiresConfirmation && routed.confirmPrompt) {
+          setPendingAppCommand({
+            command: routed.command,
+            lang: routed.lang,
+            rawText: trimmed,
+            prompt: routed.confirmPrompt,
+          });
+          onAppendCommandMessage?.(trimmed, routed.confirmPrompt);
+          return;
+        }
+        const res = onExecuteAppCommand(routed.command, routed.lang, {
+          setDeepThinking,
+        });
+        onAppendCommandMessage?.(trimmed, res.message);
+        setVoiceBanner(res.ok ? res.message : `Failed: ${res.message}`);
+        setTimeout(() => setVoiceBanner(null), 2800);
+        return;
+      }
+    }
 
     const classified = atts.length === 0 ? classifyVoiceCommand(trimmed) : null;
     if (classified && trimmed.split(/\s+/).length <= 6) {
@@ -1621,6 +1857,13 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
 
     if (!voiceSettings.muted && voiceSettings.autoSpeakReplies) {
       voiceAudioController.unlock(true);
+    }
+
+    if (atts.length === 0 && trimmed) {
+      const addressed = detectAddressedCompanion(trimmed);
+      if (addressed && addressed !== activeCompanion) {
+        onChangeCompanion(addressed);
+      }
     }
 
     await onSendMessage(
@@ -1677,12 +1920,23 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
               const data = (await resp.json()) as { text?: string };
               const spoken = data.text?.trim() ?? "";
               if (spoken) {
-                const classified = classifyVoiceCommand(spoken);
-                if (classified && spoken.split(/\s+/).length <= 6) {
-                  if (classified.kind === "spatial" && onAerisVoiceCommand) {
-                    onAerisVoiceCommand(classified.command);
-                  } else if (classified.kind === "app" && onAppVoiceCommand) {
-                    onAppVoiceCommand(classified.command, spoken);
+                const routedVoice = onExecuteAppCommand ? routeAppCommand(spoken) : null;
+                if (routedVoice && routedVoice.kind !== "none") {
+                  await dispatchMessage(spoken, []);
+                } else {
+                  const classified = classifyVoiceCommand(spoken);
+                  if (classified && spoken.split(/\s+/).length <= 6) {
+                    if (classified.kind === "spatial" && onAerisVoiceCommand) {
+                      onAerisVoiceCommand(classified.command);
+                    } else if (classified.kind === "app" && onAppVoiceCommand) {
+                      onAppVoiceCommand(classified.command, spoken);
+                    } else if (autoSubmitTranscript) {
+                      await dispatchMessage(spoken, []);
+                    } else {
+                      setInput((prev) =>
+                        prev ? `${prev.replace(/\s+$/, "")} ${spoken}` : spoken
+                      );
+                    }
                   } else if (autoSubmitTranscript) {
                     await dispatchMessage(spoken, []);
                   } else {
@@ -1690,12 +1944,6 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                       prev ? `${prev.replace(/\s+$/, "")} ${spoken}` : spoken
                     );
                   }
-                } else if (autoSubmitTranscript) {
-                  await dispatchMessage(spoken, []);
-                } else {
-                  setInput((prev) =>
-                    prev ? `${prev.replace(/\s+$/, "")} ${spoken}` : spoken
-                  );
                 }
               }
             } else {
@@ -1792,23 +2040,28 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
           } else {
             // Functional state append preserves any concurrent manual edits in <textarea>!
             if (cleanFinal) {
-              const classified = classifyVoiceCommand(cleanFinal);
-              if (classified && cleanFinal.split(/\s+/).length <= 6) {
-                if (classified.kind === "spatial" && onAerisVoiceCommand) {
-                  onAerisVoiceCommand(classified.command);
-                  setVoiceBanner(`AERIS: ${classified.command.replace(/_/g, " ")}`);
-                } else if (classified.kind === "app" && onAppVoiceCommand) {
-                  onAppVoiceCommand(classified.command, cleanFinal);
-                  setVoiceBanner(`Command: ${classified.command.replace(/_/g, " ")}`);
+              const routedLive = onExecuteAppCommand ? routeAppCommand(cleanFinal) : null;
+              if (routedLive && routedLive.kind !== "none") {
+                void dispatchMessage(cleanFinal, []);
+              } else {
+                const classified = classifyVoiceCommand(cleanFinal);
+                if (classified && cleanFinal.split(/\s+/).length <= 6) {
+                  if (classified.kind === "spatial" && onAerisVoiceCommand) {
+                    onAerisVoiceCommand(classified.command);
+                    setVoiceBanner(`AERIS: ${classified.command.replace(/_/g, " ")}`);
+                  } else if (classified.kind === "app" && onAppVoiceCommand) {
+                    onAppVoiceCommand(classified.command, cleanFinal);
+                    setVoiceBanner(`Command: ${classified.command.replace(/_/g, " ")}`);
+                  } else {
+                    setInput((prev) =>
+                      prev ? `${prev.replace(/\s+$/, "")} ${cleanFinal}` : cleanFinal
+                    );
+                  }
                 } else {
                   setInput((prev) =>
                     prev ? `${prev.replace(/\s+$/, "")} ${cleanFinal}` : cleanFinal
                   );
                 }
-              } else {
-                setInput((prev) =>
-                  prev ? `${prev.replace(/\s+$/, "")} ${cleanFinal}` : cleanFinal
-                );
               }
             }
             setInterimTranscript(cleanInterim);
@@ -1977,10 +2230,10 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
         >
           {(
             [
-              { id: "images", label: "Images", icon: Wand2 },
-              { id: "library", label: "Library", icon: Library },
-              { id: "projects", label: "Project", icon: FolderKanban },
-              { id: "more", label: "More...", icon: MoreHorizontal },
+              { id: "images", label: "Images", icon: ImagesStackMenuIcon },
+              { id: "library", label: "Library", icon: LibraryBooksMenuIcon },
+              { id: "projects", label: "Project", icon: ProjectFolderMenuIcon },
+              { id: "more", label: "More...", icon: ExploreGridMenuIcon },
             ] as const
           ).map((item) => {
             const Icon = item.icon;
@@ -2553,37 +2806,19 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
           >
             <div className="mx-auto w-full max-w-3xl space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  data-testid="more-open-voice-studio-btn"
-                  onClick={onOpenVoiceSettings}
-                  className="flex items-start gap-3 rounded-2xl border border-sky-500/40 bg-[#071024] p-4 text-left hover:border-sky-400 hover:bg-[#0d1832] transition-colors cursor-pointer sm:col-span-2"
-                >
-                  <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-sky-500/40 bg-sky-500/15 text-sky-300 shrink-0">
-                    <Sliders className="h-5 w-5" />
-                  </span>
-                  <div className="min-w-0">
-                    <div className="font-display text-sm font-semibold text-white">
-                      Voice &amp; Character Studio
-                    </div>
-                    <p className="mt-1 text-xs text-sky-200/80 leading-relaxed">
-                      ORION (AETHER) · LYRA &amp; SERA (AERIS) — Select voices, Hindi/English/Japanese &amp; recordings.
-                    </p>
-                  </div>
-                </button>
                 {(
                   [
                     {
                       id: "integrations" as const,
                       label: "Plugins & APIs",
                       desc: "Connect AI providers, developer tools, and read-only exchange APIs.",
-                      icon: Plug,
+                      icon: PluginsMenuIcon,
                     },
                     {
                       id: "models" as const,
                       label: "AI Models & Router",
                       desc: "Switch routed providers, speed bias, and active model locks.",
-                      icon: Cpu,
+                      icon: SlidersNodeMenuIcon,
                     },
                   ] as const
                 ).map((opt) => {
@@ -2860,6 +3095,57 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                         isFindCurrent={findInChatOpen && activeFindMessageId === msg.id}
                       />
                     ))}
+                    {pendingAppCommand && onExecuteAppCommand && (
+                      <div
+                        data-testid="app-command-confirmation-card"
+                        className="rounded-xl border border-amber-500/40 bg-[#141008] p-3.5 space-y-2.5 aether-fade-in"
+                      >
+                        <p className="text-xs leading-relaxed text-amber-100">
+                          {pendingAppCommand.prompt}
+                        </p>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            data-testid="app-command-confirm-btn"
+                            onClick={() => {
+                              const pending = pendingAppCommand;
+                              setPendingAppCommand(null);
+                              const res = onExecuteAppCommand(
+                                pending.command,
+                                pending.lang,
+                                { setDeepThinking }
+                              );
+                              if (pending.command.type !== "clear_all_chats" || !res.ok) {
+                                onAppendCommandMessage?.("", res.message);
+                              }
+                              setVoiceBanner(res.ok ? res.message : `Failed: ${res.message}`);
+                              setTimeout(() => setVoiceBanner(null), 2800);
+                            }}
+                            className="rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-black hover:bg-amber-300 cursor-pointer"
+                          >
+                            Confirm
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="app-command-cancel-btn"
+                            onClick={() => {
+                              const pending = pendingAppCommand;
+                              setPendingAppCommand(null);
+                              const cancelledText =
+                                pending.lang === "hi"
+                                  ? "ठीक है, यह क्रिया रद्द कर दी गई है।"
+                                  : pending.lang === "hinglish"
+                                  ? "Theek hai, action cancel kar diya."
+                                  : "Okay, action cancelled.";
+                              onAppendCommandMessage?.("", cancelledText);
+                            }}
+                            className="rounded-lg border border-neutral-700 bg-black px-3 py-1.5 text-xs font-medium text-neutral-300 hover:border-neutral-500 hover:text-white cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -3077,7 +3363,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                           }}
                           className="flex w-full min-h-[40px] items-center gap-2.5 rounded-xl px-3 py-2 text-xs text-neutral-200 hover:bg-neutral-800 cursor-pointer"
                         >
-                          <Camera className="h-4 w-4 text-neutral-300" />
+                          <CameraMenuIcon className="h-4 w-4 text-neutral-200" />
                           <span>Camera</span>
                         </button>
 
@@ -3091,7 +3377,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                           }}
                           className="flex w-full min-h-[40px] items-center gap-2.5 rounded-xl px-3 py-2 text-xs text-neutral-200 hover:bg-neutral-800 cursor-pointer"
                         >
-                          <ImageIcon className="h-4 w-4 text-neutral-300" />
+                          <PhotosMenuIcon className="h-4 w-4 text-neutral-200" />
                           <span>Photo Gallery</span>
                         </button>
 
@@ -3105,7 +3391,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                           }}
                           className="flex w-full min-h-[40px] items-center gap-2.5 rounded-xl px-3 py-2 text-xs text-neutral-200 hover:bg-neutral-800 cursor-pointer"
                         >
-                          <FileUp className="h-4 w-4 text-neutral-300" />
+                          <FilesMenuIcon className="h-4 w-4 text-neutral-200" />
                           <span>File / Media Upload</span>
                         </button>
 
@@ -3119,7 +3405,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                           }}
                           className="flex w-full min-h-[40px] items-center gap-2.5 rounded-xl px-3 py-2 text-xs text-neutral-200 hover:bg-neutral-800 cursor-pointer"
                         >
-                          <Monitor className="h-4 w-4 text-neutral-300" />
+                          <ScreenNodeMenuIcon className="h-4 w-4 text-neutral-200" />
                           <span>Screen Capture</span>
                         </button>
 
@@ -3134,7 +3420,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                           }}
                           className="flex w-full min-h-[40px] items-center gap-2.5 rounded-xl px-3 py-2 text-xs text-neutral-200 hover:bg-neutral-800 cursor-pointer"
                         >
-                          <Sparkles className="h-4 w-4 text-neutral-300" />
+                          <GenerateImageMenuIcon className="h-4 w-4 text-neutral-200" />
                           <span>Generate Image</span>
                         </button>
 
@@ -3146,7 +3432,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                           className="flex w-full min-h-[40px] items-center justify-between rounded-xl px-3 py-2 text-xs text-neutral-200 hover:bg-neutral-800 cursor-pointer"
                         >
                           <span className="flex items-center gap-2.5">
-                            <Brain className="h-4 w-4 text-neutral-300" />
+                            <ThinkGaugeMenuIcon className="h-4 w-4 text-neutral-200" />
                             <span>Deep Thinking</span>
                           </span>
                           <span
@@ -3171,7 +3457,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                           className="flex w-full min-h-[40px] items-center justify-between rounded-xl px-3 py-2 text-xs text-neutral-200 hover:bg-neutral-800 disabled:opacity-60 cursor-pointer"
                         >
                           <span className="flex items-center gap-2.5">
-                            <Globe className="h-4 w-4 text-neutral-300" />
+                            <GlobeMenuIcon className="h-4 w-4 text-neutral-200" />
                             <span>Web Search</span>
                           </span>
                           <span

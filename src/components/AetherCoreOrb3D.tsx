@@ -271,7 +271,7 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
           : Math.min(window.devicePixelRatio || 1, initBudget.pixelRatioCap)
       );
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.24;
+      renderer.toneMappingExposure = 1.18;
     } catch {
       onModelStatusChange?.({
         loadedType: "procedural",
@@ -315,19 +315,22 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
     const camera = new THREE.PerspectiveCamera(42, initAspect, 0.1, 45);
     camera.position.set(...initPose.pos);
 
-    const keyLight = new THREE.DirectionalLight(0xe0f2fe, 2.1);
+    const hemiLight = new THREE.HemisphereLight(0xbfe8ff, 0x050b1f, 0.72);
+    scene.add(hemiLight);
+
+    const keyLight = new THREE.DirectionalLight(0xe0f2fe, 2.35);
     keyLight.position.set(2.8, 3.0, 3.2);
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0x38bdf8, 1.3);
+    const fillLight = new THREE.DirectionalLight(0x38bdf8, 1.4);
     fillLight.position.set(-2.8, 1.0, 2.2);
     scene.add(fillLight);
 
-    const rimLight = new THREE.DirectionalLight(0xa78bfa, 1.15);
+    const rimLight = new THREE.DirectionalLight(0x818cf8, 1.35);
     rimLight.position.set(0.2, -2.2, -2.8);
     scene.add(rimLight);
 
-    const coreLight = new THREE.PointLight(0x38bdf8, 3.2, 8.5);
+    const coreLight = new THREE.PointLight(0x38bdf8, 3.6, 9.5);
     coreLight.position.set(0, 0, 0);
     scene.add(coreLight);
 
@@ -347,8 +350,53 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
       depthWrite: false,
     });
     const coronaSprite = new THREE.Sprite(coronaSpriteMat);
-    coronaSprite.scale.set(1.18, 1.18, 1);
+    coronaSprite.scale.set(1.38, 1.38, 1);
     root.add(coronaSprite);
+
+    // Volumetric blue-white angular god-ray halo behind the core (single draw call, zero bloom cost)
+    const godRayMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      uniforms: {
+        uTime: { value: 0 },
+        uEnergy: { value: 0.45 },
+        uColor: { value: new THREE.Color(0x38bdf8) },
+        uCoreWhite: { value: new THREE.Color(0xf0f9ff) },
+        uOpacity: { value: 0.36 },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        varying vec2 vUv;
+        uniform float uTime;
+        uniform float uEnergy;
+        uniform vec3 uColor;
+        uniform vec3 uCoreWhite;
+        uniform float uOpacity;
+        void main() {
+          vec2 p = (vUv - 0.5) * 2.0;
+          float r = length(p);
+          if (r > 1.0) discard;
+          float ang = atan(p.y, p.x);
+          float raysA = pow(0.5 + 0.5 * sin(ang * 8.0 + uTime * 0.45), 3.0);
+          float raysB = pow(0.5 + 0.5 * cos(ang * 14.0 - uTime * 0.72), 4.0);
+          float radial = pow(1.0 - r, 2.35) * smoothstep(0.06, 0.24, r);
+          float centerBloom = exp(-r * r * 7.5);
+          float beam = radial * (0.28 + raysA * 0.48 + raysB * 0.36) * (0.75 + uEnergy * 0.55);
+          vec3 col = mix(uColor, uCoreWhite, clamp(centerBloom * 0.9 + raysB * 0.25, 0.0, 1.0));
+          gl_FragColor = vec4(col, clamp((beam + centerBloom * 0.32) * uOpacity, 0.0, 0.95));
+        }
+      `,
+    });
+    const godRayPlane = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 3.2), godRayMat);
+    root.add(godRayPlane);
 
     const nucleusMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
@@ -448,13 +496,15 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
                        + cos(vPos.x * 8.5 - uTime * 2.6)
                        + sin(vPos.z * 9.5 + uTime * 3.0);
           float swirlB = sin(vPos.x * 14.0 - uTime * 4.4) * cos(vPos.z * 13.0 + uTime * 3.6);
-          float plasmaBand = smoothstep(-0.95, 1.65, swirlA + swirlB * 0.55 + uEnergy * 0.7);
-          float centerHot = pow(abs(vNormal.z), 1.5);
-          float rim = pow(1.0 - abs(vNormal.z), 2.1);
-          vec3 baseCol = mix(uPrimaryColor * 0.75, uAccentColor * 1.15, smoothstep(-0.6, 0.8, swirlB) * 0.38);
-          vec3 col = mix(baseCol, uSecondaryColor * 1.38, clamp(centerHot * 0.65 + plasmaBand * 0.48, 0.0, 1.0));
-          col += mix(uSecondaryColor, uAccentColor, 0.25) * rim * (0.55 + uEnergy * 0.6);
-          float alpha = clamp((plasmaBand * 0.55 + rim * 0.65 + centerHot * 0.35) * uOpacity, 0.0, 1.0);
+          float fineArc = pow(0.5 + 0.5 * sin(vPos.y * 22.0 + vPos.x * 18.0 - uTime * 5.8), 6.0);
+          float plasmaBand = smoothstep(-0.92, 1.55, swirlA + swirlB * 0.58 + uEnergy * 0.72);
+          float centerHot = pow(abs(vNormal.z), 1.65);
+          float rim = pow(1.0 - abs(vNormal.z), 2.0);
+          vec3 deepSapphire = mix(vec3(0.02, 0.14, 0.42), uPrimaryColor * 0.85, 0.55);
+          vec3 baseCol = mix(deepSapphire, uAccentColor * 1.18, smoothstep(-0.6, 0.8, swirlB) * 0.42);
+          vec3 col = mix(baseCol, uSecondaryColor * 1.52, clamp(centerHot * 0.68 + plasmaBand * 0.44 + fineArc * 0.45, 0.0, 1.0));
+          col += mix(uSecondaryColor, uAccentColor, 0.22) * rim * (0.68 + uEnergy * 0.68);
+          float alpha = clamp((plasmaBand * 0.58 + rim * 0.7 + centerHot * 0.36 + fineArc * 0.35) * uOpacity, 0.0, 1.0);
           gl_FragColor = vec4(col, alpha);
         }
       `,
@@ -634,6 +684,64 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
     );
     containmentRingGroup.add(outerHaloRing);
     root.add(containmentRingGroup);
+
+    // 2B. Machined Dark-Titanium PBR Gimbal Containment Cage (catches RoomEnvironment reflections)
+    const gimbalGroup = new THREE.Group();
+    const titaniumMat = new THREE.MeshPhysicalMaterial({
+      color: 0x0f172a,
+      metalness: 0.92,
+      roughness: 0.22,
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.14,
+      anisotropy: 0.65,
+      emissive: 0x082f49,
+      emissiveIntensity: 0.28,
+      envMapIntensity: 1.45,
+    });
+    const emitterCoreMat = new THREE.MeshBasicMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0.95,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const cageGeo = new THREE.TorusGeometry(0.84, 0.015, 10, 48, Math.PI * 0.72);
+    const arcOffsets: Array<[number, number, number]> = [
+      [0.35, 0.0, 0.22],
+      [0.35, Math.PI, -0.22],
+      [Math.PI / 2 - 0.18, 0.4, 0.9],
+      [Math.PI / 2 - 0.18, Math.PI + 0.4, 0.9],
+    ];
+    for (let i = 0; i < arcOffsets.length; i++) {
+      const seg = new THREE.Mesh(cageGeo, titaniumMat);
+      seg.rotation.set(arcOffsets[i][0], arcOffsets[i][1], arcOffsets[i][2]);
+      gimbalGroup.add(seg);
+    }
+    const boltGeo = new THREE.BoxGeometry(0.055, 0.032, 0.042);
+    const tipGeo = new THREE.SphereGeometry(0.018, 10, 10);
+    for (let i = 0; i < 6; i++) {
+      const ang = (i / 6) * Math.PI * 2;
+      const bracket = new THREE.Group();
+      const body = new THREE.Mesh(boltGeo, titaniumMat);
+      body.position.set(Math.cos(ang) * 0.84, Math.sin(ang) * 0.84, 0);
+      body.rotation.z = ang;
+      bracket.add(body);
+      const tip = new THREE.Mesh(tipGeo, emitterCoreMat);
+      tip.position.set(Math.cos(ang) * 0.8, Math.sin(ang) * 0.8, 0);
+      bracket.add(tip);
+      gimbalGroup.add(bracket);
+    }
+    const latticeMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.22,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const latticeMesh = new THREE.Mesh(new THREE.IcosahedronGeometry(0.51, 1), latticeMat);
+    gimbalGroup.add(latticeMesh);
+    root.add(gimbalGroup);
 
     // Custom Core Upload Mount Group
     const customCoreGroup = new THREE.Group();
@@ -815,6 +923,20 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
         isBranch: false,
         parentIndex: i,
       });
+
+      // Dual-layer companion glow arc sharing the same geometry (zero extra vertex update cost)
+      if (i % 2 === 0) {
+        const haloMat = new THREE.LineBasicMaterial({
+          color: 0x0ea5e9,
+          transparent: true,
+          opacity: 0.42,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        });
+        const haloLine = new THREE.Line(geo, haloMat);
+        haloLine.scale.setScalar(1.03);
+        lightningGroup.add(haloLine);
+      }
 
       if (i % 2 === 0) {
         const branchPos = new Float32Array((radialSegments + 1) * 3);
@@ -1253,6 +1375,7 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
       particlesGroup.visible = budget.enableParticles;
       waveDiscMesh.visible = budget.enableOrbitalRings || budget.enableScanSweep;
       containmentRingGroup.visible = budget.enableOrbitalRings || budget.enableLightning;
+      gimbalGroup.visible = budget.enableOrbitalRings;
 
       orbitalGeo.setDrawRange(0, budget.orbitalParticleCount);
       ambientGeo.setDrawRange(0, budget.ambientParticleCount);
@@ -1400,10 +1523,28 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
       plasmaMat.uniforms.uSecondaryColor.value.copy(currentSecondary);
       plasmaMat.uniforms.uAccentColor.value.copy(accentBlend);
 
-      const coronaScale = (1.1 + smoothAmp * 0.28 + Math.sin(pulsePhase * 0.9) * 0.05) * activationLevel;
+      const coronaScale = (1.28 + smoothAmp * 0.3 + Math.sin(pulsePhase * 0.9) * 0.06) * activationLevel;
       coronaSprite.scale.set(coronaScale, coronaScale, 1);
       coronaSpriteMat.color.copy(currentSecondary);
-      coronaSpriteMat.opacity = (isDormant ? 0.42 : 0.94) * activationLevel;
+      coronaSpriteMat.opacity = (isDormant ? 0.42 : 0.96) * activationLevel;
+
+      godRayPlane.quaternion.copy(camera.quaternion);
+      godRayMat.uniforms.uTime.value = elapsed;
+      godRayMat.uniforms.uEnergy.value = energyLevel;
+      godRayMat.uniforms.uColor.value.copy(currentPrimary);
+      godRayMat.uniforms.uCoreWhite.value.copy(currentSecondary);
+      godRayMat.uniforms.uOpacity.value =
+        (isDormant ? 0.14 : 0.34 + smoothAmp * 0.24) * activationLevel;
+
+      gimbalGroup.rotation.y += delta * 0.22 * dampedRingSpeed;
+      gimbalGroup.rotation.x = Math.sin(elapsed * 0.32) * 0.22;
+      latticeMesh.rotation.y -= delta * 0.36 * dampedRingSpeed;
+      latticeMesh.rotation.z += delta * 0.18 * dampedRingSpeed;
+      latticeMat.color.copy(currentPrimary);
+      latticeMat.opacity = (isDormant ? 0.08 : 0.18 + smoothAmp * 0.18) * activationLevel;
+      emitterCoreMat.color.copy(currentSecondary);
+      titaniumMat.emissive.copy(currentAbyss).lerp(currentPrimary, 0.22);
+      titaniumMat.emissiveIntensity = (isDormant ? 0.12 : 0.34 + smoothAmp * 0.35) * activationLevel;
 
       innerFresnelShellMesh.scale.setScalar((breathing * 1.03 + smoothAmp * 0.06) * activationLevel);
       innerFresnelShellMesh.rotation.y -= delta * 0.28 * dampedRingSpeed;
@@ -1443,7 +1584,7 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
 
       customCoreGroup.rotation.y += delta * 0.4 * dampedRingSpeed;
       coreLight.color.copy(currentPrimary);
-      coreLight.intensity = (isDormant ? 1.1 : 2.9 + smoothAmp * 2.4) * activationLevel;
+      coreLight.intensity = (isDormant ? 1.25 : 3.4 + smoothAmp * 2.6) * activationLevel;
 
       // Multi-layered gyroscopic orbital rings with harmonic precession
       if (budget.enableOrbitalRings) {

@@ -62,7 +62,34 @@ import {
 } from "./utils/navigationHistory";
 import { createMemoryEntry, syncEntriesWithNotes } from "./architecture/memoryIntelligence";
 import { apiUrl } from "./utils/apiClient";
+import { resolveImageProviderForPrompt, setSelfEngineMode } from "./utils/selfEngineMode";
 import { performanceManager } from "./utils/performanceManager";
+import {
+  type AppDisplaySettings,
+  DEFAULT_DISPLAY_SETTINGS,
+  DISPLAY_SCALE_STEP,
+  HOLOGRAM_BRIGHTNESS_STEP,
+  applyAppDisplaySettings,
+  clampDisplayScale,
+  clampHologramBrightness,
+  loadDisplaySettings,
+  saveDisplaySettings,
+} from "./utils/displaySettings";
+import {
+  DEFAULT_CHATBOT_BG_OPACITY,
+  DEFAULT_CHATBOT_DISPLAY_LEVEL,
+  loadChatbotDisplayLevel,
+  loadChatbotOpacity,
+  saveChatbotDisplayLevel,
+  saveChatbotOpacity,
+} from "./utils/chatbotAppearance";
+import {
+  type AppCommand,
+  type AppCommandExecutionResult,
+  type CommandLang,
+  detectAddressedCompanion,
+  routeAppCommand,
+} from "./utils/appCommandRouter";
 import {
   AetherSafeBackupPayload,
   aetherFeedbackStore,
@@ -73,6 +100,7 @@ import {
   searchPersonalKnowledgeBase,
 } from "./architecture/aetherCapabilities";
 import {
+  DEFAULT_VOICE_SETTINGS,
   hydrateVoiceSettingsFromServer,
   loadVoiceSettings,
   saveVoiceSettings,
@@ -210,6 +238,31 @@ export default function App() {
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [dashboardSettingsOpen, setDashboardSettingsOpen] = useState(false);
   const [dashboardSettingsView, setDashboardSettingsView] = useState<"main" | "voice">("main");
+  const [shortChatbotOpenTick, setShortChatbotOpenTick] = useState(0);
+  const [shortChatbotCloseTick, setShortChatbotCloseTick] = useState(0);
+  const dashboardSettingsOpenRef = useRef(dashboardSettingsOpen);
+  dashboardSettingsOpenRef.current = dashboardSettingsOpen;
+  const dashboardSettingsViewRef = useRef(dashboardSettingsView);
+  dashboardSettingsViewRef.current = dashboardSettingsView;
+  const coreModeRef = useRef(coreMode);
+  coreModeRef.current = coreMode;
+  const workspaceTabRef = useRef(workspaceTab);
+  workspaceTabRef.current = workspaceTab;
+  const [displaySettings, setDisplaySettings] = useState<AppDisplaySettings>(() =>
+    loadDisplaySettings()
+  );
+  const displaySettingsRef = useRef(displaySettings);
+  displaySettingsRef.current = displaySettings;
+
+  useEffect(() => {
+    applyAppDisplaySettings(displaySettings);
+  }, [displaySettings]);
+
+  const handleUpdateDisplaySettings = useCallback((next: AppDisplaySettings) => {
+    const saved = saveDisplaySettings(next);
+    setDisplaySettings(saved);
+    displaySettingsRef.current = saved;
+  }, []);
 
   const openVoiceStudioInSettings = useCallback(() => {
     setDashboardSettingsView("voice");
@@ -473,6 +526,7 @@ export default function App() {
   interactionSettingsRef.current = interactionSettings;
   const activeCompanionRef = useRef(activeCompanion);
   activeCompanionRef.current = activeCompanion;
+  const clearAllConversationsRef = useRef<() => void>(() => {});
 
   // Ensure a guaranteed #dashboard base history entry exists so Android Back never exits accidentally
   useEffect(() => {
@@ -986,25 +1040,16 @@ export default function App() {
 
   const handleUpdateVoiceSettings = useCallback((next: VoiceSettingsState) => {
     const prev = voiceSettingsRef.current;
-    const aerisChoice: "lyra" | "sera" =
-      next.activeVoice === "sera"
-        ? "sera"
-        : next.activeVoice === "lyra"
-        ? "lyra"
-        : next.aerisVoice === "sera"
-        ? "sera"
-        : "lyra";
     const stamped: VoiceSettingsState = {
       ...next,
-      aetherVoice: "orion",
-      aerisVoice: aerisChoice,
+      activeVoice: "aeris",
+      aetherVoice: "aether",
+      aerisVoice: "lyra",
+      syncWithVisualMode: false,
       updatedAt: Date.now(),
     };
     const voiceChanged =
-      prev.activeVoice !== stamped.activeVoice ||
-      prev.aerisVoice !== stamped.aerisVoice ||
-      prev.provider !== stamped.provider ||
-      (!prev.muted && stamped.muted);
+      prev.provider !== stamped.provider || (!prev.muted && stamped.muted);
     if (voiceChanged && voiceAudioController.isPlaying()) {
       voiceAudioController.stop(false);
     } else if (prev.muted !== stamped.muted) {
@@ -1023,14 +1068,6 @@ export default function App() {
     setVoiceSettings(stamped);
     voiceSettingsRef.current = stamped;
     saveVoiceSettings(stamped);
-    if (stamped.syncWithVisualMode) {
-      const nextComp: AssistantCompanionId =
-        stamped.activeVoice === "aether" || stamped.activeVoice === "orion"
-          ? "aether"
-          : "aeris";
-      setActiveCompanion(nextComp);
-      setCoreMode(nextComp === "aeris" ? "hologram" : "core");
-    }
   }, []);
 
   const handleCoreModeChange = useCallback(
@@ -1039,30 +1076,6 @@ export default function App() {
       const nextComp: AssistantCompanionId =
         nextMode === "hologram" ? "aeris" : "aether";
       setActiveCompanion(nextComp);
-      const curVoice = voiceSettingsRef.current;
-      if (curVoice.syncWithVisualMode) {
-        const syncedVoice: VoiceSettingsState["activeVoice"] =
-          nextMode === "hologram"
-            ? curVoice.aerisVoice === "sera"
-              ? "sera"
-              : "lyra"
-            : "orion";
-        if (curVoice.activeVoice !== syncedVoice) {
-          if (voiceAudioController.isPlaying()) {
-            voiceAudioController.stop(false);
-          }
-          const updated: VoiceSettingsState = {
-            ...curVoice,
-            activeVoice: syncedVoice,
-            aetherVoice: "orion",
-            aerisVoice: curVoice.aerisVoice === "sera" ? "sera" : "lyra",
-            updatedAt: Date.now(),
-          };
-          setVoiceSettings(updated);
-          voiceSettingsRef.current = updated;
-          saveVoiceSettings(updated);
-        }
-      }
     },
     []
   );
@@ -1072,27 +1085,6 @@ export default function App() {
       setActiveCompanion(companion);
       const nextMode: CoreVisualMode = companion === "aeris" ? "hologram" : "core";
       setCoreMode(nextMode);
-      const curVoice = voiceSettingsRef.current;
-      if (curVoice.syncWithVisualMode) {
-        const syncedVoice: VoiceSettingsState["activeVoice"] =
-          companion === "aeris"
-            ? curVoice.aerisVoice === "sera"
-              ? "sera"
-              : "lyra"
-            : "orion";
-        if (curVoice.activeVoice !== syncedVoice) {
-          const updated: VoiceSettingsState = {
-            ...curVoice,
-            activeVoice: syncedVoice,
-            aetherVoice: "orion",
-            aerisVoice: curVoice.aerisVoice === "sera" ? "sera" : "lyra",
-            updatedAt: Date.now(),
-          };
-          setVoiceSettings(updated);
-          voiceSettingsRef.current = updated;
-          saveVoiceSettings(updated);
-        }
-      }
     },
     []
   );
@@ -1470,35 +1462,16 @@ export default function App() {
         navigateTo("dashboard");
         setInteractionSettings((prev) => ({ ...prev, preferredInterface: "hologram" }));
         pushNotification("Stage Focused", "AERIS hologram view is now active.", "voice");
-      } else if (cmd === "switch_voice" && rawText) {
-        const lowerRaw = rawText.toLowerCase();
-        const target: VoiceSettingsState["activeVoice"] =
-          /\b(itachi|orion|aether|atlas)\b/.test(lowerRaw)
-            ? "orion"
-            : /\b(hinata|sera)\b/.test(lowerRaw)
-            ? "sera"
-            : /\b(mikasa|lyra)\b/.test(lowerRaw)
-            ? "lyra"
-            : curVoice.aerisVoice === "sera"
-            ? "sera"
-            : "lyra";
-        const nextAerisVoice: "lyra" | "sera" =
-          target === "sera" ? "sera" : target === "lyra" ? "lyra" : curVoice.aerisVoice === "sera" ? "sera" : "lyra";
+      } else if (cmd === "switch_voice") {
         handleUpdateVoiceSettings({
           ...curVoice,
-          activeVoice: target,
-          aetherVoice: "orion",
-          aerisVoice: nextAerisVoice,
+          activeVoice: "aeris",
+          aetherVoice: "aether",
+          aerisVoice: "lyra",
         });
-        const label =
-          target === "orion"
-            ? "AETHER — Itachi-inspired"
-            : target === "sera"
-            ? "AERIS — Hinata-inspired"
-            : "AERIS — Mikasa-inspired";
         pushNotification(
-          "Voice Profile Switched",
-          `Active voice changed to ${label} and saved.`,
+          "Universal AI Voice Active",
+          "AETHER and AERIS now share one unified voice: Universal AI Voice (Sulafat).",
           "voice"
         );
       } else if (cmd === "switch_search") {
@@ -1545,6 +1518,1040 @@ export default function App() {
       handleUpdateVoiceSettings,
       navigateTo,
       pushNotification,
+    ]
+  );
+
+  const handleAppendCommandMessage = useCallback(
+    (userText: string, assistantText: string) => {
+      const targetId = activeConversationRef.current?.id;
+      if (!targetId) return;
+      const now = Date.now();
+      const entries: ChatMessage[] = [];
+      if (userText.trim()) {
+        entries.push({
+          id: createUniqueId("cmd-user"),
+          role: "user",
+          content: userText.trim(),
+          createdAt: now,
+        });
+      }
+      if (assistantText.trim()) {
+        entries.push({
+          id: createUniqueId("cmd-ai"),
+          role: "assistant",
+          content: assistantText.trim(),
+          activeProviderName: "AETHER App Control",
+          createdAt: now + 1,
+        });
+      }
+      if (entries.length === 0) return;
+      setConversations((prev) =>
+        prev.map((c) => {
+          if (c.id !== targetId) return c;
+          const nextTitle =
+            c.messages.length === 0 && userText.trim()
+              ? userText.trim().slice(0, 42)
+              : c.title;
+          return {
+            ...c,
+            title: nextTitle,
+            messages: [...c.messages, ...entries],
+            updatedAt: now,
+          };
+        })
+      );
+    },
+    []
+  );
+
+  const handleExecuteAppCommand = useCallback(
+    (
+      cmd: AppCommand,
+      lang: CommandLang,
+      localHandlers?: {
+        setDeepThinking?: (next: boolean) => void;
+      }
+    ): AppCommandExecutionResult => {
+      const msg = (en: string, hinglish: string, hi: string) =>
+        lang === "hi" ? hi : lang === "hinglish" ? hinglish : en;
+
+      const computeAdjusted = (
+        cur: number,
+        mode: "increase" | "decrease" | "set" | "reset",
+        step: number,
+        defVal: number,
+        rawVal: number | undefined,
+        min: number,
+        max: number,
+        isPercent = false
+      ) => {
+        if (mode === "reset") return defVal;
+        if (mode === "set" && typeof rawVal === "number" && Number.isFinite(rawVal)) {
+          const scaled = isPercent ? rawVal / 100 : rawVal > 2 && max <= 2 ? rawVal / 100 : rawVal;
+          return Math.min(max, Math.max(min, scaled));
+        }
+        const delta =
+          typeof rawVal === "number" && Number.isFinite(rawVal)
+            ? isPercent
+              ? rawVal / 100
+              : Math.min(step * 3, Math.max(step * 0.5, rawVal > 2 ? rawVal / 100 : rawVal))
+            : step;
+        return Math.min(max, Math.max(min, mode === "increase" ? cur + delta : cur - delta));
+      };
+
+      try {
+        switch (cmd.type) {
+          case "navigate": {
+            const targetTab = cmd.tab ?? "chat";
+            if (
+              cmd.target === "dashboard" &&
+              activePageRef.current === "dashboard" &&
+              !dashboardSettingsOpenRef.current
+            ) {
+              return {
+                ok: true,
+                status: "executed",
+                actionLabel: "Already Home",
+                message: msg(
+                  "You are already on the Home screen.",
+                  "Aap pehle se Home screen par hain.",
+                  "आप पहले से होम स्क्रीन पर हैं।"
+                ),
+              };
+            }
+            if (
+              cmd.target === "chatbot" &&
+              activePageRef.current === "chatbot" &&
+              workspaceTabRef.current === targetTab
+            ) {
+              const dupLabel = targetTab === "chat" ? "Full chatbot" : targetTab.toUpperCase();
+              return {
+                ok: true,
+                status: "executed",
+                actionLabel: `Already Open → ${dupLabel}`,
+                message: msg(
+                  `${dupLabel} is already open.`,
+                  `${dupLabel} pehle se open hai.`,
+                  `${dupLabel} पहले से खुला है।`
+                ),
+              };
+            }
+            navigateTo(cmd.target, targetTab);
+            const label =
+              cmd.target === "dashboard"
+                ? "Home"
+                : targetTab === "chat"
+                ? "Full Chatbot"
+                : targetTab.toUpperCase();
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: `Navigate → ${label}`,
+              message: msg(
+                `Opened ${label}.`,
+                `${label} khol diya.`,
+                `${label} खोल दिया गया है।`
+              ),
+            };
+          }
+          case "open_core": {
+            if (
+              activePageRef.current === "dashboard" &&
+              coreModeRef.current === "core" &&
+              displaySettingsRef.current.hologramVisible &&
+              !dashboardSettingsOpenRef.current
+            ) {
+              return {
+                ok: true,
+                status: "executed",
+                actionLabel: "AETHER Core",
+                message: msg(
+                  "AETHER Core is already open.",
+                  "AETHER Core pehle se open hai.",
+                  "AETHER Core पहले से खुला है।"
+                ),
+              };
+            }
+            handleChangeCompanion("aether");
+            if (!displaySettingsRef.current.hologramVisible) {
+              handleUpdateDisplaySettings({
+                ...displaySettingsRef.current,
+                hologramVisible: true,
+              });
+            }
+            navigateTo("dashboard");
+            setInteractionSettings((prev) => ({ ...prev, preferredInterface: "core" }));
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: "AETHER Core",
+              message: msg(
+                "AETHER Core is now open.",
+                "AETHER Core open kar diya.",
+                "AETHER Core खोल दिया गया है।"
+              ),
+            };
+          }
+          case "open_hologram": {
+            if (
+              activePageRef.current === "dashboard" &&
+              coreModeRef.current === "hologram" &&
+              displaySettingsRef.current.hologramVisible &&
+              !dashboardSettingsOpenRef.current
+            ) {
+              return {
+                ok: true,
+                status: "executed",
+                actionLabel: "AERIS Hologram",
+                message: msg(
+                  "AERIS Hologram is already open.",
+                  "AERIS Hologram pehle se open hai.",
+                  "AERIS होलोग्राम पहले से खुला है।"
+                ),
+              };
+            }
+            handleChangeCompanion("aeris");
+            if (!displaySettingsRef.current.hologramVisible) {
+              handleUpdateDisplaySettings({
+                ...displaySettingsRef.current,
+                hologramVisible: true,
+              });
+            }
+            navigateTo("dashboard");
+            setInteractionSettings((prev) => ({ ...prev, preferredInterface: "hologram" }));
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: "AERIS Hologram",
+              message: msg(
+                "AERIS Hologram is now open.",
+                "AERIS Hologram open kar diya.",
+                "AERIS होलोग्राम खोल दिया गया है।"
+              ),
+            };
+          }
+          case "open_settings": {
+            if (
+              activePageRef.current === "dashboard" &&
+              dashboardSettingsOpenRef.current &&
+              dashboardSettingsViewRef.current === "main"
+            ) {
+              return {
+                ok: true,
+                status: "executed",
+                actionLabel: "Settings",
+                message: msg(
+                  "Settings is already open.",
+                  "Settings pehle se open hai.",
+                  "सेटिंग्स पहले से खुली हैं।"
+                ),
+              };
+            }
+            setDashboardSettingsView("main");
+            setDashboardSettingsOpen(true);
+            setActivePage("dashboard");
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: "Settings",
+              message: msg(
+                "Settings opened.",
+                "Settings khol di.",
+                "सेटिंग्स खोल दी गई हैं।"
+              ),
+            };
+          }
+          case "close_settings": {
+            if (!dashboardSettingsOpenRef.current) {
+              return {
+                ok: true,
+                status: "executed",
+                actionLabel: "Close Settings",
+                message: msg(
+                  "Settings is already closed.",
+                  "Settings pehle se band hai.",
+                  "सेटिंग्स पहले से बंद हैं।"
+                ),
+              };
+            }
+            setDashboardSettingsOpen(false);
+            setDashboardSettingsView("main");
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: "Close Settings",
+              message: msg(
+                "Settings closed.",
+                "Settings band kar di.",
+                "सेटिंग्स बंद कर दी गई हैं।"
+              ),
+            };
+          }
+          case "open_voice_studio": {
+            if (
+              activePageRef.current === "dashboard" &&
+              dashboardSettingsOpenRef.current &&
+              dashboardSettingsViewRef.current === "voice"
+            ) {
+              return {
+                ok: true,
+                status: "executed",
+                actionLabel: "Voice Studio",
+                message: msg(
+                  "Voice Studio is already open.",
+                  "Voice Studio pehle se open hai.",
+                  "वॉइस स्टूडियो पहले से खुला है।"
+                ),
+              };
+            }
+            openVoiceStudioInSettings();
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: "Voice Studio",
+              message: msg(
+                "Voice Studio opened.",
+                "Voice Studio open kar diya.",
+                "वॉइस स्टूडियो खोल दिया गया है।"
+              ),
+            };
+          }
+          case "open_short_chatbot": {
+            navigateTo("dashboard");
+            setShortChatbotOpenTick((t) => t + 1);
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: "Short Chatbot",
+              message: msg(
+                "Short chatbot opened on the home screen.",
+                "Home screen par short chatbot open kar diya.",
+                "होम स्क्रीन पर शॉर्ट चैटबॉट खोल दिया गया है।"
+              ),
+            };
+          }
+          case "open_full_chatbot": {
+            if (
+              activePageRef.current === "chatbot" &&
+              workspaceTabRef.current === "chat"
+            ) {
+              return {
+                ok: true,
+                status: "executed",
+                actionLabel: "Full Chatbot",
+                message: msg(
+                  "Full chatbot is already open.",
+                  "Full chatbot pehle se open hai.",
+                  "फुल चैटबॉट पहले से खुला है।"
+                ),
+              };
+            }
+            navigateTo("chatbot", "chat");
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: "Full Chatbot",
+              message: msg(
+                "Full chatbot opened.",
+                "Full chatbot open kar diya.",
+                "फुल चैटबॉट खोल दिया गया है।"
+              ),
+            };
+          }
+          case "close_chatbot": {
+            if (activePageRef.current === "chatbot") {
+              navigateTo("dashboard");
+              return {
+                ok: true,
+                status: "executed",
+                actionLabel: "Close Chatbot",
+                message: msg(
+                  "Chatbot closed. Returned to Home.",
+                  "Chatbot band kar diya. Home par aa gaye.",
+                  "चैटबॉट बंद कर दिया गया है। होम स्क्रीन पर वापस आ गए।"
+                ),
+              };
+            }
+            setShortChatbotCloseTick((t) => t + 1);
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: "Close Short Chatbot",
+              message: msg(
+                "Short chatbot closed.",
+                "Short chatbot band kar diya.",
+                "शॉर्ट चैटबॉट बंद कर दिया गया है।"
+              ),
+            };
+          }
+          case "new_chat": {
+            handleNewConversation();
+            navigateTo("chatbot", "chat");
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: "New Chat",
+              message: msg(
+                "Started a new chat.",
+                "Nayi chat start kar di.",
+                "नई चैट शुरू कर दी गई है।"
+              ),
+            };
+          }
+          case "set_sidebar": {
+            setChatbotSidebarOpen(cmd.open);
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: cmd.open ? "Open Sidebar" : "Close Sidebar",
+              message: cmd.open
+                ? msg("Sidebar opened.", "Sidebar khol diya.", "साइडबार खोल दिया गया है।")
+                : msg("Sidebar closed.", "Sidebar band kar diya.", "साइडबार बंद कर दिया गया है।"),
+            };
+          }
+          case "set_theme": {
+            const cur = displaySettingsRef.current;
+            const nextTheme =
+              cmd.theme === "toggle"
+                ? cur.theme === "dark"
+                  ? "light"
+                  : "dark"
+                : cmd.theme;
+            handleUpdateDisplaySettings({ ...cur, theme: nextTheme });
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: nextTheme === "dark" ? "Dark Mode" : "Light Mode",
+              message:
+                nextTheme === "dark"
+                  ? msg("Dark mode enabled.", "Dark mode enable kar diya.", "डार्क मोड चालू कर दिया गया है।")
+                  : msg("Light mode enabled.", "Light mode enable kar diya.", "लाइट मोड चालू कर दिया गया है।"),
+            };
+          }
+          case "display_scale": {
+            const cur = displaySettingsRef.current;
+            const nextScale = clampDisplayScale(
+              computeAdjusted(
+                cur.displayScale,
+                cmd.mode,
+                DISPLAY_SCALE_STEP,
+                DEFAULT_DISPLAY_SETTINGS.displayScale,
+                cmd.value,
+                0.85,
+                1.3,
+                true
+              )
+            );
+            handleUpdateDisplaySettings({ ...cur, displayScale: nextScale });
+            const pct = Math.round(nextScale * 100);
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: `Display Size ${pct}%`,
+              message: msg(
+                `Display size set to ${pct}%.`,
+                `Display size ${pct}% kar diya.`,
+                `डिस्प्ले साइज ${pct}% कर दिया गया है।`
+              ),
+            };
+          }
+          case "hologram_brightness": {
+            const cur = displaySettingsRef.current;
+            const nextBrightness = clampHologramBrightness(
+              computeAdjusted(
+                cur.hologramBrightness,
+                cmd.mode,
+                HOLOGRAM_BRIGHTNESS_STEP,
+                DEFAULT_DISPLAY_SETTINGS.hologramBrightness,
+                cmd.value,
+                0.4,
+                1.6,
+                true
+              )
+            );
+            handleUpdateDisplaySettings({
+              ...cur,
+              hologramBrightness: nextBrightness,
+            });
+            const pct = Math.round(nextBrightness * 100);
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: `Brightness ${pct}%`,
+              message: msg(
+                `Hologram brightness set to ${pct}%.`,
+                `Hologram brightness ${pct}% kar di.`,
+                `होलोग्राम ब्राइटनेस ${pct}% कर दी गई है।`
+              ),
+            };
+          }
+          case "hologram_visibility": {
+            const cur = displaySettingsRef.current;
+            const nextVisible =
+              cmd.visible === "toggle" ? !cur.hologramVisible : cmd.visible;
+            handleUpdateDisplaySettings({ ...cur, hologramVisible: nextVisible });
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: nextVisible ? "Show Hologram" : "Hide Hologram",
+              message: nextVisible
+                ? msg("Hologram is now visible.", "Hologram dikha diya.", "होलोग्राम अब दिख रहा है।")
+                : msg(
+                    "Hologram hidden. Say 'Hologram show karo' anytime to bring it back.",
+                    "Hologram hide kar diya. Wapas laane ke liye 'Hologram show karo' bolna.",
+                    "होलोग्राम छुपा दिया गया है। वापस लाने के लिए 'होलोग्राम दिखाओ' बोलें।"
+                  ),
+            };
+          }
+          case "chatbot_display_size": {
+            const cur = loadChatbotDisplayLevel();
+            const next =
+              cmd.mode === "reset"
+                ? DEFAULT_CHATBOT_DISPLAY_LEVEL
+                : cmd.mode === "set" && typeof cmd.value === "number"
+                ? cmd.value
+                : cmd.mode === "increase"
+                ? cur + (cmd.value ?? 20)
+                : cur - (cmd.value ?? 20);
+            const saved = saveChatbotDisplayLevel(next);
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: `Chatbot Size ${saved}%`,
+              message: msg(
+                `Chatbot display size set to ${saved}%.`,
+                `Chatbot display size ${saved}% kar diya.`,
+                `चैटबॉट डिस्प्ले साइज ${saved}% कर दिया गया है।`
+              ),
+            };
+          }
+          case "chatbot_opacity": {
+            const cur = loadChatbotOpacity();
+            const next =
+              cmd.mode === "reset"
+                ? DEFAULT_CHATBOT_BG_OPACITY
+                : cmd.mode === "set" && typeof cmd.value === "number"
+                ? cmd.value
+                : cmd.mode === "increase"
+                ? cur + (cmd.value ?? 15)
+                : cur - (cmd.value ?? 15);
+            const saved = saveChatbotOpacity(next);
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: `Opacity ${saved}%`,
+              message: msg(
+                `Chatbot background opacity set to ${saved}%.`,
+                `Chatbot opacity ${saved}% kar di.`,
+                `चैटबॉट ओपेसिटी ${saved}% कर दी गई है।`
+              ),
+            };
+          }
+          case "set_fullscreen": {
+            const want =
+              cmd.enabled === "toggle" ? !isFullScreen : cmd.enabled;
+            if (want !== isFullScreen) {
+              void handleToggleFullScreen();
+            }
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: want ? "Fullscreen ON" : "Fullscreen OFF",
+              message: want
+                ? msg("Fullscreen enabled.", "Fullscreen on kar diya.", "फुल स्क्रीन चालू कर दिया गया है।")
+                : msg("Exited fullscreen.", "Fullscreen band kar diya.", "फुल स्क्रीन बंद कर दिया गया है।"),
+            };
+          }
+          case "set_animation_quality": {
+            handleUpdateAnimationSettings({
+              ...animationSettings,
+              quality: cmd.quality,
+            });
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: `Quality: ${cmd.quality}`,
+              message: msg(
+                `3D quality set to ${cmd.quality}.`,
+                `3D quality ${cmd.quality} kar di.`,
+                `3D क्वालिटी ${cmd.quality} कर दी गई है।`
+              ),
+            };
+          }
+          case "set_animation_effect": {
+            handleUpdateAnimationSettings({
+              ...animationSettings,
+              effects: {
+                ...animationSettings.effects,
+                [cmd.effect]: cmd.enabled,
+              },
+            });
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: `${cmd.effect}: ${cmd.enabled ? "ON" : "OFF"}`,
+              message: msg(
+                `${cmd.effect} turned ${cmd.enabled ? "on" : "off"}.`,
+                `${cmd.effect} ${cmd.enabled ? "on" : "off"} kar diya.`,
+                `${cmd.effect} को ${cmd.enabled ? "चालू" : "बंद"} कर दिया गया है।`
+              ),
+            };
+          }
+          case "spatial_command": {
+            handleAerisVoiceCommand(cmd.command);
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: cmd.command.replace(/_/g, " "),
+              message: msg(
+                `Executed "${cmd.command.replace(/_/g, " ")}".`,
+                `"${cmd.command.replace(/_/g, " ")}" execute kar diya.`,
+                `"${cmd.command.replace(/_/g, " ")}" पूरा कर दिया गया है।`
+              ),
+            };
+          }
+          case "set_muted": {
+            handleUpdateVoiceSettings({
+              ...voiceSettingsRef.current,
+              muted: cmd.muted,
+            });
+            if (cmd.muted) handleInterruptSpeech();
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: cmd.muted ? "Voice Muted" : "Voice Unmuted",
+              message: cmd.muted
+                ? msg("Voice muted.", "Voice mute kar di.", "आवाज़ म्यूट कर दी गई है।")
+                : msg("Voice unmuted.", "Voice unmute kar di.", "आवाज़ अनम्यूट कर दी गई है।"),
+            };
+          }
+          case "set_auto_speak": {
+            handleUpdateVoiceSettings({
+              ...voiceSettingsRef.current,
+              autoSpeakReplies: cmd.enabled,
+              muted: cmd.enabled ? false : voiceSettingsRef.current.muted,
+            });
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: `Auto-Speak ${cmd.enabled ? "ON" : "OFF"}`,
+              message: msg(
+                `Auto-speak turned ${cmd.enabled ? "on" : "off"}.`,
+                `Auto-speak ${cmd.enabled ? "on" : "off"} kar diya.`,
+                `ऑटो-स्पीक ${cmd.enabled ? "चालू" : "बंद"} कर दिया गया है।`
+              ),
+            };
+          }
+          case "set_streaming_tts": {
+            handleUpdateVoiceSettings({
+              ...voiceSettingsRef.current,
+              streamingTts: cmd.enabled,
+            });
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: `Streaming TTS ${cmd.enabled ? "ON" : "OFF"}`,
+              message: msg(
+                `Streaming TTS turned ${cmd.enabled ? "on" : "off"}.`,
+                `Streaming TTS ${cmd.enabled ? "on" : "off"} kar diya.`,
+                `स्ट्रीमिग TTS ${cmd.enabled ? "चालू" : "बंद"} कर दिया गया है।`
+              ),
+            };
+          }
+          case "voice_speed": {
+            const cur = voiceSettingsRef.current;
+            const prof = getActiveVoiceProfile(cur);
+            const nextSpeed = Number(
+              computeAdjusted(prof.speed, cmd.mode, 0.1, 1.0, cmd.value, 0.7, 1.4, false).toFixed(2)
+            );
+            handleUpdateVoiceSettings({
+              ...cur,
+              profiles: {
+                ...cur.profiles,
+                aeris: { ...cur.profiles.aeris, speed: nextSpeed },
+                aether: { ...cur.profiles.aether, speed: nextSpeed },
+              },
+            });
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: `Voice Speed ${nextSpeed}x`,
+              message: msg(
+                `Voice speed set to ${nextSpeed}x.`,
+                `Voice speed ${nextSpeed}x kar di.`,
+                `आवाज़ की गति ${nextSpeed}x कर दी गई है।`
+              ),
+            };
+          }
+          case "voice_pitch": {
+            const cur = voiceSettingsRef.current;
+            const prof = getActiveVoiceProfile(cur);
+            const nextPitch = Number(
+              computeAdjusted(prof.pitch, cmd.mode, 0.1, 1.0, cmd.value, 0.7, 1.3, false).toFixed(2)
+            );
+            handleUpdateVoiceSettings({
+              ...cur,
+              profiles: {
+                ...cur.profiles,
+                aeris: { ...cur.profiles.aeris, pitch: nextPitch },
+                aether: { ...cur.profiles.aether, pitch: nextPitch },
+              },
+            });
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: `Voice Pitch ${nextPitch}`,
+              message: msg(
+                `Voice pitch set to ${nextPitch}.`,
+                `Voice pitch ${nextPitch} kar di.`,
+                `आवाज़ की पिच ${nextPitch} कर दी गई है।`
+              ),
+            };
+          }
+          case "voice_volume": {
+            const cur = voiceSettingsRef.current;
+            const prof = getActiveVoiceProfile(cur);
+            const nextVol = Number(
+              computeAdjusted(prof.volume, cmd.mode, 0.15, 0.9, cmd.value, 0, 1, true).toFixed(2)
+            );
+            handleUpdateVoiceSettings({
+              ...cur,
+              muted: nextVol === 0 ? true : false,
+              profiles: {
+                ...cur.profiles,
+                aeris: { ...cur.profiles.aeris, volume: nextVol },
+                aether: { ...cur.profiles.aether, volume: nextVol },
+              },
+            });
+            const pct = Math.round(nextVol * 100);
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: `Volume ${pct}%`,
+              message: msg(
+                `Voice volume set to ${pct}%.`,
+                `Voice volume ${pct}% kar diya.`,
+                `आवाज़ का वॉल्यूम ${pct}% कर दिया गया है।`
+              ),
+            };
+          }
+          case "set_voice_language": {
+            const cur = voiceSettingsRef.current;
+            handleUpdateVoiceSettings({
+              ...cur,
+              profiles: {
+                ...cur.profiles,
+                aeris: { ...cur.profiles.aeris, language: cmd.language },
+                aether: { ...cur.profiles.aether, language: cmd.language },
+              },
+            });
+            handleUpdateUserProfile({
+              ...userProfileRef.current,
+              preferredLanguage: cmd.language,
+            });
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: `Language: ${cmd.language}`,
+              message: msg(
+                `Language switched to ${cmd.language}.`,
+                `Language ${cmd.language} par set kar di.`,
+                `भाषा ${cmd.language} पर सेट कर दी गई है।`
+              ),
+            };
+          }
+          case "set_voice_provider": {
+            handleUpdateVoiceSettings({
+              ...voiceSettingsRef.current,
+              provider: cmd.provider,
+            });
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: `Voice Engine: ${cmd.provider}`,
+              message: msg(
+                `Voice engine set to ${cmd.provider}.`,
+                `Voice engine ${cmd.provider} kar diya.`,
+                `वॉइस इंजन ${cmd.provider} सेट कर दिया गया है।`
+              ),
+            };
+          }
+          case "interrupt_speech": {
+            handleInterruptSpeech();
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: "Stopped Speaking",
+              message: msg("Stopped speaking.", "Bolna rok diya.", "बोलना रोक दिया गया है।"),
+            };
+          }
+          case "set_engine_mode": {
+            setSelfEngineMode(cmd.mode, true);
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: `Engine Mode: ${cmd.mode}`,
+              message: msg(
+                `AI engine mode set to ${cmd.mode}.`,
+                `AI engine mode ${cmd.mode} kar diya.`,
+                `AI इंजन मोड ${cmd.mode} कर दिया गया है।`
+              ),
+            };
+          }
+          case "set_web_search": {
+            handleToggleWebSearch(cmd.enabled);
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: `Web Search ${cmd.enabled ? "ON" : "OFF"}`,
+              message: msg(
+                `Web search turned ${cmd.enabled ? "on" : "off"}.`,
+                `Web search ${cmd.enabled ? "on" : "off"} kar diya.`,
+                `वेब सर्च ${cmd.enabled ? "चालू" : "बंद"} कर दिया गया है।`
+              ),
+            };
+          }
+          case "set_deep_thinking": {
+            if (!localHandlers?.setDeepThinking) {
+              return {
+                ok: false,
+                status: "unsupported",
+                message: msg(
+                  "Deep thinking toggle is only available inside the chat view.",
+                  "Deep thinking toggle abhi chat screen par available hai.",
+                  "डीप थिंकिंग टॉगल केवल चैट स्क्रीन पर उपलब्ध है।"
+                ),
+              };
+            }
+            localHandlers.setDeepThinking(cmd.enabled);
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: `Deep Thinking ${cmd.enabled ? "ON" : "OFF"}`,
+              message: msg(
+                `Deep thinking turned ${cmd.enabled ? "on" : "off"}.`,
+                `Deep thinking ${cmd.enabled ? "on" : "off"} kar di.`,
+                `डीप थिंकिंग ${cmd.enabled ? "चालू" : "बंद"} कर दी गई है।`
+              ),
+            };
+          }
+          case "set_comm_mode": {
+            const cur = interactionSettingsRef.current;
+            handleUpdateInteractionSettings({
+              ...cur,
+              communicationMode: cmd.mode,
+              voiceResponseMode: cmd.mode === "text" ? "text_only" : "auto_speak",
+              continuousVoiceConversation: cmd.mode === "voice",
+              micMode: cmd.mode === "voice" ? "continuous" : cur.micMode,
+            });
+            handleUpdateVoiceSettings({
+              ...voiceSettingsRef.current,
+              muted: cmd.mode === "text",
+              autoSpeakReplies: cmd.mode !== "text",
+            });
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: `Mode: ${cmd.mode}`,
+              message: msg(
+                `Communication mode set to ${cmd.mode}.`,
+                `Communication mode ${cmd.mode} kar diya.`,
+                `कम्युनिकेशन मोड ${cmd.mode} सेट कर दिया गया है।`
+              ),
+            };
+          }
+          case "set_mic_mode": {
+            handleUpdateInteractionSettings({
+              ...interactionSettingsRef.current,
+              micMode: cmd.mode,
+            });
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: `Mic: ${cmd.mode}`,
+              message: msg(
+                `Mic mode set to ${cmd.mode}.`,
+                `Mic mode ${cmd.mode} kar diya.`,
+                `माइक मोड ${cmd.mode} सेट कर दिया गया है।`
+              ),
+            };
+          }
+          case "set_paused": {
+            handleUpdateInteractionSettings({
+              ...interactionSettingsRef.current,
+              paused: cmd.paused,
+            });
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: cmd.paused ? "Paused" : "Resumed",
+              message: cmd.paused
+                ? msg("Assistant paused.", "Assistant pause kar diya.", "असिस्टेंट को पॉज़ कर दिया गया है।")
+                : msg("Assistant resumed.", "Assistant resume kar diya.", "असिस्टेंट फिर से शुरू हो गया है।"),
+            };
+          }
+          case "clear_all_chats": {
+            clearAllConversationsRef.current();
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: "Cleared Chats",
+              message: msg(
+                "All unlocked chat history cleared.",
+                "Saari unlocked chat history clear kar di.",
+                "सभी अनलॉक की गई चैट हिस्ट्री हटा दी गई है।"
+              ),
+            };
+          }
+          case "clear_tasks": {
+            handleClearTasks();
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: "Cleared Tasks",
+              message: msg("All tasks deleted.", "Saare tasks delete kar diye.", "सभी टास्क हटा दिए गए हैं।"),
+            };
+          }
+          case "reset_voice_settings": {
+            handleUpdateVoiceSettings({ ...DEFAULT_VOICE_SETTINGS });
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: "Voice Settings Reset",
+              message: msg(
+                "Voice Studio settings reset to defaults.",
+                "Voice Studio settings default par reset kar di.",
+                "वॉइस स्टूडियो सेटिंग्स रीसेट कर दी गई हैं।"
+              ),
+            };
+          }
+          case "reset_display_settings": {
+            handleUpdateDisplaySettings({ ...DEFAULT_DISPLAY_SETTINGS });
+            saveChatbotDisplayLevel(DEFAULT_CHATBOT_DISPLAY_LEVEL);
+            saveChatbotOpacity(DEFAULT_CHATBOT_BG_OPACITY);
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: "Display Settings Reset",
+              message: msg(
+                "Display settings reset to defaults.",
+                "Display settings default par reset kar di.",
+                "डिस्प्ले सेटिंग्स रीसेट कर दी गई हैं।"
+              ),
+            };
+          }
+          case "reset_all_settings": {
+            handleUpdateDisplaySettings({ ...DEFAULT_DISPLAY_SETTINGS });
+            saveChatbotDisplayLevel(DEFAULT_CHATBOT_DISPLAY_LEVEL);
+            saveChatbotOpacity(DEFAULT_CHATBOT_BG_OPACITY);
+            handleUpdateVoiceSettings({ ...DEFAULT_VOICE_SETTINGS });
+            handleUpdateAnimationSettings({ ...DEFAULT_ANIMATION_SETTINGS });
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: "Settings Reset",
+              message: msg(
+                "Display, voice, and animation settings reset to defaults.",
+                "Display, voice aur animation settings default par reset kar di.",
+                "डिस्प्ले, वॉइस और एनिमेशन सेटिंग्स रीसेट कर दी गई हैं।"
+              ),
+            };
+          }
+          case "sign_out": {
+            if (!firebaseUser) {
+              return {
+                ok: false,
+                status: "failed",
+                message: msg(
+                  "You are not currently signed in.",
+                  "Aap abhi sign in nahi hain.",
+                  "आप अभी साइन इन नहीं हैं।"
+                ),
+              };
+            }
+            void handleSignOutGoogle();
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: "Sign Out",
+              message: msg("Signing out.", "Sign out kar raha hoon.", "साइन आउट किया जा रहा है।"),
+            };
+          }
+          case "clear_cloud_backup": {
+            if (!firebaseUser) {
+              return {
+                ok: false,
+                status: "failed",
+                message: msg(
+                  "Sign in first to manage cloud backups.",
+                  "Cloud backup delete karne ke liye pehle sign in karein.",
+                  "क्लाउड बैकअप हटाने के लिए पहले साइन इन करें।"
+                ),
+              };
+            }
+            void handleClearCloudBackup();
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: "Cloud Backup Cleared",
+              message: msg(
+                "Cloud backup deletion requested.",
+                "Cloud backup delete karne ki request bhej di.",
+                "क्लाउड बैकअप हटाने का अनुरोध भेज दिया गया है।"
+              ),
+            };
+          }
+          case "external_action_blocked": {
+            navigateTo("chatbot", cmd.actionLabel.includes("Delete") ? "library" : "integrations");
+            return {
+              ok: true,
+              status: "executed",
+              actionLabel: cmd.actionLabel,
+              message: msg(
+                cmd.actionLabel.includes("Delete")
+                  ? "Opened Library so you can safely select what to delete."
+                  : "Opened Integrations — external messages cannot be sent silently from chat.",
+                cmd.actionLabel.includes("Delete")
+                  ? "Library khol di — wahan se safely select karke delete karein."
+                  : "Integrations khol diya — bahar message bina bridge ke seedha nahi bheja ja sakta.",
+                cmd.actionLabel.includes("Delete")
+                  ? "लाइब्रेरी खोल दी गई है — वहाँ से सुरक्षित रूप से चुनकर हटाएँ।"
+                  : "इंटीग्रेशन खोल दिया गया है — बाहरी संदेश सीधे यहाँ से नहीं भेजे जा सकते।"
+              ),
+            };
+          }
+        }
+      } catch (err) {
+        return {
+          ok: false,
+          status: "failed",
+          message: msg(
+            `Could not complete that action: ${err instanceof Error ? err.message : "unknown error"}.`,
+            `Action poora nahi ho saka: ${err instanceof Error ? err.message : "unknown error"}.`,
+            `यह क्रिया पूरी नहीं हो सकी: ${err instanceof Error ? err.message : "अज्ञात त्रुटि"}।`
+          ),
+        };
+      }
+    },
+    [
+      animationSettings,
+      firebaseUser,
+      handleAerisVoiceCommand,
+      handleChangeCompanion,
+      handleClearCloudBackup,
+      handleClearTasks,
+      handleInterruptSpeech,
+      handleSignOutGoogle,
+      handleToggleFullScreen,
+      handleToggleWebSearch,
+      handleUpdateAnimationSettings,
+      handleUpdateDisplaySettings,
+      handleUpdateInteractionSettings,
+      handleUpdateUserProfile,
+      handleUpdateVoiceSettings,
+      isFullScreen,
+      navigateTo,
+      openVoiceStudioInSettings,
     ]
   );
 
@@ -2408,10 +3415,16 @@ export default function App() {
 
       setActivity("thinking");
       try {
+        const imgProvider = resolveImageProviderForPrompt(prompt);
         const resp = await fetch(apiUrl("/api/images/generate"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ prompt, aspectRatio: "1:1" }),
+          body: JSON.stringify({
+            prompt,
+            aspectRatio: "1:1",
+            preferredProvider: imgProvider,
+            engine: imgProvider === "procedural-image" ? "procedural" : "auto",
+          }),
         });
         const data = (await resp.json()) as {
           dataUrl?: string;
@@ -2682,6 +3695,7 @@ export default function App() {
       return [fresh];
     });
   };
+  clearAllConversationsRef.current = handleClearAllConversations;
 
   // Hydrate & sync unified conversation session across Search Bar <-> AERIS Hologram <-> AETHER Core Orb
   useEffect(() => {
@@ -2831,6 +3845,27 @@ export default function App() {
         handleUpdateInteractionSettings({ ...curInteraction, paused: false });
       }
 
+      // Unified natural-language app control across Core, Hologram & Floating Widget
+      const routed = routeAppCommand(clean);
+      if (routed.kind === "clarify") {
+        handleAppendCommandMessage(clean, routed.question);
+        inFlightConvsRef.current.delete(conv.id);
+        return routed.question;
+      }
+      if (routed.kind === "command") {
+        if (routed.requiresConfirmation && routed.confirmPrompt) {
+          handleAppendCommandMessage(clean, routed.confirmPrompt);
+          inFlightConvsRef.current.delete(conv.id);
+          return routed.confirmPrompt;
+        }
+        const res = handleExecuteAppCommand(routed.command, routed.lang);
+        if (routed.command.type !== "close_chatbot") {
+          handleAppendCommandMessage(clean, res.message);
+        }
+        inFlightConvsRef.current.delete(conv.id);
+        return res.message;
+      }
+
       const langSwitch = parseLanguageSwitchCommand(clean);
       if (langSwitch) {
         const latestVoice = voiceSettingsRef.current;
@@ -2883,6 +3918,17 @@ export default function App() {
             muted: false,
             streamingTts: updatedVoice.streamingTts,
             onAmplitude: setSpeechAmplitude,
+            onProviderUsed: (label) => {
+              if (/fallback|browser-speech/i.test(label)) {
+                console.info(`[Voice] App language switch active engine: ${label}`);
+              }
+            },
+            onWarning: (msg) => {
+              console.warn(`[Voice] App language switch fallback: ${msg}`);
+            },
+            onError: (msg) => {
+              console.warn(`[Voice] App language switch error: ${msg}`);
+            },
             onDone: () => {
               setSpeechAmplitude(0);
               setActivity("idle");
@@ -2954,6 +4000,11 @@ export default function App() {
         )
       );
 
+      const addressed = detectAddressedCompanion(clean);
+      if (addressed) {
+        handleChangeCompanion(addressed);
+      }
+
       const finalReply = await streamIntoConversation(
         conv.id,
         nextHistory,
@@ -2978,6 +4029,17 @@ export default function App() {
           muted: false,
           streamingTts: latestVoice.streamingTts,
           onAmplitude: setSpeechAmplitude,
+          onProviderUsed: (label) => {
+            if (/fallback|browser-speech/i.test(label)) {
+              console.info(`[Voice] App auto-speak active engine: ${label}`);
+            }
+          },
+          onWarning: (msg) => {
+            console.warn(`[Voice] App auto-speak fallback: ${msg}`);
+          },
+          onError: (msg) => {
+            console.warn(`[Voice] App auto-speak error: ${msg}`);
+          },
           onDone: () => {
             setSpeechAmplitude(0);
             setActivity("idle");
@@ -2988,6 +4050,9 @@ export default function App() {
       return finalReply;
     },
     [
+      handleAppendCommandMessage,
+      handleChangeCompanion,
+      handleExecuteAppCommand,
       handleUpdateInteractionSettings,
       handleUpdateMemoryPrefs,
       handleUpdateVoiceSettings,
@@ -3196,6 +4261,10 @@ export default function App() {
             onClearConversation={() => handleNewConversation()}
             preferredLanguage={userProfile.preferredLanguage}
             onUpdateAutomation={handleUpdateMessageAutomation}
+            displaySettings={displaySettings}
+            onUpdateDisplaySettings={handleUpdateDisplaySettings}
+            shortChatbotOpenTick={shortChatbotOpenTick}
+            shortChatbotCloseTick={shortChatbotCloseTick}
           />
         </main>
       )}
@@ -3247,6 +4316,8 @@ export default function App() {
           onSpeechAmplitude={setSpeechAmplitude}
           onAerisVoiceCommand={handleAerisVoiceCommand}
           onAppVoiceCommand={handleAppVoiceCommand}
+          onExecuteAppCommand={handleExecuteAppCommand}
+          onAppendCommandMessage={handleAppendCommandMessage}
           onUpdateMemoryPrefs={handleUpdateMemoryPrefs}
           onSelectConversation={(id) => {
             userInteractedConvRef.current = true;

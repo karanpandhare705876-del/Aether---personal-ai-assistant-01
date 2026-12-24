@@ -224,6 +224,254 @@ export function isOfflinePolicyActive(
   return false;
 }
 
+export type UniversalIntelligenceMode =
+  | "local-first"
+  | "local-only"
+  | "api-preferred"
+  | "cloud-preferred"
+  | "hybrid-auto";
+
+const VALID_UNIVERSAL_MODES: UniversalIntelligenceMode[] = [
+  "local-first",
+  "local-only",
+  "api-preferred",
+  "cloud-preferred",
+  "hybrid-auto",
+];
+
+function loadServerUniversalMode(): UniversalIntelligenceMode {
+  try {
+    if (fs.existsSync(ROUTER_POLICY_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(ROUTER_POLICY_FILE, "utf8")) as {
+        universalMode?: string;
+        operatingMode?: string;
+      };
+      if (parsed.universalMode && VALID_UNIVERSAL_MODES.includes(parsed.universalMode as UniversalIntelligenceMode)) {
+        return parsed.universalMode as UniversalIntelligenceMode;
+      }
+      if (parsed.operatingMode === "offline") return "local-only";
+      if (parsed.operatingMode === "online") return "api-preferred";
+    }
+    const dbMode = getAppSetting<string>("universal_intelligence_mode");
+    if (dbMode && VALID_UNIVERSAL_MODES.includes(dbMode as UniversalIntelligenceMode)) {
+      return dbMode as UniversalIntelligenceMode;
+    }
+  } catch {
+    // Fallback cleanly to local-first
+  }
+  return serverOperatingMode === "offline" ? "local-only" : "local-first";
+}
+
+let serverUniversalMode: UniversalIntelligenceMode = loadServerUniversalMode();
+
+export function getServerUniversalMode(): UniversalIntelligenceMode {
+  return serverUniversalMode;
+}
+
+export function setServerUniversalMode(mode: UniversalIntelligenceMode): UniversalIntelligenceMode {
+  serverUniversalMode = mode;
+  // Sync underlying legacy operatingMode so existing offline/online checks respect the unified router
+  const mappedOperatingMode: RouterOperatingMode =
+    mode === "local-only"
+      ? "offline"
+      : mode === "api-preferred" || mode === "cloud-preferred"
+      ? "online"
+      : "auto";
+  serverOperatingMode = mappedOperatingMode;
+  try {
+    fs.mkdirSync(path.dirname(ROUTER_POLICY_FILE), { recursive: true });
+    fs.writeFileSync(
+      ROUTER_POLICY_FILE,
+      JSON.stringify(
+        {
+          operatingMode: mappedOperatingMode,
+          universalMode: mode,
+          updatedAt: Date.now(),
+        },
+        null,
+        2
+      ),
+      { encoding: "utf8", mode: 0o600 }
+    );
+  } catch {
+    // Non-fatal in read-only env
+  }
+  setAppSetting("universal_intelligence_mode", mode);
+  setAppSetting("router_operating_mode", mappedOperatingMode);
+  return serverUniversalMode;
+}
+
+const SERVER_PRIVACY_REGEX =
+  /\b(password|passcode|otp|pin|credit\s*card|debit\s*card|cvv|ssn|aadhaar|pan\s*card|bank\s*account|private\s*key|secret\s*key|api\s*key|medical\s*record|confidential)\b/i;
+
+export interface ServerUniversalRouteSummary {
+  activeMode: UniversalIntelligenceMode;
+  operatingMode: RouterOperatingMode;
+  activeTier: "local-ai" | "no-api-internal" | "api" | "cloud";
+  providerSelected: string;
+  isAiPowered: boolean;
+  isProceduralOrRuleBased: boolean;
+  privacyProtected: boolean;
+  reason: string;
+  fallbackChain: string[];
+}
+
+export function selectUniversalRoute(input: {
+  task: "chat" | "reasoning" | "image" | "video" | "voice" | "3d" | "vision" | "search";
+  prompt?: string;
+  explicitApi?: boolean;
+  modeOverride?: UniversalIntelligenceMode;
+}): ServerUniversalRouteSummary {
+  const mode = input.modeOverride ?? serverUniversalMode;
+  const prompt = input.prompt ?? "";
+  const isPrivate = SERVER_PRIVACY_REGEX.test(prompt);
+  const diags = getProviderConnectionDiagnostics();
+  const localAiAvailable = diags.some((d) => d.isLocal && d.available);
+  const cloudApiAvailable = diags.some((d) => !d.isLocal && d.available);
+  const meshyRec = getIntegrationRecord("meshy_3d");
+  const tripoRec = getIntegrationRecord("tripo_3d");
+  const hasMeshy = Boolean(meshyRec?.enabled && getDecryptedSecret("meshy_3d")?.apiKey?.trim());
+  const hasTripo = Boolean(tripoRec?.enabled && getDecryptedSecret("tripo_3d")?.apiKey?.trim());
+  const hasCloud3D = hasMeshy || hasTripo;
+  const localProvider = localAiAvailable ? "llama_cpp/ollama" : "aether-internal-engine";
+
+  if (mode === "local-only") {
+    return {
+      activeMode: mode,
+      operatingMode: "offline",
+      activeTier: localAiAvailable && (input.task === "chat" || input.task === "reasoning") ? "local-ai" : "no-api-internal",
+      providerSelected:
+        input.task === "3d"
+          ? "threejs-procedural-pbr"
+          : input.task === "image"
+          ? "procedural-image"
+          : input.task === "video"
+          ? "unavailable-in-offline-mode"
+          : input.task === "search"
+          ? "local-knowledge-rag"
+          : input.task === "voice"
+          ? "browser-speech-synthesis"
+          : localProvider,
+      isAiPowered: localAiAvailable && (input.task === "chat" || input.task === "reasoning"),
+      isProceduralOrRuleBased: !(localAiAvailable && (input.task === "chat" || input.task === "reasoning")),
+      privacyProtected: true,
+      reason: "Strict No-API Only mode prevents all external network inference.",
+      fallbackChain: [localProvider],
+    };
+  }
+
+  if (isPrivate && !input.explicitApi && (mode === "local-first" || mode === "hybrid-auto")) {
+    return {
+      activeMode: mode,
+      operatingMode: serverOperatingMode,
+      activeTier: localAiAvailable ? "local-ai" : "no-api-internal",
+      providerSelected: localProvider,
+      isAiPowered: localAiAvailable,
+      isProceduralOrRuleBased: !localAiAvailable,
+      privacyProtected: true,
+      reason: "Privacy-sensitive prompt kept on-device instead of sending to external APIs.",
+      fallbackChain: [localProvider],
+    };
+  }
+
+  const externalAllowed =
+    Boolean(input.explicitApi) ||
+    mode === "api-preferred" ||
+    mode === "cloud-preferred" ||
+    (mode === "hybrid-auto" && prompt.length > 320);
+
+  if (externalAllowed) {
+    if (input.task === "3d" && hasCloud3D) {
+      return {
+        activeMode: mode,
+        operatingMode: serverOperatingMode,
+        activeTier: mode === "cloud-preferred" ? "cloud" : "api",
+        providerSelected: hasMeshy ? "meshy-api" : "tripo-api",
+        isAiPowered: true,
+        isProceduralOrRuleBased: false,
+        privacyProtected: false,
+        reason: "Configured cloud 3D API selected with local volumetric/PBR fallback.",
+        fallbackChain: ["cloud-3d-api", "threejs-procedural-pbr"],
+      };
+    }
+    if (input.task === "video" && getGeminiApiKey()) {
+      return {
+        activeMode: mode,
+        operatingMode: serverOperatingMode,
+        activeTier: mode === "cloud-preferred" ? "cloud" : "api",
+        providerSelected: "gemini-omni-1.2-flash",
+        isAiPowered: true,
+        isProceduralOrRuleBased: false,
+        privacyProtected: false,
+        reason: "Configured Gemini video capability selected (billing-enabled key required).",
+        fallbackChain: ["gemini-omni-1.2-flash"],
+      };
+    }
+    if (input.task === "search") {
+      const searchProvider =
+        getIntegrationRecord("tavily_search")?.enabled && getDecryptedSecret("tavily_search")?.apiKey
+          ? "tavily_search"
+          : getIntegrationRecord("brave_search")?.enabled && getDecryptedSecret("brave_search")?.apiKey
+          ? "brave_search"
+          : getIntegrationRecord("google_search")?.enabled && getDecryptedSecret("google_search")?.apiKey
+          ? "google_search"
+          : "public-web-meta-search";
+      return {
+        activeMode: mode,
+        operatingMode: serverOperatingMode,
+        activeTier: searchProvider === "public-web-meta-search" ? "api" : mode === "cloud-preferred" ? "cloud" : "api",
+        providerSelected: searchProvider,
+        isAiPowered: searchProvider !== "public-web-meta-search",
+        isProceduralOrRuleBased: false,
+        privacyProtected: false,
+        reason: `Routed web research to ${searchProvider} with local knowledge RAG fallback.`,
+        fallbackChain: [searchProvider, "local-knowledge-rag"],
+      };
+    }
+    if (cloudApiAvailable && input.task !== "3d") {
+      const topCloud = diags.find((d) => !d.isLocal && d.available);
+      return {
+        activeMode: mode,
+        operatingMode: serverOperatingMode,
+        activeTier: mode === "cloud-preferred" ? "cloud" : "api",
+        providerSelected: topCloud?.provider ?? "gemini",
+        isAiPowered: true,
+        isProceduralOrRuleBased: false,
+        privacyProtected: false,
+        reason: `Routed to configured provider (${topCloud?.providerName ?? "API"}) with local fallback.`,
+        fallbackChain: [topCloud?.provider ?? "api", localProvider],
+      };
+    }
+  }
+
+  const isLocalModel = localAiAvailable && (input.task === "chat" || input.task === "reasoning");
+  return {
+    activeMode: mode,
+    operatingMode: serverOperatingMode,
+    activeTier: isLocalModel ? "local-ai" : "no-api-internal",
+    providerSelected:
+      input.task === "3d"
+        ? "threejs-procedural-pbr"
+        : input.task === "image"
+        ? "procedural-image"
+        : input.task === "video"
+        ? "requires-cloud-video-api"
+        : input.task === "search"
+        ? "local-knowledge-rag"
+        : input.task === "voice"
+        ? "browser-speech-synthesis"
+        : localProvider,
+    isAiPowered: isLocalModel,
+    isProceduralOrRuleBased: !isLocalModel,
+    privacyProtected: true,
+    reason:
+      externalAllowed && !cloudApiAvailable
+        ? "No external provider configured/reachable; fell back cleanly to local/no-API engine."
+        : "Using local/no-API engine under unified Local-First policy.",
+    fallbackChain: [localProvider],
+  };
+}
+
 export function clearProviderTelemetry(provider: AiChatProviderId): void {
   providerTelemetryMap.delete(provider);
 }

@@ -39,10 +39,11 @@ import { detectPromptInjection, recordSecurityAudit, redactSensitiveTokens } fro
 import { computeMultilingualEmbedding, detectTextLanguageDetailed } from "./semanticEmbeddings.ts";
 import { validatePublicHttpUrl } from "./webSearch.ts";
 
-const BATCH_SIZE = 200;
-const MAX_SINGLE_FILE_BYTES = 250 * 1024 * 1024; // 250 MB safety limit per downloaded dataset file
-const MAX_ZIP_UNCOMPRESSED_BYTES = 128 * 1024 * 1024;
-const MAX_RECORDS_PER_DATASET = 50_000;
+const BATCH_SIZE = 1000;
+const MAX_STORED_VECTORS_PER_DATASET = 500;
+const MAX_SINGLE_FILE_BYTES = 1024 * 1024 * 1024; // 1 GB safety limit per downloaded dataset file
+const MAX_ZIP_UNCOMPRESSED_BYTES = 768 * 1024 * 1024; // 768 MB zip-bomb safety ceiling
+const MAX_RECORDS_PER_DATASET = 120_000;
 
 export interface StorageBreakdownReport {
   categories: {
@@ -685,6 +686,40 @@ function normalizeStructuredObject(
     if (asstMsg) outputText = asstMsg;
   }
 
+  // Handle ShareGPT conversations array (SlimOrca / OpenOrca / Vicuna format)
+  if (!instruction && Array.isArray(obj.conversations)) {
+    const convs = obj.conversations as Array<{ from?: string; role?: string; value?: string; content?: string }>;
+    const sysMsg = convs.find((m) => (m.from || m.role) === "system");
+    const humanMsg = convs.find((m) => ["human", "user"].includes(String(m.from || m.role || "").toLowerCase()));
+    const gptMsg = convs.find((m) => ["gpt", "assistant", "bot"].includes(String(m.from || m.role || "").toLowerCase()));
+    const humanText = String(humanMsg?.value || humanMsg?.content || "").trim();
+    const gptText = String(gptMsg?.value || gptMsg?.content || "").trim();
+    if (humanText) {
+      instruction = humanText;
+      if (!obj.title) title = humanText.slice(0, 110);
+    }
+    if (gptText) outputText = gptText;
+    if (!inputText && sysMsg) {
+      const s = String(sysMsg.value || sysMsg.content || "").trim();
+      if (s && s.length < 400) inputText = s;
+    }
+  }
+
+  // Handle Sujet-Finance-Instruct schema (user_prompt, system_prompt, answer, task_type)
+  if (!instruction && typeof obj.user_prompt === "string" && obj.user_prompt.trim()) {
+    instruction = obj.user_prompt.trim();
+    const taskType = typeof obj.task_type === "string" ? obj.task_type.trim() : "Finance";
+    if (!obj.title) title = `${taskType}: ${instruction.slice(0, 96)}`;
+    if (!inputText && typeof obj.system_prompt === "string") {
+      inputText = obj.system_prompt.trim().slice(0, 320);
+    }
+  }
+
+  // Handle CodeFeedback schema (query, answer, lang)
+  if (typeof obj.lang === "string" && obj.lang.trim() && !obj.title && instruction) {
+    title = `${obj.lang.trim()}: ${instruction.slice(0, 96)}`;
+  }
+
   // Common Crawl CDX record format
   if (!instruction && typeof obj.url === "string" && typeof obj.timestamp === "string" && typeof obj.filename === "string") {
     title = `Common Crawl Capture: ${obj.url}`;
@@ -825,7 +860,10 @@ function buildRecordRow(
       attribution: dataset.licenseRestrictions,
       domain: dataset.category,
     }),
-    vectorJson: JSON.stringify(computeMultilingualEmbedding(`${cand.title} ${cand.instruction} ${cleanContent}`)),
+    vectorJson:
+      index < MAX_STORED_VECTORS_PER_DATASET
+        ? JSON.stringify(computeMultilingualEmbedding(`${cand.title} ${cand.instruction} ${cleanContent.slice(0, 600)}`))
+        : "[]",
     createdAt: Date.now(),
   };
 }
@@ -995,8 +1033,38 @@ export async function streamExtractDatasetFile(
         }
       } else if (Array.isArray(obj.data)) {
         for (const item of obj.data) {
-          if (item && typeof item === "object") {
-            pushCandidate(normalizeStructuredObject(item as Record<string, unknown>, sourceTitle, recordIdx));
+          if (!item || typeof item !== "object") continue;
+          const itemRec = item as Record<string, unknown>;
+          // Support SQuAD / IndicQA nested format: { title, paragraphs: [{ context, qas: [{ question, answers }] }] }
+          if (Array.isArray(itemRec.paragraphs)) {
+            const docTitle = String(itemRec.title || sourceTitle);
+            for (const para of itemRec.paragraphs as Array<{
+              context?: string;
+              qas?: Array<{ question?: string; answers?: Array<{ text?: string }> }>;
+            }>) {
+              const ctx = String(para?.context || "").trim();
+              if (Array.isArray(para?.qas) && para.qas.length > 0) {
+                for (const qa of para.qas) {
+                  const q = String(qa?.question || "").trim();
+                  const ans = Array.isArray(qa?.answers) && qa.answers[0]?.text
+                    ? String(qa.answers[0].text).trim()
+                    : "";
+                  if (!q) continue;
+                  pushCandidate({
+                    title: `${docTitle}: ${q.slice(0, 96)}`,
+                    instruction: q,
+                    inputText: ctx.slice(0, 2400),
+                    outputText: ans || ctx.slice(0, 800),
+                    contentText: `${docTitle}\nQuestion: ${q}\nAnswer: ${ans}\nContext: ${ctx.slice(0, 2400)}`,
+                    metadata: { sourceTitle: docTitle },
+                  });
+                }
+              } else if (ctx.length >= 40) {
+                emitChunkedTextDocument(docTitle, ctx, sourceTitle);
+              }
+            }
+          } else {
+            pushCandidate(normalizeStructuredObject(itemRec, sourceTitle, recordIdx));
           }
         }
       } else if (Array.isArray(obj.rows)) {
@@ -1062,9 +1130,21 @@ export async function streamExtractDatasetFile(
     }
     const zip = await JSZip.loadAsync(zipBuf);
     let cumulativeBytes = 0;
-    const entries = Object.values(zip.files).slice(0, 300);
+    const allEntries = Object.values(zip.files).filter((entry) => {
+      if (entry.dir) return false;
+      const lower = entry.name.toLowerCase();
+      if (/(^|\/)(node_modules|\.git|__pycache__|dist|build|coverage|vendor)\//.test(lower)) return false;
+      return true;
+    });
+    // Prioritize documentation & structured data files before generic files, capped safely
+    const docPriority = (n: string) =>
+      /\.(md|mdx|markdown|rst|jsonl|ndjson|json|csv|tsv|epub|docx|pdf|html|htm|txt)$/i.test(n) ? 0 : 1;
+    const entries = allEntries
+      .sort((a, b) => docPriority(a.name) - docPriority(b.name))
+      .slice(0, 2500);
+
     for (const entry of entries) {
-      if (entry.dir) continue;
+      if (recordIdx >= MAX_RECORDS_PER_DATASET) break;
       const unsafeName = (
         (entry as unknown as { unsafeOriginalName?: string }).unsafeOriginalName || entry.name
       ).replace(/\\/g, "/");
@@ -1088,10 +1168,39 @@ export async function streamExtractDatasetFile(
         });
         continue;
       }
+      // Fast-skip known non-text media/binary extensions without inflating into memory
+      if (/\.(png|jpg|jpeg|gif|webp|bmp|ico|svg|xlsx|pptx|mp3|mp4|wav|ogg|webm|bin|sqlite|db|woff2?|ttf|otf|eot|zip|tar|gz|exe|dll|so|dylib|class|jar|pyc|lock)$/i.test(normName)) {
+        unsupportedEntries.push({
+          entryName: normName,
+          reason: `skipped_media_or_binary (${path.extname(normName) || "unknown"})`,
+        });
+        continue;
+      }
+      const declaredSize = Number(
+        (entry as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize || 0
+      );
+      if (declaredSize > 16 * 1024 * 1024) {
+        unsupportedEntries.push({
+          entryName: normName,
+          reason: `skipped_oversized_entry (${Math.round(declaredSize / (1024 * 1024))} MB > 16 MB cap)`,
+        });
+        continue;
+      }
       const entryBuf = await entry.async("nodebuffer");
+      if (entryBuf.byteLength > 16 * 1024 * 1024) {
+        unsupportedEntries.push({
+          entryName: normName,
+          reason: `skipped_oversized_entry (${Math.round(entryBuf.byteLength / (1024 * 1024))} MB > 16 MB cap)`,
+        });
+        continue;
+      }
       cumulativeBytes += entryBuf.byteLength;
       if (cumulativeBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
-        throw new Error("ZIP archive exceeded 128 MB uncompressed safety limit (zip-bomb protection).");
+        unsupportedEntries.push({
+          entryName: zipLabel,
+          reason: `stopped_at_zip_uncompressed_limit (${Math.round(MAX_ZIP_UNCOMPRESSED_BYTES / (1024 * 1024))} MB)`,
+        });
+        break;
       }
       const safeCheck = inspectSafetyBufferForMalware(entryBuf, normName);
       if (!safeCheck.safe) {
@@ -1100,20 +1209,24 @@ export async function streamExtractDatasetFile(
         continue;
       }
 
+      if (/\.epub$/i.test(normName)) {
+        await extractEpubBuffer(entryBuf, path.basename(normName));
+        continue;
+      }
+      if (/\.docx$/i.test(normName)) {
+        await extractDocxBuffer(entryBuf, path.basename(normName));
+        continue;
+      }
+      if (/\.pdf$/i.test(normName)) {
+        extractPdfBuffer(entryBuf, path.basename(normName));
+        continue;
+      }
       if (/\.zip$/i.test(normName)) {
         await extractZipBuffer(entryBuf, normName, depth + 1);
         continue;
       }
 
-      if (/\.(png|jpg|jpeg|gif|webp|bmp|ico|pdf|docx|xlsx|pptx|mp3|mp4|wav|bin|sqlite|db|woff2?|ttf|otf)$/i.test(normName)) {
-        unsupportedEntries.push({
-          entryName: normName,
-          reason: `unsupported_binary_or_media_extension (${path.extname(normName) || "unknown"})`,
-        });
-        continue;
-      }
-
-      if (!/\.(txt|md|markdown|rst|json|jsonl|ndjson|csv|tsv|html|htm|xml)$/i.test(normName)) {
+      if (!/\.(txt|md|mdx|markdown|rst|json|jsonl|ndjson|csv|tsv|html|htm|xml)$/i.test(normName)) {
         // Check if readable UTF-8 text; otherwise explicitly record as unsupported
         const sampleCheck = isCorruptedTextRecord(entryBuf.subarray(0, 512).toString("utf8"));
         if (sampleCheck.corrupted) {
@@ -1164,6 +1277,121 @@ export async function streamExtractDatasetFile(
       } else {
         extractTextOrXmlOrHtml(baseName, text, "txt", normName);
       }
+    }
+  };
+
+  // Pure-JS EPUB chapter & metadata extractor (uses JSZip; zip-slip protected)
+  const extractEpubBuffer = async (epubBuf: Buffer, epubLabel: string) => {
+    try {
+      const epubZip = await JSZip.loadAsync(epubBuf);
+      const chapterEntries = Object.values(epubZip.files)
+        .filter((f) => !f.dir && !f.name.includes("..") && /\.(xhtml|html|htm)$/i.test(f.name))
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .slice(0, 400);
+      for (const ch of chapterEntries) {
+        if (recordIdx >= MAX_RECORDS_PER_DATASET) break;
+        const html = await ch.async("string");
+        const { title: chTitle, text: chText } = extractStructuredHtmlText(html);
+        if (chText.length >= 60) {
+          emitChunkedTextDocument(chTitle || path.basename(ch.name), chText, `${epubLabel}#${ch.name}`);
+        }
+      }
+    } catch (err) {
+      rejectedRecords++;
+      unsupportedEntries.push({
+        entryName: epubLabel,
+        reason: `corrupt_epub (${err instanceof Error ? err.message : "parse failed"})`,
+      });
+    }
+  };
+
+  // Pure-JS DOCX extractor reading word/document.xml paragraphs & tables
+  const extractDocxBuffer = async (docxBuf: Buffer, docxLabel: string) => {
+    try {
+      const docxZip = await JSZip.loadAsync(docxBuf);
+      const docXmlFile = docxZip.file("word/document.xml");
+      if (!docXmlFile) {
+        unsupportedEntries.push({ entryName: docxLabel, reason: "docx_missing_document_xml" });
+        return;
+      }
+      const xml = await docXmlFile.async("string");
+      const text = xml
+        .replace(/<\/w:p>/gi, "\n")
+        .replace(/<\/w:tr>/gi, "\n")
+        .replace(/<\/w:tc>/gi, " | ")
+        .replace(/<[^>]+>/g, "")
+        .replace(/&amp;/g, "&")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&quot;/g, '"')
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+      if (text.length >= 30) {
+        emitChunkedTextDocument(docxLabel.replace(/\.docx$/i, ""), text, docxLabel);
+      }
+    } catch (err) {
+      rejectedRecords++;
+      unsupportedEntries.push({
+        entryName: docxLabel,
+        reason: `corrupt_docx (${err instanceof Error ? err.message : "parse failed"})`,
+      });
+    }
+  };
+
+  // Pure-JS PDF text extractor (inflates FlateDecode streams & extracts literal text operands)
+  const extractPdfBuffer = (pdfBuf: Buffer, pdfLabel: string) => {
+    try {
+      const latin = pdfBuf.toString("latin1");
+      const parts: string[] = [];
+      const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+      let match: RegExpExecArray | null;
+      let streamCount = 0;
+      while ((match = streamRegex.exec(latin)) !== null && streamCount < 350) {
+        streamCount++;
+        const rawSlice = Buffer.from(match[1], "latin1");
+        let decoded = "";
+        try {
+          decoded = zlib.inflateSync(rawSlice).toString("latin1");
+        } catch {
+          decoded = rawSlice.toString("latin1");
+        }
+        const textOps = decoded.match(/\((?:\\.|[^\\()])*\)\s*Tj|\[[\s\S]*?\]\s*TJ/g);
+        if (!textOps) continue;
+        for (const op of textOps) {
+          const innerStrings = op.match(/\((?:\\.|[^\\()])*\)/g);
+          if (!innerStrings) continue;
+          const line = innerStrings
+            .map((s) =>
+              s
+                .slice(1, -1)
+                .replace(/\\n/g, "\n")
+                .replace(/\\r/g, " ")
+                .replace(/\\t/g, " ")
+                .replace(/\\\(/g, "(")
+                .replace(/\\\)/g, ")")
+                .replace(/\\\\/g, "\\")
+            )
+            .join("")
+            .replace(/[^\x20-\x7E\u00A0-\uFFFF\n]/g, " ")
+            .trim();
+          if (line.length >= 2) parts.push(line);
+        }
+      }
+      const extracted = parts.join(" ").replace(/\s{2,}/g, " ").trim();
+      if (extracted.length >= 40) {
+        emitChunkedTextDocument(pdfLabel.replace(/\.pdf$/i, ""), extracted, pdfLabel);
+      } else {
+        unsupportedEntries.push({
+          entryName: pdfLabel,
+          reason: "pdf_scanned_or_no_extractable_text_stream",
+        });
+      }
+    } catch (err) {
+      rejectedRecords++;
+      unsupportedEntries.push({
+        entryName: pdfLabel,
+        reason: `corrupt_pdf (${err instanceof Error ? err.message : "parse failed"})`,
+      });
     }
   };
 
@@ -1218,6 +1446,10 @@ export async function streamExtractDatasetFile(
       } else {
         for await (const line of rl) {
           if (!line.trim()) continue;
+          if (line.length > 100_000) {
+            rejectedRecords++;
+            continue;
+          }
           try {
             const parsed = JSON.parse(line) as unknown;
             if (parsed && typeof parsed === "object") {
@@ -1245,6 +1477,11 @@ export async function streamExtractDatasetFile(
           continue;
         }
         bufferLine = bufferLine ? `${bufferLine}\n${rawLine}` : rawLine;
+        if (bufferLine.length > 200_000) {
+          bufferLine = "";
+          rejectedRecords++;
+          continue;
+        }
         const quoteCount = (bufferLine.match(/"/g) || []).length;
         if (!isTsv && quoteCount % 2 === 1) continue; // Multi-line quoted CSV row
         const line = bufferLine;
@@ -1259,7 +1496,16 @@ export async function streamExtractDatasetFile(
         if (recordIdx >= MAX_RECORDS_PER_DATASET) break;
       }
       flushBatch();
-    } else if (["txt", "md", "markdown", "rst", "html", "htm", "xml"].includes(fmt)) {
+    } else if (fmt === "epub") {
+      await extractEpubBuffer(fs.readFileSync(filePath), path.basename(filePath));
+      flushBatch();
+    } else if (fmt === "docx") {
+      await extractDocxBuffer(fs.readFileSync(filePath), path.basename(filePath));
+      flushBatch();
+    } else if (fmt === "pdf") {
+      extractPdfBuffer(fs.readFileSync(filePath), path.basename(filePath));
+      flushBatch();
+    } else if (["txt", "md", "mdx", "markdown", "rst", "html", "htm", "xml"].includes(fmt)) {
       const content = fs.readFileSync(filePath, "utf8");
       extractTextOrXmlOrHtml(dataset.title, content, fmt, path.basename(filePath));
       flushBatch();
@@ -1299,6 +1545,11 @@ export async function streamExtractDatasetFile(
     );
   } finally {
     await new Promise<void>((resolve) => ftStream.end(resolve));
+    try {
+      getAetherDatabase().exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    } catch {
+      // Non-fatal if SQLite checkpoint is deferred
+    }
   }
 
   return {
@@ -1577,11 +1828,17 @@ export async function executeDatasetDownloadAndIngest(
     if (canResume) {
       headers.Range = `bytes=${existingPartSize}-`;
     }
-    const resp = await fetch(dataset.downloadUrl, {
-      headers,
-      redirect: "follow",
-      signal: controller.signal,
-    });
+    const connTimer = setTimeout(() => controller.abort(), 30_000);
+    let resp: Response;
+    try {
+      resp = await fetch(dataset.downloadUrl, {
+        headers,
+        redirect: "follow",
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(connTimer);
+    }
     if (!resp.ok || !resp.body) {
       throw new Error(`HTTP ${resp.status} while downloading ${dataset.downloadUrl}`);
     }
@@ -1628,7 +1885,22 @@ export async function executeDatasetDownloadAndIngest(
 
     try {
       while (true) {
-        const { done, value } = await reader.read();
+        let readTimer: ReturnType<typeof setTimeout> | undefined;
+        let chunk: ReadableStreamReadResult<Uint8Array>;
+        try {
+          chunk = await Promise.race([
+            reader.read(),
+            new Promise<never>((_, reject) => {
+              readTimer = setTimeout(() => {
+                controller.abort();
+                reject(new Error("Download stream stalled (no chunk received within 45s)."));
+              }, 45_000);
+            }),
+          ]);
+        } finally {
+          if (readTimer) clearTimeout(readTimer);
+        }
+        const { done, value } = chunk;
         if (done) break;
         if (!value || value.byteLength === 0) continue;
 
@@ -1861,6 +2133,122 @@ export async function resumeOrRetryDataset(
   upsertAcquisitionJob({ ...job, status: "queued", updatedAt: Date.now() });
   void executeDatasetDownloadAndIngest(datasetId, job.id);
   return { ok: true, dataset: ds, job };
+}
+
+export function cancelDatasetDownload(datasetId: string): {
+  cancelled: boolean;
+  dataset: DbOpenDatasetRow | null;
+} {
+  const active = activeDownloads.get(datasetId);
+  if (active) {
+    active.controller.abort();
+    activeDownloads.delete(datasetId);
+  }
+  const ds = getOpenDatasetById(datasetId);
+  if (!ds) return { cancelled: false, dataset: null };
+  // Remove partial .part file on explicit cancel
+  if (ds.storagePath) {
+    const partPath = `${ds.storagePath}.part`;
+    if (fs.existsSync(partPath)) {
+      try {
+        fs.rmSync(partPath, { force: true });
+      } catch {
+        // Ignore cleanup failure
+      }
+    }
+  }
+  const updated: DbOpenDatasetRow = {
+    ...ds,
+    status: ds.extractedRecords > 0 ? "ready" : "failed",
+    errorMessage: "Download cancelled by user.",
+    updatedAt: Date.now(),
+  };
+  upsertOpenDataset(updated);
+  const existingJob = listAcquisitionJobs(200).find((j) => j.targetId === datasetId);
+  if (existingJob) {
+    upsertAcquisitionJob({
+      ...existingJob,
+      status: "failed",
+      errorMessage: "Cancelled by user.",
+      updatedAt: Date.now(),
+    });
+  }
+  return { cancelled: true, dataset: updated };
+}
+
+export async function reindexDatasetById(datasetId: string): Promise<{
+  ok: boolean;
+  datasetId: string;
+  extractedRecords: number;
+  duplicatesSkipped: number;
+  rejectedRecords: number;
+  elapsedMs: number;
+}> {
+  const ds = getOpenDatasetById(datasetId);
+  if (!ds) throw new Error(`Dataset '${datasetId}' not found.`);
+  if (!ds.storagePath || !fs.existsSync(ds.storagePath)) {
+    throw new Error(`Raw file missing for dataset '${ds.title}'.`);
+  }
+  const start = Date.now();
+  const res = await streamExtractDatasetFile(ds, ds.storagePath);
+  upsertOpenDataset({
+    ...ds,
+    status: "ready",
+    extractedRecords: res.extractedRecords,
+    duplicatesSkipped: res.duplicatesSkipped,
+    rejectedRecords: res.rejectedRecords,
+    fineTuneJsonlPath: res.fineTuneJsonlPath,
+    errorMessage: null,
+    updatedAt: Date.now(),
+  });
+  return {
+    ok: true,
+    datasetId,
+    extractedRecords: res.extractedRecords,
+    duplicatesSkipped: res.duplicatesSkipped,
+    rejectedRecords: res.rejectedRecords,
+    elapsedMs: Date.now() - start,
+  };
+}
+
+export async function verifyDatasetIntegrity(datasetId?: string): Promise<{
+  checked: number;
+  healthy: number;
+  passed: number;
+  failed: number;
+  issues: Array<{ datasetId: string; title: string; issue: string }>;
+}> {
+  const targets = datasetId
+    ? (() => {
+        const one = getOpenDatasetById(datasetId);
+        return one ? [one] : [];
+      })()
+    : listOpenDatasets({ includeDeleted: false, limit: 500 });
+  const issues: Array<{ datasetId: string; title: string; issue: string }> = [];
+  let healthy = 0;
+  const statsMap = getDatasetRecordStatsByDataset();
+  for (const ds of targets) {
+    if (!ds.storagePath || !fs.existsSync(ds.storagePath)) {
+      if (ds.status === "ready") {
+        issues.push({ datasetId: ds.id, title: ds.title, issue: "raw_file_missing_on_disk" });
+      }
+      continue;
+    }
+    if (ds.checksumSha256) {
+      const actual = await computeFileSha256(ds.storagePath);
+      if (actual !== ds.checksumSha256) {
+        issues.push({ datasetId: ds.id, title: ds.title, issue: "sha256_checksum_mismatch" });
+        continue;
+      }
+    }
+    const actualCount = statsMap.get(ds.id)?.actualCount ?? 0;
+    if (ds.status === "ready" && ds.extractedRecords > 0 && actualCount === 0) {
+      issues.push({ datasetId: ds.id, title: ds.title, issue: "sqlite_records_missing_needs_reindex" });
+      continue;
+    }
+    healthy++;
+  }
+  return { checked: targets.length, healthy, passed: healthy, failed: issues.length, issues };
 }
 
 export async function ingestUploadedDatasetFile(params: {

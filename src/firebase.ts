@@ -148,7 +148,7 @@ if (resolved.config) {
     db = initializeFirestore(
       app,
       {
-        experimentalAutoDetectLongPolling: true,
+        experimentalForceLongPolling: true,
         ignoreUndefinedProperties: true,
       },
       databaseId
@@ -225,8 +225,20 @@ async function probeFirestoreRestReachability(): Promise<
   const timer = setTimeout(() => controller.abort(), 5000);
   try {
     const resp = await fetch(url, { method: "GET", signal: controller.signal });
-    // 200 or 403 confirms the configured Firestore database is live and reachable.
-    if (resp.status === 200 || resp.status === 403 || resp.status === 401) {
+    if (resp.status === 200 || resp.status === 401) {
+      return "reachable";
+    }
+    if (resp.status === 403) {
+      const bodyText = await resp.text().catch(() => "");
+      // Service-level denials (API disabled or denied on project/key) mean Firestore cannot be reached.
+      if (
+        /ACCESS_DENIED|SERVICE_DISABLED|API_KEY_SERVICE_BLOCKED|Permission denied on the service|has not been used in project/i.test(
+          bodyText
+        )
+      ) {
+        return "config_error";
+      }
+      // Rule-level permission rejection confirms the Firestore database itself is live and reachable.
       return "reachable";
     }
     if (resp.status === 400 || resp.status === 404) {
@@ -260,72 +272,55 @@ export async function testConnection(): Promise<FirebaseConnectionDiagnostics> {
   }
 
   inFlightConnectionTest = (async (): Promise<FirebaseConnectionDiagnostics> => {
-    const probe = async (): Promise<void> => {
-      await getDocFromServer(doc(db!, "test", "connection"));
-    };
+    // Check REST reachability first so an unprovisioned/disabled Firestore backend fails cleanly
+    // without triggering noisy WebChannel "code=unavailable" errors inside the Firestore SDK.
+    const restStatus = await probeFirestoreRestReachability();
+    if (restStatus === "config_error") {
+      connectionDiagnostics.reachable = false;
+      connectionDiagnostics.offlineDetected = false;
+      connectionDiagnostics.lastError =
+        "Cloud Firestore is unavailable for this Firebase project/database (using local storage mode).";
+      connectionDiagnostics.lastCheckedAt = Date.now();
+      return { ...connectionDiagnostics };
+    }
+    if (restStatus === "unreachable") {
+      connectionDiagnostics.reachable = false;
+      connectionDiagnostics.offlineDetected = true;
+      connectionDiagnostics.lastError =
+        "Cloud Firestore is currently unreachable from this network.";
+      connectionDiagnostics.lastCheckedAt = Date.now();
+      return { ...connectionDiagnostics };
+    }
+
+    // Only invoke the SDK probe once signed in (firestore.rules requires auth for /test/connection).
+    if (!auth?.currentUser) {
+      connectionDiagnostics.reachable = true;
+      connectionDiagnostics.offlineDetected = false;
+      connectionDiagnostics.lastError = null;
+      connectionDiagnostics.lastCheckedAt = Date.now();
+      return { ...connectionDiagnostics };
+    }
 
     try {
-      await probe();
+      await getDocFromServer(doc(db!, "test", "connection"));
       connectionDiagnostics.reachable = true;
       connectionDiagnostics.offlineDetected = false;
       connectionDiagnostics.lastError = null;
     } catch (firstError) {
-      if (isClientOfflineError(firstError)) {
-        await new Promise((resolve) => setTimeout(resolve, 1500));
-        try {
-          await probe();
-          connectionDiagnostics.reachable = true;
-          connectionDiagnostics.offlineDetected = false;
-          connectionDiagnostics.lastError = null;
-          connectionDiagnostics.lastCheckedAt = Date.now();
-          return { ...connectionDiagnostics };
-        } catch (retryError) {
-          connectionDiagnostics.lastCheckedAt = Date.now();
-          if (isClientOfflineError(retryError)) {
-            const restStatus = await probeFirestoreRestReachability();
-            if (restStatus === "reachable") {
-              connectionDiagnostics.reachable = true;
-              connectionDiagnostics.offlineDetected = false;
-              connectionDiagnostics.lastError = null;
-            } else if (restStatus === "config_error") {
-              connectionDiagnostics.reachable = false;
-              connectionDiagnostics.offlineDetected = false;
-              connectionDiagnostics.lastError =
-                "Firebase project or database ID rejected by Cloud Firestore.";
-              console.error("Please check your Firebase configuration (invalid project or database ID).");
-            } else {
-              connectionDiagnostics.reachable = false;
-              connectionDiagnostics.offlineDetected = true;
-              connectionDiagnostics.lastError =
-                "Cloud Firestore is currently unreachable from this network.";
-            }
-          } else {
-            connectionDiagnostics.reachable = true;
-            connectionDiagnostics.offlineDetected = false;
-            connectionDiagnostics.lastError = null;
-          }
-          return { ...connectionDiagnostics };
-        }
-      }
-
       const msg = firstError instanceof Error ? firstError.message : String(firstError);
-      if (/permission-denied|Missing or insufficient permissions/i.test(msg)) {
-        // Expected when unauthenticated against strict rules: confirms Firestore server IS reachable.
+      if (/permission-denied|Missing or insufficient permissions|not-found/i.test(msg)) {
         connectionDiagnostics.reachable = true;
         connectionDiagnostics.offlineDetected = false;
         connectionDiagnostics.lastError = null;
-      } else if (/not-found/i.test(msg)) {
-        connectionDiagnostics.reachable = true;
-        connectionDiagnostics.offlineDetected = false;
-        connectionDiagnostics.lastError = null;
-      } else {
-        const restStatus = await probeFirestoreRestReachability();
-        connectionDiagnostics.reachable = restStatus === "reachable";
-        connectionDiagnostics.offlineDetected = restStatus === "unreachable";
+      } else if (isClientOfflineError(firstError)) {
+        connectionDiagnostics.reachable = false;
+        connectionDiagnostics.offlineDetected = true;
         connectionDiagnostics.lastError =
-          restStatus === "reachable"
-            ? null
-            : "Could not verify Cloud Firestore connection.";
+          "Cloud Firestore is currently unreachable from this network.";
+      } else {
+        connectionDiagnostics.reachable = true;
+        connectionDiagnostics.offlineDetected = false;
+        connectionDiagnostics.lastError = null;
       }
     }
     connectionDiagnostics.lastCheckedAt = Date.now();
@@ -339,12 +334,7 @@ export async function testConnection(): Promise<FirebaseConnectionDiagnostics> {
   }
 }
 
-if (typeof window !== "undefined" && db) {
-  void testConnection();
-  window.addEventListener("online", () => {
-    void testConnection();
-  });
-}
+// Defer connectivity probes until sign-in or explicit sync so unauthenticated startup stays offline-safe.
 
 export function getFirebaseConnectionDiagnostics(): FirebaseConnectionDiagnostics {
   return { ...connectionDiagnostics };

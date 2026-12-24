@@ -49,6 +49,9 @@ export function getTtsAiClient(apiKeyOverride?: string): GoogleGenAI {
         headers: {
           "User-Agent": "aistudio-build",
         },
+        retryOptions: {
+          attempts: 1,
+        },
       },
     });
     cachedTtsClients.set(apiKey, client);

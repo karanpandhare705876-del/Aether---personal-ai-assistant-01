@@ -20,6 +20,10 @@ import {
 } from "lucide-react";
 import { GeneratedImageArtifact } from "../types/aether";
 import { getAuthHeaders } from "../utils/apiClient";
+import {
+  resolveImageProviderForPrompt,
+  useSelfEngineMode,
+} from "../utils/selfEngineMode";
 import type { CreativePendingIntent } from "./ThreeAssetStudio";
 
 const ThreeAssetStudio = lazy(() =>
@@ -160,7 +164,8 @@ export const ImagesStudio: React.FC<ImagesStudioProps> = ({
   const [quality, setQuality] = useState<string>("high");
   const [variations, setVariations] = useState<number>(1);
   const [transparentBg, setTransparentBg] = useState<boolean>(false);
-  const [providerPref, setProviderPref] = useState<string>("auto");
+  const [selfEngineMode, setSelfEngineMode] = useSelfEngineMode();
+  const [providerPref, setProviderPref] = useState<string>("procedural-image");
 
   const [sourceImage, setSourceImage] = useState<{
     name: string;
@@ -371,6 +376,7 @@ export const ImagesStudio: React.FC<ImagesStudioProps> = ({
     overridePrompt?: string;
     task?: "generate" | "edit" | "mask_edit" | "upscale";
     overrideSource?: { base64: string; mimeType: string };
+    explicitApi?: boolean;
   }) => {
     const trimmed = (opts?.overridePrompt ?? prompt).trim();
     if (!trimmed || loading) return;
@@ -381,6 +387,11 @@ export const ImagesStudio: React.FC<ImagesStudioProps> = ({
     const task =
       opts?.task ??
       (maskDataUrl && sourceImage ? "mask_edit" : sourceImage ? "edit" : "generate");
+    const effectiveProvider = resolveImageProviderForPrompt(trimmed, {
+      selectedProvider: providerPref,
+      explicitApi: opts?.explicitApi,
+      mode: selfEngineMode,
+    });
 
     try {
       const resp = await fetch("/api/images/generate", {
@@ -394,7 +405,8 @@ export const ImagesStudio: React.FC<ImagesStudioProps> = ({
           stylePreset: stylePreset === "none" ? undefined : stylePreset,
           count: task === "upscale" ? 1 : variations,
           background: transparentBg ? "transparent" : "auto",
-          preferredProvider: providerPref,
+          preferredProvider: effectiveProvider,
+          engine: effectiveProvider === "procedural-image" ? "procedural" : "auto",
           task,
           sourceImageBase64: opts?.overrideSource?.base64 ?? sourceImage?.base64,
           sourceMimeType: opts?.overrideSource?.mimeType ?? sourceImage?.mimeType,
@@ -1063,16 +1075,37 @@ export const ImagesStudio: React.FC<ImagesStudioProps> = ({
                   </select>
 
                   <select
+                    value={selfEngineMode}
+                    onChange={(e) => {
+                      const nextMode = e.target.value as typeof selfEngineMode;
+                      setSelfEngineMode(nextMode);
+                      setProviderPref(
+                        nextMode === "api-preferred" || nextMode === "cloud-preferred"
+                          ? "auto"
+                          : "procedural-image"
+                      );
+                    }}
+                    aria-label="Global engine mode"
+                    className="rounded-lg border border-sky-800/70 bg-[#060913] px-2.5 py-2 text-sky-200 cursor-pointer"
+                  >
+                    <option value="local-first">Local-First (Default)</option>
+                    <option value="local-only">No-API Only</option>
+                    <option value="api-preferred">API Preferred</option>
+                    <option value="cloud-preferred">Cloud Preferred</option>
+                    <option value="hybrid-auto">Hybrid Auto</option>
+                  </select>
+
+                  <select
                     value={providerPref}
                     onChange={(e) => setProviderPref(e.target.value)}
                     aria-label="Image provider"
                     className="rounded-lg border border-slate-700 bg-[#060913] px-2.5 py-2 text-slate-200 cursor-pointer"
                   >
+                    <option value="procedural-image">Local Procedural (Default)</option>
                     <option value="auto">Auto Provider</option>
                     <option value="gemini-3.1-flash-lite-image">Gemini 3.1 Flash Lite</option>
                     <option value="gemini-nano-banana-3">Nano Banana 3 (v1beta)</option>
                     <option value="openai-images">OpenAI DALL·E 3</option>
-                    <option value="procedural-image">Local Procedural</option>
                   </select>
 
                   <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer px-1">
@@ -1086,23 +1119,37 @@ export const ImagesStudio: React.FC<ImagesStudioProps> = ({
                   </label>
                 </div>
 
-                <button
-                  type="submit"
-                  disabled={!prompt.trim() || loading}
-                  className="inline-flex items-center gap-2 rounded-xl bg-sky-600 px-4 py-2 text-xs sm:text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-45 transition-colors cursor-pointer"
-                >
-                  {loading ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      <span>Generating...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Wand2 className="h-4 w-4" />
-                      <span>{sourceImage ? "Apply Edit" : "Generate Image"}</span>
-                    </>
+                <div className="flex flex-wrap items-center gap-2">
+                  {selfEngineMode !== "local-only" && (
+                    <button
+                      type="button"
+                      disabled={!prompt.trim() || loading}
+                      onClick={() => void runImageRequest({ explicitApi: true })}
+                      title="Explicitly request cloud API for this generation (falls back to local if unavailable)"
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-[#060913] px-3 py-2 text-xs font-medium text-slate-200 hover:border-sky-600 hover:text-white disabled:opacity-45 transition-colors cursor-pointer"
+                    >
+                      <Plug className="h-3.5 w-3.5 text-sky-400" />
+                      <span>Use API</span>
+                    </button>
                   )}
-                </button>
+                  <button
+                    type="submit"
+                    disabled={!prompt.trim() || loading}
+                    className="inline-flex items-center gap-2 rounded-xl bg-sky-600 px-4 py-2 text-xs sm:text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-45 transition-colors cursor-pointer"
+                  >
+                    {loading ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        <span>Generating...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Wand2 className="h-4 w-4" />
+                        <span>{sourceImage ? "Apply Edit" : "Generate Image"}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
             </form>
 

@@ -18,6 +18,7 @@ export type ThreeArchetypeId =
   | "tree"
   | "lamp"
   | "crystal"
+  | "angel-hologram"
   | "image-relief";
 
 export type MaterialPresetId =
@@ -51,6 +52,7 @@ export interface ThreeAssetParams {
   haloRing: boolean;
   emissiveTrim: boolean;
   sourceImageDataUrl?: string;
+  normalMapDataUrl?: string;
   referenceTextureDataUrl?: string;
 }
 
@@ -87,6 +89,7 @@ export const THREE_ARCHETYPES: Array<{ id: ThreeArchetypeId; label: string; cate
   { id: "tree", label: "Stylized Tree", category: "Nature" },
   { id: "lamp", label: "Designer Lamp", category: "Product" },
   { id: "crystal", label: "Relic Crystal", category: "Artifact" },
+  { id: "angel-hologram", label: "Celestial Angel", category: "Hologram" },
   { id: "image-relief", label: "Image Relief", category: "Image-to-3D" },
 ];
 
@@ -975,34 +978,530 @@ function buildCrystal(): { group: THREE.Group; animations: THREE.AnimationClip[]
   return { group: g, animations: [clip] };
 }
 
-async function buildImageRelief(sourceDataUrl?: string): Promise<{
+async function loadSafeImage(url?: string): Promise<HTMLImageElement | null> {
+  if (!url || !canUseCanvas()) return null;
+  return new Promise<HTMLImageElement | null>((resolve) => {
+    const el = new Image();
+    el.crossOrigin = "anonymous";
+    el.onload = () => resolve(el);
+    el.onerror = () => resolve(null);
+    el.src = url;
+  });
+}
+
+/**
+ * Multi-part 3D Celestial Angel Hologram sculpture crafted with layered articulated wings,
+ * dual-ring diamond halo, sculpted bodice/torso/limbs, tiered flowing gown petals,
+ * dual-tone hair ribbons, sapphire crystal pendants, and optional projected artwork/normal cues.
+ */
+async function buildAngelHologram(
+  detailLevel: "standard" | "high",
+  sourceDataUrl?: string,
+  normalMapDataUrl?: string
+): Promise<{
+  group: THREE.Group;
+  animations: THREE.AnimationClip[];
+}> {
+  const g = new THREE.Group();
+  g.name = "AngelHologram_Root";
+
+  const featherWhiteMat = makeMat({
+    color: "#e2e8f0",
+    roughness: 0.34,
+    metalness: 0.14,
+    clearcoat: 0.45,
+    emissive: "#60a5fa",
+    emissiveIntensity: 0.16,
+    textureKind: "feather",
+    role: "primary",
+  });
+  const featherTipMat = makeMat({
+    color: "#bae6fd",
+    roughness: 0.28,
+    metalness: 0.2,
+    emissive: "#38bdf8",
+    emissiveIntensity: 0.24,
+    role: "primary",
+  });
+  const obsidianMat = makeMat({
+    color: "#0f172a",
+    roughness: 0.3,
+    metalness: 0.58,
+    clearcoat: 0.65,
+    emissive: "#0c4a6e",
+    emissiveIntensity: 0.18,
+    role: "secondary",
+  });
+  const laceSilverMat = makeMat({
+    color: "#cbd5e1",
+    roughness: 0.36,
+    metalness: 0.42,
+    emissive: "#93c5fd",
+    emissiveIntensity: 0.18,
+    role: "secondary",
+  });
+  const skinMat = makeMat({
+    color: "#e9e6f5",
+    roughness: 0.46,
+    metalness: 0.05,
+    clearcoat: 0.2,
+    emissive: "#7dd3fc",
+    emissiveIntensity: 0.1,
+    role: "primary",
+  });
+  const sapphireMat = makeMat({
+    color: "#38bdf8",
+    roughness: 0.08,
+    metalness: 0.22,
+    transmission: 0.58,
+    emissive: "#2563eb",
+    emissiveIntensity: 0.95,
+    clearcoat: 1.0,
+    role: "trim",
+  });
+  const haloMetalMat = makeMat({
+    color: "#e0f2fe",
+    roughness: 0.14,
+    metalness: 0.88,
+    emissive: "#38bdf8",
+    emissiveIntensity: 0.55,
+    role: "trim",
+  });
+
+  // Base glowing crystal projector ring beneath winged boots
+  const baseRing = addMesh(
+    g,
+    new THREE.TorusGeometry(0.92, 0.022, 12, 64),
+    haloMetalMat,
+    "Angel_BaseHalo",
+    [0, 0.06, 0],
+    [Math.PI / 2, 0, 0]
+  );
+  baseRing.castShadow = false;
+  addMesh(
+    g,
+    new THREE.TorusGeometry(0.62, 0.012, 10, 48),
+    sapphireMat,
+    "Angel_BaseInnerRing",
+    [0, 0.09, 0],
+    [Math.PI / 2, 0, 0]
+  );
+
+  const body = new THREE.Group();
+  body.name = "Angel_Body";
+  body.position.y = 0.06;
+  g.add(body);
+
+  // Legs & sculpted winged boots
+  const legGeo = new THREE.CylinderGeometry(0.088, 0.064, 0.92, detailLevel === "high" ? 16 : 12);
+  addMesh(body, legGeo, skinMat, "Angel_Leg_L", [-0.11, 1.06, 0.02], [0.06, 0, -0.05]);
+  addMesh(body, legGeo, skinMat, "Angel_Leg_R", [0.12, 1.02, -0.04], [-0.08, 0, 0.06]);
+
+  const bootGeo = new THREE.CylinderGeometry(0.072, 0.048, 0.62, 12);
+  addMesh(body, bootGeo, obsidianMat, "Angel_Boot_L", [-0.14, 0.44, 0.06], [0.14, 0, -0.04]);
+  addMesh(body, bootGeo, obsidianMat, "Angel_Boot_R", [0.14, 0.4, -0.06], [-0.12, 0, 0.05]);
+
+  // Mini ankle wing fins on boots
+  [-1, 1].forEach((side) => {
+    const fin = new THREE.ConeGeometry(0.055, 0.24, 4);
+    addMesh(
+      body,
+      fin,
+      featherTipMat,
+      `Angel_BootWing_${side < 0 ? "L" : "R"}`,
+      [side * 0.21, 0.46, -0.02],
+      [0.35, side * 0.4, side * -0.9],
+      [0.45, 1, 1]
+    );
+    addMesh(
+      body,
+      new THREE.OctahedronGeometry(0.045, 0),
+      sapphireMat,
+      `Angel_BootGem_${side < 0 ? "L" : "R"}`,
+      [side * 0.14, 0.64, 0.07]
+    );
+  });
+
+  // Layered flowing obsidian + silver-lace gown skirt (tiered 3D fluted ribbons)
+  const skirtGroup = new THREE.Group();
+  skirtGroup.name = "Angel_FlowingGown";
+  skirtGroup.position.set(0, 1.48, -0.02);
+  body.add(skirtGroup);
+
+  const petalCount = detailLevel === "high" ? 14 : 10;
+  for (let i = 0; i < petalCount; i++) {
+    const angle = (i / petalCount) * Math.PI * 2;
+    // Open front slightly so legs stay gracefully visible
+    const isFrontGap = Math.cos(angle) > 0.68;
+    const h = isFrontGap ? 0.56 : 1.08 + Math.sin(i * 1.7) * 0.24;
+    const flare = isFrontGap ? 0.36 : 0.68 + Math.cos(i * 1.3) * 0.14;
+    const petal = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.09, flare * 0.42, h, 6, 1, true),
+      i % 3 === 0 ? laceSilverMat : obsidianMat
+    );
+    petal.name = `Angel_GownPetal_${i}`;
+    petal.position.set(
+      Math.sin(angle) * (isFrontGap ? 0.2 : 0.32),
+      -h * 0.46,
+      Math.cos(angle) * (isFrontGap ? 0.14 : 0.28)
+    );
+    petal.rotation.set(
+      Math.cos(angle) * (isFrontGap ? -0.35 : 0.42),
+      angle,
+      -Math.sin(angle) * 0.42
+    );
+    petal.castShadow = true;
+    petal.receiveShadow = true;
+    skirtGroup.add(petal);
+
+    // Hanging sapphire crystal drops around gown rim
+    if (i % 2 === 0 && !isFrontGap) {
+      addMesh(
+        skirtGroup,
+        new THREE.OctahedronGeometry(0.052, 0),
+        sapphireMat,
+        `Angel_GownGem_${i}`,
+        [Math.sin(angle) * 0.58, -0.78 - (i % 4) * 0.08, Math.cos(angle) * 0.48],
+        [0, angle, 0],
+        [0.7, 1.85, 0.7]
+      );
+    }
+  }
+
+  // Sculpted torso, corset & bodice using LatheGeometry for authentic silhouette
+  const torsoPts = [
+    new THREE.Vector2(0.02, 0.0),
+    new THREE.Vector2(0.24, 0.08),
+    new THREE.Vector2(0.16, 0.28),
+    new THREE.Vector2(0.15, 0.42),
+    new THREE.Vector2(0.23, 0.62),
+    new THREE.Vector2(0.2, 0.76),
+    new THREE.Vector2(0.08, 0.86),
+    new THREE.Vector2(0.06, 0.96),
+  ];
+  const torsoGeo = new THREE.LatheGeometry(torsoPts, detailLevel === "high" ? 28 : 18);
+  addMesh(body, torsoGeo, obsidianMat, "Angel_CorsetTorso", [0, 1.44, 0], [0, 0, 0], [1.0, 1.0, 0.76]);
+
+  // Center sapphire chest brooch & waist diamond
+  addMesh(body, new THREE.OctahedronGeometry(0.075, 0), sapphireMat, "Angel_ChestGem", [0, 2.0, 0.16], [0, 0, 0], [0.75, 1.45, 0.55]);
+  addMesh(body, new THREE.OctahedronGeometry(0.095, 0), sapphireMat, "Angel_WaistGem", [0, 1.62, 0.16], [0, 0, 0], [0.8, 1.55, 0.6]);
+
+  // Shoulders & graceful extended arms
+  [-1, 1].forEach((side) => {
+    const label = side < 0 ? "L" : "R";
+    addMesh(body, new THREE.SphereGeometry(0.09, 12, 12), skinMat, `Angel_Shoulder_${label}`, [side * 0.25, 2.16, 0]);
+    addMesh(
+      body,
+      new THREE.CylinderGeometry(0.055, 0.044, 0.58, 10),
+      skinMat,
+      `Angel_UpperArm_${label}`,
+      [side * 0.4, 1.9, 0.05],
+      [0.18, 0, side * -0.58]
+    );
+    // Flowing translucent gothic sleeve drape
+    addMesh(
+      body,
+      new THREE.ConeGeometry(0.18, 0.52, 8, 1, true),
+      obsidianMat,
+      `Angel_Sleeve_${label}`,
+      [side * 0.44, 1.82, -0.02],
+      [0.1, 0, side * -0.52]
+    );
+    addMesh(
+      body,
+      new THREE.CylinderGeometry(0.04, 0.032, 0.42, 10),
+      skinMat,
+      `Angel_Forearm_${label}`,
+      [side * 0.6, 1.62, 0.14],
+      [0.32, 0, side * -0.78]
+    );
+  });
+
+  // Head & sculpted gothic crown
+  const headGroup = new THREE.Group();
+  headGroup.name = "Angel_Head";
+  headGroup.position.set(0, 2.48, 0.02);
+  body.add(headGroup);
+
+  addMesh(headGroup, new THREE.SphereGeometry(0.175, 20, 20), skinMat, "Angel_HeadSphere", [0, 0, 0], [0, 0, 0], [0.92, 1.06, 0.94]);
+  // Luminous sapphire eyes
+  [-1, 1].forEach((side) => {
+    addMesh(
+      headGroup,
+      new THREE.SphereGeometry(0.026, 10, 10),
+      sapphireMat,
+      `Angel_Eye_${side < 0 ? "L" : "R"}`,
+      [side * 0.062, -0.012, 0.148],
+      [0, 0, 0],
+      [1.1, 0.85, 0.5]
+    );
+  });
+
+  // Dual black-and-white hair crown & flowing hair ribbons
+  const hairCount = detailLevel === "high" ? 12 : 8;
+  for (let i = 0; i < hairCount; i++) {
+    const spread = ((i / (hairCount - 1)) - 0.5) * 1.1;
+    const isDarkStrand = i >= Math.floor(hairCount / 2) && i % 2 === 1;
+    const curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(spread * 0.22, 0.12, -0.04),
+      new THREE.Vector3(spread * 0.62, -0.25, -0.18),
+      new THREE.Vector3(spread * 0.96, -0.72, -0.22 + Math.abs(spread) * 0.18),
+      new THREE.Vector3(spread * 1.18, -1.25 - (i % 3) * 0.12, -0.14),
+    ]);
+    const tube = new THREE.TubeGeometry(curve, 14, 0.036 + (i % 2) * 0.012, 6, false);
+    addMesh(
+      headGroup,
+      tube,
+      isDarkStrand ? obsidianMat : laceSilverMat,
+      `Angel_HairRibbon_${i}`
+    );
+  }
+  // Obsidian crown tiara spikes
+  for (let c = -2; c <= 2; c++) {
+    addMesh(
+      headGroup,
+      new THREE.ConeGeometry(0.028, 0.16 - Math.abs(c) * 0.022, 4),
+      c === 0 ? sapphireMat : obsidianMat,
+      `Angel_CrownSpike_${c + 2}`,
+      [c * 0.075, 0.2, 0.06],
+      [-0.25, 0, c * -0.18]
+    );
+  }
+
+  // Multi-ring Celestial Diamond Halo floating above head
+  const haloGroup = new THREE.Group();
+  haloGroup.name = "Angel_CelestialHalo";
+  haloGroup.position.set(0, 0.44, -0.02);
+  haloGroup.rotation.x = 0.24;
+  headGroup.add(haloGroup);
+
+  addMesh(haloGroup, new THREE.TorusGeometry(0.46, 0.018, 12, 64), haloMetalMat, "Angel_HaloOuter", [0, 0, 0], [Math.PI / 2, 0, 0]);
+  addMesh(haloGroup, new THREE.TorusGeometry(0.36, 0.01, 10, 48), haloMetalMat, "Angel_HaloInner", [0, 0, 0], [Math.PI / 2, 0, 0]);
+  for (let h = 0; h < 6; h++) {
+    const a = (h / 6) * Math.PI * 2;
+    const isMain = h === 0;
+    addMesh(
+      haloGroup,
+      new THREE.OctahedronGeometry(isMain ? 0.095 : 0.048, 0),
+      sapphireMat,
+      `Angel_HaloStar_${h}`,
+      [Math.sin(a) * 0.46, 0, Math.cos(a) * 0.46],
+      [0, a, 0],
+      [0.72, 1.55, 0.42]
+    );
+  }
+
+  // Articulated Feathered Angel Wings (left & right swept arcs)
+  const buildWingSide = (side: -1 | 1): THREE.Group => {
+    const wing = new THREE.Group();
+    wing.name = side < 0 ? "Angel_Wing_L" : "Angel_Wing_R";
+    wing.position.set(side * 0.14, 2.08, -0.16);
+    body.add(wing);
+
+    const primaryCount = detailLevel === "high" ? 13 : 9;
+    const secondaryCount = detailLevel === "high" ? 9 : 6;
+
+    // Wing bone spine curve
+    const spineCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(side * 0.42, 0.46, -0.18),
+      new THREE.Vector3(side * 0.88, 0.92, -0.32),
+      new THREE.Vector3(side * 1.24, 1.18, -0.38),
+    ]);
+    addMesh(wing, new THREE.TubeGeometry(spineCurve, 12, 0.045, 8, false), obsidianMat, `Angel_WingSpine_${side < 0 ? "L" : "R"}`);
+
+    for (let i = 0; i < primaryCount; i++) {
+      const t = i / (primaryCount - 1);
+      const pt = spineCurve.getPoint(Math.min(1, 0.22 + t * 0.78));
+      const len = 0.75 + (1 - Math.abs(t - 0.55) * 1.1) * 0.72;
+      const geo = new THREE.ConeGeometry(0.11 - t * 0.032, len, 5);
+      const feather = addMesh(
+        wing,
+        geo,
+        i > primaryCount - 4 ? featherTipMat : featherWhiteMat,
+        `Angel_PrimaryFeather_${side < 0 ? "L" : "R"}_${i}`,
+        [pt.x + side * (0.28 + t * 0.16), pt.y - len * 0.16 + (t > 0.7 ? 0.24 : 0), pt.z - t * 0.06],
+        [0.08 + t * 0.06, side * -0.18, side * (-0.52 - t * 0.78)],
+        [0.34, 1.0, 1.15]
+      );
+      feather.castShadow = true;
+    }
+
+    for (let i = 0; i < secondaryCount; i++) {
+      const t = i / (secondaryCount - 1);
+      const pt = spineCurve.getPoint(0.15 + t * 0.6);
+      const len = 0.55 + (1 - t) * 0.42;
+      addMesh(
+        wing,
+        new THREE.ConeGeometry(0.085, len, 5),
+        featherTipMat,
+        `Angel_SecondaryFeather_${side < 0 ? "L" : "R"}_${i}`,
+        [pt.x + side * 0.14, pt.y - 0.45 - t * 0.18, pt.z + 0.06],
+        [0.18, side * -0.12, side * (-0.28 - t * 0.45)],
+        [0.3, 1.0, 1.0]
+      );
+    }
+
+    // Dangling sapphire wing-chain crystal gems
+    for (let d = 0; d < 3; d++) {
+      const pt = spineCurve.getPoint(0.45 + d * 0.22);
+      addMesh(
+        wing,
+        new THREE.OctahedronGeometry(0.052, 0),
+        sapphireMat,
+        `Angel_WingGem_${side < 0 ? "L" : "R"}_${d}`,
+        [pt.x + side * 0.18, pt.y - 0.36 - d * 0.12, pt.z + 0.08],
+        [0, 0, 0],
+        [0.65, 1.75, 0.65]
+      );
+    }
+
+    return wing;
+  };
+
+  const leftWing = buildWingSide(-1);
+  const rightWing = buildWingSide(1);
+
+  // Optional holographic artwork relief core medallion projected from the user's attached angel artwork
+  if (sourceDataUrl && canUseCanvas()) {
+    const img = await loadSafeImage(sourceDataUrl);
+    if (img) {
+      const normImg = normalMapDataUrl ? await loadSafeImage(normalMapDataUrl) : null;
+      const aspect = (img.naturalWidth || 1) / Math.max(1, img.naturalHeight || 1);
+      const artH = 2.65;
+      const artW = artH * aspect;
+      const artGeo = new THREE.PlaneGeometry(artW, artH, 32, 32);
+
+      // Subtle curved holographic projection displacement derived from luminance
+      const c = document.createElement("canvas");
+      const sz = 64;
+      c.width = sz;
+      c.height = sz;
+      const ctx = c.getContext("2d");
+      if (ctx) {
+        ctx.drawImage(img, 0, 0, sz, sz);
+        const px = ctx.getImageData(0, 0, sz, sz).data;
+        const pos = artGeo.attributes.position;
+        const uv = artGeo.attributes.uv;
+        for (let i = 0; i < pos.count; i++) {
+          const u = Math.min(0.999, Math.max(0, uv.getX(i)));
+          const v = Math.min(0.999, Math.max(0, 1 - uv.getY(i)));
+          const idx = (Math.floor(v * (sz - 1)) * sz + Math.floor(u * (sz - 1))) * 4;
+          const lum = (0.299 * px[idx] + 0.587 * px[idx + 1] + 0.114 * px[idx + 2]) / 255;
+          pos.setZ(i, lum * 0.28 - 0.06);
+        }
+        artGeo.computeVertexNormals();
+      }
+
+      const colorTex = new THREE.Texture(img);
+      colorTex.colorSpace = THREE.SRGBColorSpace;
+      colorTex.needsUpdate = true;
+
+      let normalTex: THREE.Texture | undefined;
+      if (normImg) {
+        normalTex = new THREE.Texture(normImg);
+        normalTex.needsUpdate = true;
+      }
+
+      const artMat = new THREE.MeshPhysicalMaterial({
+        map: colorTex,
+        normalMap: normalTex,
+        normalScale: new THREE.Vector2(0.85, 0.85),
+        transparent: true,
+        opacity: 0.72,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        roughness: 0.25,
+        metalness: 0.1,
+        emissive: new THREE.Color("#38bdf8"),
+        emissiveIntensity: 0.22,
+        side: THREE.DoubleSide,
+      });
+      artMat.userData.role = "accent";
+
+      const artLayer = new THREE.Mesh(artGeo, artMat);
+      artLayer.name = "Angel_ArtworkHoloProjection";
+      artLayer.position.set(0, 1.56, 0.05);
+      body.add(artLayer);
+    }
+  }
+
+  // Smooth idle float + breathing wing animation clip
+  const clip = new THREE.AnimationClip("AngelHologramFloat", 4.0, [
+    new THREE.VectorKeyframeTrack(
+      "Angel_Body.position",
+      [0, 1.0, 2.0, 3.0, 4.0],
+      [0, 0.06, 0, 0, 0.14, 0, 0, 0.06, 0, 0, 0.14, 0, 0, 0.06, 0]
+    ),
+    new THREE.QuaternionKeyframeTrack(
+      `${leftWing.name}.quaternion`,
+      [0, 2.0, 4.0],
+      [
+        ...new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0.12, 0)).toArray(),
+        ...new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0.28, 0.04)).toArray(),
+        ...new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0.12, 0)).toArray(),
+      ]
+    ),
+    new THREE.QuaternionKeyframeTrack(
+      `${rightWing.name}.quaternion`,
+      [0, 2.0, 4.0],
+      [
+        ...new THREE.Quaternion().setFromEuler(new THREE.Euler(0, -0.12, 0)).toArray(),
+        ...new THREE.Quaternion().setFromEuler(new THREE.Euler(0, -0.28, -0.04)).toArray(),
+        ...new THREE.Quaternion().setFromEuler(new THREE.Euler(0, -0.12, 0)).toArray(),
+      ]
+    ),
+    new THREE.QuaternionKeyframeTrack(
+      "Angel_CelestialHalo.quaternion",
+      [0, 2.0, 4.0],
+      [
+        ...new THREE.Quaternion().setFromEuler(new THREE.Euler(0.24, 0, 0)).toArray(),
+        ...new THREE.Quaternion().setFromEuler(new THREE.Euler(0.24, Math.PI, 0)).toArray(),
+        ...new THREE.Quaternion().setFromEuler(new THREE.Euler(0.24, Math.PI * 2, 0)).toArray(),
+      ]
+    ),
+  ]);
+
+  return { group: g, animations: [clip] };
+}
+
+/**
+ * Dual-Shell Volumetric 3D Image-to-3D Reconstruction (NO flat box backing frame).
+ * Automatically masks dark/light/transparent backgrounds from the image corners,
+ * builds a displaced front surface + mirrored sculpted back shell + edge rim skirt,
+ * computes smooth vertex normals, and optionally applies a supplied normal map.
+ */
+async function buildImageRelief(
+  sourceDataUrl?: string,
+  normalMapDataUrl?: string
+): Promise<{
   group: THREE.Group;
   animations: THREE.AnimationClip[];
 }> {
   const g = new THREE.Group();
   g.name = "ImageRelief_Root";
-  const frameMat = makeMat({ color: "#1e293b", roughness: 0.35, metalness: 0.78, textureKind: "brushed", role: "secondary" });
 
-  // Build heightfield plane displaced by actual pixel luminance from uploaded image
-  const segs = 64;
-  const plane = new THREE.PlaneGeometry(3.0, 3.0, segs, segs);
+  const segs = 56;
+  const frontGeo = new THREE.PlaneGeometry(2.8, 2.8, segs, segs);
+  const backGeo = new THREE.PlaneGeometry(2.8, 2.8, segs, segs);
   let albedoTex: THREE.Texture | undefined;
+  let alphaTex: THREE.Texture | undefined;
+  let normalTex: THREE.Texture | undefined;
+  let hasAlphaMask = false;
 
   if (sourceDataUrl && canUseCanvas()) {
-    const img = await new Promise<HTMLImageElement | null>((resolve) => {
-      const el = new Image();
-      el.crossOrigin = "anonymous";
-      el.onload = () => resolve(el);
-      el.onerror = () => resolve(null);
-      el.src = sourceDataUrl;
-    });
+    const img = await loadSafeImage(sourceDataUrl);
     if (img) {
-      const aspect = img.naturalWidth / Math.max(1, img.naturalHeight);
+      const normImg = normalMapDataUrl ? await loadSafeImage(normalMapDataUrl) : null;
+      const aspect = (img.naturalWidth || 1) / Math.max(1, img.naturalHeight || 1);
       if (aspect > 1.05) {
-        plane.scale(1, 1 / aspect, 1);
+        frontGeo.scale(1, 1 / aspect, 1);
+        backGeo.scale(1, 1 / aspect, 1);
       } else if (aspect < 0.95) {
-        plane.scale(aspect, 1, 1);
+        frontGeo.scale(aspect, 1, 1);
+        backGeo.scale(aspect, 1, 1);
       }
+
       const c = document.createElement("canvas");
       const size = 96;
       c.width = size;
@@ -1011,41 +1510,169 @@ async function buildImageRelief(sourceDataUrl?: string): Promise<{
       if (ctx) {
         ctx.drawImage(img, 0, 0, size, size);
         const px = ctx.getImageData(0, 0, size, size).data;
-        const pos = plane.attributes.position;
-        const uv = plane.attributes.uv;
-        for (let i = 0; i < pos.count; i++) {
-          const u = Math.min(0.999, Math.max(0, uv.getX(i)));
-          const v = Math.min(0.999, Math.max(0, 1 - uv.getY(i)));
-          const x = Math.floor(u * (size - 1));
-          const y = Math.floor(v * (size - 1));
-          const idx = (y * size + x) * 4;
+
+        // Detect background polarity from corners
+        let cornerLum = 0;
+        let cornerAlpha = 0;
+        let cCount = 0;
+        for (const cx of [0, 1, size - 2, size - 1]) {
+          for (const cy of [0, 1, size - 2, size - 1]) {
+            const ci = (cy * size + cx) * 4;
+            cornerLum += (0.299 * px[ci] + 0.587 * px[ci + 1] + 0.114 * px[ci + 2]) / 255;
+            cornerAlpha += px[ci + 3] / 255;
+            cCount += 1;
+          }
+        }
+        const bgIsDark = cornerAlpha / cCount > 0.35 && cornerLum / cCount < 0.16;
+        const bgIsLight = cornerAlpha / cCount > 0.35 && cornerLum / cCount > 0.84;
+
+        // Generate soft foreground alpha mask so background drops cleanly away
+        const maskCanvas = document.createElement("canvas");
+        maskCanvas.width = size;
+        maskCanvas.height = size;
+        const mCtx = maskCanvas.getContext("2d");
+        const mImg = mCtx?.createImageData(size, size);
+
+        const posF = frontGeo.attributes.position;
+        const posB = backGeo.attributes.position;
+        const uvF = frontGeo.attributes.uv;
+
+        for (let y = 0; y < size; y++) {
+          for (let x = 0; x < size; x++) {
+            const idx = (y * size + x) * 4;
+            const lum = (0.299 * px[idx] + 0.587 * px[idx + 1] + 0.114 * px[idx + 2]) / 255;
+            const a = px[idx + 3] / 255;
+            let fgWeight = a;
+            if (bgIsDark) fgWeight = Math.min(1, Math.max(0, (lum - 0.04) / 0.22)) * a;
+            else if (bgIsLight) fgWeight = Math.min(1, Math.max(0, (0.94 - lum) / 0.22)) * a;
+            if (mImg) {
+              const v = Math.round(fgWeight * 255);
+              mImg.data[idx] = v;
+              mImg.data[idx + 1] = v;
+              mImg.data[idx + 2] = v;
+              mImg.data[idx + 3] = 255;
+            }
+          }
+        }
+        if (mCtx && mImg) {
+          mCtx.putImageData(mImg, 0, 0);
+          alphaTex = new THREE.CanvasTexture(maskCanvas);
+          alphaTex.needsUpdate = true;
+          hasAlphaMask = bgIsDark || bgIsLight || cornerAlpha / cCount < 0.35;
+        }
+
+        // Displace front shell forward and sculpted mirrored back shell backward (volumetric depth)
+        for (let i = 0; i < posF.count; i++) {
+          const u = Math.min(0.999, Math.max(0, uvF.getX(i)));
+          const v = Math.min(0.999, Math.max(0, 1 - uvF.getY(i)));
+          const sx = Math.floor(u * (size - 1));
+          const sy = Math.floor(v * (size - 1));
+          const idx = (sy * size + sx) * 4;
           const lum = (0.299 * px[idx] + 0.587 * px[idx + 1] + 0.114 * px[idx + 2]) / 255;
           const alpha = px[idx + 3] / 255;
-          pos.setZ(i, lum * alpha * 0.62);
+
+          // Center-weighted volume bulge so the silhouette has rounded 3D thickness
+          const cx = (u - 0.5) * 2;
+          const cy = (v - 0.5) * 2;
+          const radial = Math.max(0, 1 - Math.sqrt(cx * cx + cy * cy) * 0.85);
+          const fgBoost = bgIsDark
+            ? Math.min(1, Math.max(0, (lum - 0.04) / 0.25))
+            : bgIsLight
+            ? Math.min(1, Math.max(0, (0.94 - lum) / 0.25))
+            : alpha;
+
+          const depthFront = fgBoost * (0.14 + lum * 0.44 + radial * 0.22);
+          const depthBack = -fgBoost * (0.1 + lum * 0.24 + radial * 0.18);
+
+          posF.setZ(i, depthFront);
+          posB.setZ(i, depthBack);
         }
-        plane.computeVertexNormals();
+        frontGeo.computeVertexNormals();
+        backGeo.computeVertexNormals();
       }
+
       albedoTex = new THREE.Texture(img);
       albedoTex.colorSpace = THREE.SRGBColorSpace;
       albedoTex.needsUpdate = true;
+
+      if (normImg) {
+        normalTex = new THREE.Texture(normImg);
+        normalTex.needsUpdate = true;
+      }
     }
+  } else {
+    // Clean sculpted fallback diamond relief when running headless or without an uploaded image
+    const posF = frontGeo.attributes.position;
+    const posB = backGeo.attributes.position;
+    for (let i = 0; i < posF.count; i++) {
+      const x = posF.getX(i) / 1.4;
+      const y = posF.getY(i) / 1.4;
+      const dome = Math.max(0, 1 - (x * x + y * y));
+      posF.setZ(i, dome * 0.55);
+      posB.setZ(i, -dome * 0.35);
+    }
+    frontGeo.computeVertexNormals();
+    backGeo.computeVertexNormals();
   }
 
-  const reliefMat = new THREE.MeshPhysicalMaterial({
-    color: albedoTex ? 0xffffff : 0x94a3b8,
+  const frontMat = new THREE.MeshPhysicalMaterial({
+    color: albedoTex ? 0xffffff : 0x7dd3fc,
     map: albedoTex,
-    roughness: 0.42,
-    metalness: 0.12,
-    clearcoat: 0.3,
-    side: THREE.DoubleSide,
+    alphaMap: hasAlphaMask ? alphaTex : undefined,
+    alphaTest: hasAlphaMask ? 0.18 : 0,
+    normalMap: normalTex,
+    normalScale: new THREE.Vector2(0.9, 0.9),
+    transparent: hasAlphaMask,
+    roughness: 0.36,
+    metalness: 0.16,
+    clearcoat: 0.38,
+    side: THREE.FrontSide,
   });
-  reliefMat.userData.role = "primary";
+  frontMat.userData.role = "primary";
 
-  addMesh(g, plane, reliefMat, "ImageRelief_Surface", [0, 1.75, 0.18]);
-  addMesh(g, new THREE.BoxGeometry(3.22, 3.22, 0.24), frameMat, "ImageRelief_Backing", [0, 1.75, 0.04]);
-  addMesh(g, new THREE.BoxGeometry(3.4, 0.24, 0.9), frameMat, "ImageRelief_Stand", [0, 0.12, 0.04]);
+  const backMat = new THREE.MeshPhysicalMaterial({
+    color: albedoTex ? 0xdbeafe : 0x38bdf8,
+    map: albedoTex,
+    alphaMap: hasAlphaMask ? alphaTex : undefined,
+    alphaTest: hasAlphaMask ? 0.18 : 0,
+    transparent: hasAlphaMask,
+    opacity: 0.92,
+    roughness: 0.48,
+    metalness: 0.24,
+    emissive: new THREE.Color("#0c4a6e"),
+    emissiveIntensity: 0.28,
+    side: THREE.BackSide,
+  });
+  backMat.userData.role = "secondary";
 
-  return { group: g, animations: [] };
+  // Luminous sapphire rim ring beneath the floating volumetric sculpture
+  const rimMat = makeMat({
+    color: "#7dd3fc",
+    emissive: "#0ea5e9",
+    emissiveIntensity: 0.85,
+    roughness: 0.18,
+    metalness: 0.78,
+    role: "trim",
+  });
+
+  addMesh(g, frontGeo, frontMat, "ImageRelief_FrontShell", [0, 1.65, 0.02]);
+  addMesh(g, backGeo, backMat, "ImageRelief_BackShell", [0, 1.65, -0.02]);
+  addMesh(g, new THREE.TorusGeometry(0.95, 0.02, 12, 64), rimMat, "ImageRelief_HoloBaseRing", [0, 0.08, 0], [Math.PI / 2, 0, 0]);
+
+  const clip = new THREE.AnimationClip("VolumetricReliefHover", 4.0, [
+    new THREE.VectorKeyframeTrack(
+      "ImageRelief_FrontShell.position",
+      [0, 2.0, 4.0],
+      [0, 1.65, 0.02, 0, 1.74, 0.02, 0, 1.65, 0.02]
+    ),
+    new THREE.VectorKeyframeTrack(
+      "ImageRelief_BackShell.position",
+      [0, 2.0, 4.0],
+      [0, 1.65, -0.02, 0, 1.74, -0.02, 0, 1.65, -0.02]
+    ),
+  ]);
+
+  return { group: g, animations: [clip] };
 }
 
 function groundGroupBottomCenter(group: THREE.Group): void {
@@ -1089,7 +1716,13 @@ export function applyMaterialEdit(group: THREE.Group, params: ThreeAssetParams):
 
   group.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
-    if (obj.name.startsWith("ImageRelief_Surface") && params.materialPreset === "auto") return;
+    if (
+      (obj.name.startsWith("ImageRelief_FrontShell") ||
+        obj.name.startsWith("ImageRelief_BackShell") ||
+        obj.name === "Angel_ArtworkHoloProjection") &&
+      params.materialPreset === "auto"
+    )
+      return;
     const mat = obj.material;
     if (!(mat instanceof THREE.MeshPhysicalMaterial)) return;
     const role = String(mat.userData.role || "primary");
@@ -1225,6 +1858,7 @@ export function disposeObject3D(root: THREE.Object3D): void {
         if (!m) return;
         const std = m as THREE.MeshStandardMaterial;
         std.map?.dispose();
+        std.alphaMap?.dispose();
         std.bumpMap?.dispose();
         std.normalMap?.dispose();
         std.roughnessMap?.dispose();
@@ -1277,8 +1911,15 @@ export async function buildParametric3DAsset(params: ThreeAssetParams): Promise<
     case "crystal":
       built = buildCrystal();
       break;
+    case "angel-hologram":
+      built = await buildAngelHologram(
+        params.detailLevel,
+        params.sourceImageDataUrl,
+        params.normalMapDataUrl
+      );
+      break;
     case "image-relief":
-      built = await buildImageRelief(params.sourceImageDataUrl);
+      built = await buildImageRelief(params.sourceImageDataUrl, params.normalMapDataUrl);
       break;
     default:
       built = buildEagle(params.detailLevel, params.wingSpan);

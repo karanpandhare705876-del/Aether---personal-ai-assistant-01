@@ -135,20 +135,28 @@ function getImageBetaClient(): GoogleGenAI {
 }
 
 function getMeshyApiKey(): string | undefined {
-  const key = process.env.MESHY_API_KEY?.trim();
-  return key ? key : undefined;
+  const rec = getIntegrationRecord("meshy_3d");
+  if (rec && !rec.enabled) return undefined;
+  const vaultKey = getDecryptedSecret("meshy_3d")?.apiKey?.trim();
+  if (vaultKey) return vaultKey;
+  const envKey = process.env.MESHY_API_KEY?.trim();
+  return envKey ? envKey : undefined;
 }
 
 function getTripoApiKey(): string | undefined {
-  const key = process.env.TRIPO_API_KEY?.trim();
-  return key ? key : undefined;
+  const rec = getIntegrationRecord("tripo_3d");
+  if (rec && !rec.enabled) return undefined;
+  const vaultKey = getDecryptedSecret("tripo_3d")?.apiKey?.trim();
+  if (vaultKey) return vaultKey;
+  const envKey = process.env.TRIPO_API_KEY?.trim();
+  return envKey ? envKey : undefined;
 }
 
 function hasActiveOpenAi(): boolean {
   const key = getOpenAiApiKey();
   if (!key) return false;
   const rec = getIntegrationRecord("openai");
-  return rec ? rec.connected && rec.permissions.generateContent : true;
+  return rec ? rec.enabled && rec.connected && rec.permissions.generateContent : true;
 }
 
 export function listCreativeProviders(): CreativeProviderStatus[] {

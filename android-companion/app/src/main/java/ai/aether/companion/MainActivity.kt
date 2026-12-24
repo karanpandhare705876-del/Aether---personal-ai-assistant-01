@@ -268,6 +268,60 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         @JavascriptInterface
+        fun startAetherOverlay(): Boolean {
+            return startCompanionService(AetherOverlayService::class.java)
+        }
+
+        @JavascriptInterface
+        fun stopAetherOverlay(): Boolean {
+            stopService(Intent(this@MainActivity, AetherOverlayService::class.java))
+            return true
+        }
+
+        @JavascriptInterface
+        fun startAerisOverlay(): Boolean {
+            return startCompanionService(AerisOverlayService::class.java)
+        }
+
+        @JavascriptInterface
+        fun stopAerisOverlay(): Boolean {
+            stopService(Intent(this@MainActivity, AerisOverlayService::class.java))
+            return true
+        }
+
+        @JavascriptInterface
+        fun getOverlayStates(): String {
+            return "{\"aether\":${BaseCompanionOverlayService.isAetherRunning},\"aeris\":${BaseCompanionOverlayService.isAerisRunning}}"
+        }
+
+        @JavascriptInterface
+        fun requestBatteryUnrestricted() {
+            runOnUiThread {
+                try {
+                    val intent = Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                    startActivity(intent)
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        private fun startCompanionService(serviceClass: Class<*>): Boolean {
+            if (!android.provider.Settings.canDrawOverlays(this@MainActivity)) {
+                runOnUiThread {
+                    startActivity(Intent(this@MainActivity, OverlayPermissionActivity::class.java))
+                }
+                return false
+            }
+            val intent = Intent(this@MainActivity, serviceClass)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+            return true
+        }
+
+        @JavascriptInterface
         fun openAccessibilitySettings() {
             deviceControl.openDeviceSetting("accessibility")
         }

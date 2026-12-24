@@ -1,28 +1,35 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   AlertCircle,
   Check,
-  Languages,
   Loader2,
-  Mic,
   Pause,
   Play,
   RotateCcw,
   Save,
   Sliders,
   Square,
-  Trash2,
-  Upload,
   Volume2,
   VolumeX,
 } from "lucide-react";
 import {
-  VoiceIdentityId,
+  VoiceEmotion,
   VoiceLanguage,
+  VoiceProviderId,
   VoiceSettingsState,
 } from "../types/aether";
-import { DEFAULT_VOICE_SETTINGS, LANGUAGE_OPTIONS } from "../utils/voiceProfiles";
+import {
+  DEFAULT_VOICE_SETTINGS,
+  LANGUAGE_OPTIONS,
+  UNIVERSAL_GEMINI_VOICE,
+  getActiveVoiceProfile,
+} from "../utils/voiceProfiles";
 import { VoicePlaybackStatus, voiceAudioController } from "../utils/voicePlayer";
+import {
+  SELF_ENGINE_MODE_META,
+  type SelfEngineMode,
+  useSelfEngineMode,
+} from "../utils/selfEngineMode";
 
 interface VoiceSettingsViewProps {
   settings: VoiceSettingsState;
@@ -33,124 +40,103 @@ interface VoiceSettingsViewProps {
   embedded?: boolean;
 }
 
-type StudioVoiceId = "orion" | "lyra" | "sera";
-type StudioPlaybackState = "idle" | "loading" | "playing" | "paused" | "stopped" | "error";
-
-interface StudioCharacterSpec {
-  id: StudioVoiceId;
-  codeName: "ORION" | "LYRA" | "SERA";
-  inspiredLabel: string;
-  assistant: "AETHER" | "AERIS";
-  samples: Record<string, string>;
+interface LanguageSample {
+  id: "hi" | "en" | "hinglish" | "mr" | "ja" | "ko";
+  label: string;
+  locale: VoiceLanguage;
+  text: string;
 }
 
-interface AuthorizedRecordingMeta {
-  characterId: StudioVoiceId;
-  characterName: string;
-  assistant: "AETHER" | "AERIS";
-  hasAuthorizedRecording: boolean;
-  fileName?: string;
-  mimeType?: string;
-  sizeBytes?: number;
-  updatedAt?: number;
-  audioUrl?: string;
-}
-
-interface StagedRecording {
-  file: File;
-  source: "upload" | "mic";
-}
-
-// Strictly ONLY the three requested studio profiles: ORION, LYRA, SERA.
-const STUDIO_PROFILES: StudioCharacterSpec[] = [
+const LANGUAGE_SAMPLES: LanguageSample[] = [
   {
-    id: "orion",
-    codeName: "ORION",
-    inspiredLabel: "Itachi-inspired Male AI voice",
-    assistant: "AETHER",
-    samples: {
-      "en-US": "Look closely beneath the surface. Clarity arrives when the mind becomes still.",
-      "en-IN": "Look closely beneath the surface. Clarity arrives when the mind becomes still.",
-      "hi-IN": "सतह से आगे ध्यान से देखिए। जब मन शांत होता है, तभी स्पष्टता मिलती है।",
-      "mr-IN": "वरवरच्या पलीकडे नीट पहा. मन पूर्ण शांत झाल्यावरच खरी स्पष्टता दिसते.",
-      "ja-JP": "表面の奥を静かに見つめてください。心が澄むとき、答えが見えてきます。",
-      "ko-KR": "표면 너머를 차분히 보세요. 마음이 고요해질 때 진정한 명확함이 보입니다.",
-      "es-ES": "Mira más allá de la superficie. La claridad llega cuando la mente está en calma.",
-      "fr-FR": "Regardez au-delà de la surface. La clarté vient lorsque l'esprit est calme.",
-      "de-DE": "Schau genau unter die Oberfläche. Klarheit entsteht, wenn der Geist still wird.",
-      "auto": "सतह से आगे ध्यान से देखिए। जब मन शांत होता है, तभी असली स्पष्टता मिलती है।",
-    },
+    id: "hi",
+    label: "Hindi",
+    locale: "hi-IN",
+    text: "नमस्ते! मैं ईथर और एरिस की एकल, स्पष्ट और प्राकृतिक एआई आवाज़ हूँ। बताइए, आज हम किस विषय पर बात करें या क्या तैयार करें?",
   },
   {
-    id: "lyra",
-    codeName: "LYRA",
-    inspiredLabel: "Mikasa-inspired Female AI voice",
-    assistant: "AERIS",
-    samples: {
-      "en-US": "Stay calm and focused. Tell me what needs to be done, and I will handle it cleanly.",
-      "en-IN": "Stay calm and focused. Tell me what needs to be done, and I will handle it cleanly.",
-      "hi-IN": "शांत और केंद्रित रहें। बताइए क्या करना है, मैं इसे साफ-सुथरे तरीके से संभाल लूँगी।",
-      "mr-IN": "शांत आणि केंद्रित राहा. काय करायचे ते सांगा, मी ते अचूकपणे पूर्ण करेन.",
-      "ja-JP": "落ち着いて集中してください。必要なことを教えてくれれば、きちんと対応します。",
-      "ko-KR": "침착하게 집중하세요. 해야 할 일을 알려주시면 깔끔하게 처리하겠습니다.",
-      "es-ES": "Mantén la calma y concéntrate. Dime qué hay que hacer y lo resolveré bien.",
-      "fr-FR": "Restez calme et concentré. Dites-moi ce qu'il faut faire et je m'en occuperai.",
-      "de-DE": "Bleib ruhig und konzentriert. Sag mir, was zu tun ist, und ich erledige es sauber.",
-      "auto": "शांत और केंद्रित रहें। बताइए क्या करना है, मैं इसे साफ-सुथरे तरीके से संभाल लूँगी।",
-    },
+    id: "en",
+    label: "English",
+    locale: "en-IN",
+    text: "Hello! I am your universal AI voice for AETHER and AERIS. Ask me anything and I will answer quickly, clearly, and naturally.",
   },
   {
-    id: "sera",
-    codeName: "SERA",
-    inspiredLabel: "Hinata-inspired Female AI voice",
-    assistant: "AERIS",
-    samples: {
-      "en-US": "I am right here with you. Take your time, and we will work through everything together.",
-      "en-IN": "I am right here with you. Take your time, and we will work through everything together.",
-      "hi-IN": "मैं यहीं आपके साथ हूँ। आराम से बताइए, हम हर काम साथ मिलकर पूरा करेंगे।",
-      "mr-IN": "मी इथेच तुमच्या सोबत आहे. निवांत सांगा, आपण प्रत्येक गोष्ट नीट पूर्ण करू.",
-      "ja-JP": "私はすぐそばにいます。焦らずに、ひとつずつ一緒に進めていきましょう。",
-      "ko-KR": "제가 바로 곁에 있어요. 천천히 하나씩 함께 해봐요.",
-      "es-ES": "Estoy aquí contigo. Tómate tu tiempo y lo resolveremos todo juntos.",
-      "fr-FR": "Je suis là avec vous. Prenez votre temps, nous allons avancer ensemble.",
-      "de-DE": "Ich bin direkt hier bei dir. Lass dir Zeit, wir schaffen das zusammen.",
-      "auto": "मैं यहीं आपके साथ हूँ। आराम से बताइए, हम हर काम साथ मिलकर पूरा करेंगे।",
-    },
+    id: "hinglish",
+    label: "Hinglish",
+    locale: "hi-IN",
+    text: "Hello! Main AETHER aur AERIS ki single universal AI voice hoon. Aap jis bhi language mein baat karenge, main usi mein natural jawab dungi.",
+  },
+  {
+    id: "mr",
+    label: "Marathi",
+    locale: "mr-IN",
+    text: "नमस्कार! मी ईथर आणि एरिसचा एकच, स्पष्ट आणि नैसर्गिक एआय आवाज आहे. सांगा आज कशात मदत करू?",
+  },
+  {
+    id: "ja",
+    label: "Japanese",
+    locale: "ja-JP",
+    text: "こんにちは！AETHERとAERISの統合AI音声です。何でも自然に聞いてください。",
+  },
+  {
+    id: "ko",
+    label: "Korean",
+    locale: "ko-KR",
+    text: "안녕하세요! AETHER와 AERIS의 통합 AI 음성입니다. 무엇이든 편하게 물어보세요.",
   },
 ];
 
-const STUDIO_LANGUAGES: Array<{ value: VoiceLanguage; label: string }> = LANGUAGE_OPTIONS.map(
-  (opt) => ({
-    value: opt.value,
-    label: opt.value === "auto" ? opt.label : `${opt.label} (${opt.nativeLabel})`,
-  })
-);
+const EMOTION_OPTIONS: Array<{ value: VoiceEmotion; label: string }> = [
+  { value: "adaptive", label: "Adaptive (Recommended)" },
+  { value: "warm", label: "Warm & Friendly" },
+  { value: "calm", label: "Calm & Composed" },
+  { value: "confident", label: "Confident & Clear" },
+  { value: "cheerful", label: "Cheerful" },
+  { value: "serious", label: "Serious & Focused" },
+];
 
-function normalizeStudioLanguage(lang: VoiceLanguage | undefined): VoiceLanguage {
-  if (!lang || lang === "auto") return "auto";
-  if (STUDIO_LANGUAGES.some((opt) => opt.value === lang)) return lang;
-  return "auto";
-}
+const PROVIDER_OPTIONS: Array<{ value: VoiceProviderId; label: string }> = [
+  { value: "auto", label: "Auto (Gemini Neural TTS + Local Fallback)" },
+  { value: "gemini-tts", label: "Gemini Neural TTS (Sulafat)" },
+  { value: "browser-speech", label: "Browser Native Speech (Offline)" },
+];
 
-function getShortLangBadge(lang: VoiceLanguage): string {
-  if (lang === "auto") return "AUTO";
-  return lang.split("-")[0].toUpperCase();
-}
+const ENGINE_MODE_ORDER: SelfEngineMode[] = ["local-first", "api-preferred", "local-only"];
 
-function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ""));
-    reader.onerror = () => reject(new Error("Could not read audio file."));
-    reader.readAsDataURL(file);
-  });
-}
-
-function mapControllerStatus(status: VoicePlaybackStatus): StudioPlaybackState {
-  if (status === "loading") return "loading";
-  if (status === "playing") return "playing";
-  if (status === "paused") return "paused";
-  return "idle";
+function applyUnifiedProfilePatch(
+  settings: VoiceSettingsState,
+  patch: Partial<{
+    speed: number;
+    pitch: number;
+    volume: number;
+    language: VoiceLanguage;
+    emotion: VoiceEmotion;
+  }>
+): VoiceSettingsState {
+  const current = getActiveVoiceProfile(settings);
+  const nextValues = {
+    speed: patch.speed ?? current.speed,
+    pitch: patch.pitch ?? current.pitch,
+    volume: patch.volume ?? current.volume,
+    language: patch.language ?? current.language,
+    emotion: patch.emotion ?? current.emotion,
+    geminiVoiceOverride: UNIVERSAL_GEMINI_VOICE,
+  };
+  return {
+    ...settings,
+    activeVoice: "aeris",
+    aetherVoice: "aether",
+    aerisVoice: "lyra",
+    syncWithVisualMode: false,
+    updatedAt: Date.now(),
+    profiles: {
+      aether: { ...settings.profiles.aether, ...nextValues },
+      aeris: { ...settings.profiles.aeris, ...nextValues },
+      lyra: { ...settings.profiles.lyra, ...nextValues },
+      sera: { ...settings.profiles.sera, ...nextValues },
+      orion: { ...settings.profiles.orion, ...nextValues },
+    },
+  };
 }
 
 export const VoiceSettingsView: React.FC<VoiceSettingsViewProps> = ({
@@ -160,765 +146,483 @@ export const VoiceSettingsView: React.FC<VoiceSettingsViewProps> = ({
   onActivityChange,
   embedded = false,
 }) => {
-  const [recordings, setRecordings] = useState<Partial<Record<StudioVoiceId, AuthorizedRecordingMeta>>>({});
-  const [staged, setStaged] = useState<Partial<Record<StudioVoiceId, StagedRecording>>>({});
-  const [savingId, setSavingId] = useState<StudioVoiceId | null>(null);
-  const [deletingId, setDeletingId] = useState<StudioVoiceId | null>(null);
-  const [recordingId, setRecordingId] = useState<StudioVoiceId | null>(null);
+  const [engineMode, setEngineMode] = useSelfEngineMode();
+  const [selectedSampleId, setSelectedSampleId] = useState<LanguageSample["id"]>("hi");
+  const [sampleText, setSampleText] = useState<string>(LANGUAGE_SAMPLES[0].text);
+  const [playbackStatus, setPlaybackStatus] = useState<VoicePlaybackStatus>("idle");
+  const [providerUsed, setProviderUsed] = useState<string>("");
+  const [warningText, setWarningText] = useState<string>("");
+  const [errorText, setErrorText] = useState<string>("");
+  const [savedNotice, setSavedNotice] = useState<boolean>(false);
+  const [metrics, setMetrics] = useState<{
+    firstAudioMs: number;
+    totalMs?: number;
+    path: string;
+    cacheHit?: boolean;
+  } | null>(null);
 
-  const [playbackOwnerId, setPlaybackOwnerId] = useState<StudioVoiceId | null>(null);
-  const [playbackState, setPlaybackState] = useState<StudioPlaybackState>("idle");
-
-  const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const fileInputsRef = useRef<Partial<Record<StudioVoiceId, HTMLInputElement | null>>>({});
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const micStreamRef = useRef<MediaStream | null>(null);
-  const recordedChunksRef = useRef<Blob[]>([]);
-
-  const activeStudioId: StudioVoiceId =
-    settings.activeVoice === "sera"
-      ? "sera"
-      : settings.activeVoice === "lyra"
-      ? "lyra"
-      : "orion";
-  const activeProfile = settings.profiles[activeStudioId];
-
-  const stopAllPlayback = (markStopped = false) => {
-    voiceAudioController.stop(false);
-    setPlaybackOwnerId(null);
-    setPlaybackState(markStopped ? "stopped" : "idle");
-    onActivityChange("idle");
-    onAmplitudeChange(0);
-  };
-
-  const stopMicCapture = () => {
-    const rec = mediaRecorderRef.current;
-    mediaRecorderRef.current = null;
-    if (rec && rec.state !== "inactive") {
-      try {
-        rec.stop();
-      } catch {
-        // Ignore stop race
-      }
-    }
-    if (micStreamRef.current) {
-      for (const track of micStreamRef.current.getTracks()) {
-        track.stop();
-      }
-      micStreamRef.current = null;
-    }
-    setRecordingId(null);
-  };
-
-  const loadRecordings = async () => {
-    try {
-      const resp = await fetch("/api/voice/recordings");
-      if (!resp.ok) return;
-      const data = (await resp.json()) as { recordings?: AuthorizedRecordingMeta[] };
-      if (!Array.isArray(data.recordings)) return;
-      const mapped: Partial<Record<StudioVoiceId, AuthorizedRecordingMeta>> = {};
-      for (const rec of data.recordings) {
-        if (rec.characterId === "orion" || rec.characterId === "lyra" || rec.characterId === "sera") {
-          mapped[rec.characterId] = rec;
-        }
-      }
-      setRecordings(mapped);
-    } catch {
-      // Non-fatal offline state
-    }
-  };
+  const profile = getActiveVoiceProfile(settings);
 
   useEffect(() => {
-    void loadRecordings();
-
     return () => {
-      stopAllPlayback(false);
-      stopMicCapture();
+      onAmplitudeChange(0);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [onAmplitudeChange]);
 
-  const handleSelectProfile = (id: StudioVoiceId) => {
-    if (playbackOwnerId && playbackOwnerId !== id) {
-      stopAllPlayback(false);
-    }
-    onUpdateSettings({
-      ...settings,
-      activeVoice: id as VoiceIdentityId,
-      aetherVoice: "orion",
-      aerisVoice: id === "sera" ? "sera" : id === "lyra" ? "lyra" : settings.aerisVoice ?? "lyra",
-      updatedAt: Date.now(),
-    });
-    setError(null);
-    const spec = STUDIO_PROFILES.find((p) => p.id === id);
-    setNotice(`${spec?.codeName ?? id.toUpperCase()} selected for ${spec?.assistant ?? "assistant"}.`);
+  const handleSelectSample = (sample: LanguageSample) => {
+    setSelectedSampleId(sample.id);
+    setSampleText(sample.text);
+    setErrorText("");
+    setWarningText("");
   };
 
-  const handleSetAerisDefault = (id: "lyra" | "sera") => {
-    if (playbackOwnerId && playbackOwnerId !== "orion" && playbackOwnerId !== id) {
-      stopAllPlayback(false);
-    }
-    onUpdateSettings({
-      ...settings,
-      aetherVoice: "orion",
-      aerisVoice: id,
-      updatedAt: Date.now(),
-    });
-    setError(null);
-    setNotice(`AERIS default voice set to ${id === "sera" ? "SERA" : "LYRA"}. AETHER uses ORION.`);
-  };
+  const handlePlaySample = async (override?: LanguageSample) => {
+    const activeSample =
+      override ?? LANGUAGE_SAMPLES.find((s) => s.id === selectedSampleId) ?? LANGUAGE_SAMPLES[0];
+    const textToSpeak = (override ? override.text : sampleText).trim();
+    if (!textToSpeak) return;
 
-  const handleLanguageChange = (id: StudioVoiceId, language: VoiceLanguage) => {
-    onUpdateSettings({
-      ...settings,
-      profiles: {
-        ...settings.profiles,
-        [id]: {
-          ...settings.profiles[id],
-          language,
-        },
-      },
-      updatedAt: Date.now(),
-    });
-    setError(null);
-    const label = STUDIO_LANGUAGES.find((l) => l.value === language)?.label ?? language;
-    const spec = STUDIO_PROFILES.find((p) => p.id === id);
-    setNotice(`${spec?.codeName} language set to ${label} (profile stays ${spec?.codeName}).`);
-  };
-
-  const handleResetCharacterDefaults = () => {
-    stopAllPlayback(false);
-    onUpdateSettings({
-      ...settings,
-      profiles: {
-        ...settings.profiles,
-        orion: { ...DEFAULT_VOICE_SETTINGS.profiles.orion },
-        lyra: { ...DEFAULT_VOICE_SETTINGS.profiles.lyra },
-        sera: { ...DEFAULT_VOICE_SETTINGS.profiles.sera },
-      },
-      updatedAt: Date.now(),
-    });
-    setError(null);
-    setNotice("Reset ORION, LYRA, and SERA to distinct multilingual defaults.");
-  };
-
-  const updateProfileField = <K extends "speed" | "pitch" | "volume">(
-    id: StudioVoiceId,
-    field: K,
-    value: VoiceSettingsState["profiles"][StudioVoiceId][K]
-  ) => {
-    onUpdateSettings({
-      ...settings,
-      profiles: {
-        ...settings.profiles,
-        [id]: {
-          ...settings.profiles[id],
-          [field]: value,
-        },
-      },
-      updatedAt: Date.now(),
-    });
-  };
-
-  const handleUploadSelection = (spec: StudioCharacterSpec, file: File | null) => {
-    if (!file) return;
-    setError(null);
-    setNotice(null);
-    if (file.size > 15 * 1024 * 1024) {
-      setError("Audio file must be 15 MB or smaller.");
-      return;
-    }
-    setStaged((prev) => ({
-      ...prev,
-      [spec.id]: { file, source: "upload" },
-    }));
-    setNotice(`Selected ${file.name} for ${spec.codeName}. Tap Save Voice to store permanently.`);
-    const input = fileInputsRef.current[spec.id];
-    if (input) input.value = "";
-  };
-
-  const handleToggleRecordVoice = async (spec: StudioCharacterSpec) => {
-    setError(null);
-    setNotice(null);
-
-    if (recordingId === spec.id) {
-      stopMicCapture();
-      return;
-    }
-
-    stopAllPlayback(false);
-    stopMicCapture();
-
-    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-      setError("Microphone recording is not supported in this browser.");
-      return;
-    }
-    if (typeof MediaRecorder === "undefined") {
-      setError("MediaRecorder API is unavailable on this device.");
-      return;
-    }
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      });
-      micStreamRef.current = stream;
-      recordedChunksRef.current = [];
-
-      const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-        ? "audio/webm;codecs=opus"
-        : MediaRecorder.isTypeSupported("audio/webm")
-        ? "audio/webm"
-        : "";
-      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-      mediaRecorderRef.current = recorder;
-
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) {
-          recordedChunksRef.current.push(ev.data);
-        }
-      };
-
-      recorder.onstop = () => {
-        const chunks = recordedChunksRef.current;
-        recordedChunksRef.current = [];
-        if (micStreamRef.current) {
-          for (const track of micStreamRef.current.getTracks()) {
-            track.stop();
-          }
-          micStreamRef.current = null;
-        }
-        setRecordingId(null);
-        if (chunks.length === 0) return;
-        const resolvedMime = recorder.mimeType || "audio/webm";
-        const blob = new Blob(chunks, { type: resolvedMime });
-        const ext = resolvedMime.includes("mp4") ? "m4a" : resolvedMime.includes("ogg") ? "ogg" : "webm";
-        const recordedFile = new File([blob], `${spec.id}-recording-${Date.now()}.${ext}`, {
-          type: resolvedMime,
-        });
-        setStaged((prev) => ({
-          ...prev,
-          [spec.id]: { file: recordedFile, source: "mic" },
-        }));
-        setNotice(`Captured recording for ${spec.codeName}. Tap Save Voice to store permanently.`);
-      };
-
-      recorder.start();
-      setRecordingId(spec.id);
-      setNotice(`Recording ${spec.codeName}... Tap Stop Rec when finished.`);
-    } catch (err) {
-      stopMicCapture();
-      setError(
-        err instanceof Error
-          ? `Microphone permission error: ${err.message}`
-          : "Could not access microphone."
-      );
-    }
-  };
-
-  const handleSaveVoice = async (spec: StudioCharacterSpec) => {
-    const stagedItem = staged[spec.id];
-    if (!stagedItem) {
-      onUpdateSettings({
-        ...settings,
-        activeVoice: spec.id as VoiceIdentityId,
-        aetherVoice: "orion",
-        aerisVoice: spec.id === "sera" ? "sera" : spec.id === "lyra" ? "lyra" : settings.aerisVoice ?? "lyra",
-        updatedAt: Date.now(),
-      });
-      setNotice(`${spec.codeName} settings saved.`);
-      return;
-    }
-
-    setError(null);
-    setNotice(null);
-    setSavingId(spec.id);
-    try {
-      const dataBase64 = await fileToBase64(stagedItem.file);
-      const mimeType = stagedItem.file.type || "audio/webm";
-      const resp = await fetch(`/api/voice/recordings/${spec.id}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          dataBase64,
-          fileName: stagedItem.file.name,
-          mimeType,
-        }),
-      });
-      const data = (await resp.json()) as {
-        ok?: boolean;
-        error?: string;
-        recording?: AuthorizedRecordingMeta;
-      };
-      if (!resp.ok || !data.recording) {
-        throw new Error(data.error || "Could not save authorized recording.");
-      }
-
-      setRecordings((prev) => ({ ...prev, [spec.id]: data.recording }));
-      setStaged((prev) => {
-        const next = { ...prev };
-        delete next[spec.id];
-        return next;
-      });
-      setNotice(`Saved authorized recording permanently for ${spec.codeName}.`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save voice recording.");
-    } finally {
-      setSavingId(null);
-    }
-  };
-
-  const handleRemoveRecording = async (spec: StudioCharacterSpec) => {
-    setError(null);
-    setNotice(null);
-
-    if (staged[spec.id]) {
-      setStaged((prev) => {
-        const next = { ...prev };
-        delete next[spec.id];
-        return next;
-      });
-      setNotice(`Discarded unsaved clip for ${spec.codeName}.`);
-      return;
-    }
-
-    setDeletingId(spec.id);
-    try {
-      const resp = await fetch(`/api/voice/recordings/${spec.id}`, { method: "DELETE" });
-      const data = (await resp.json()) as { recording?: AuthorizedRecordingMeta; error?: string };
-      if (!resp.ok) {
-        throw new Error(data.error || "Could not remove recording.");
-      }
-      if (data.recording) {
-        setRecordings((prev) => ({ ...prev, [spec.id]: data.recording }));
-      }
-      setNotice(`Removed saved recording for ${spec.codeName}.`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not remove recording.");
-    } finally {
-      setDeletingId(null);
-    }
-  };
-
-  const handlePlayAiVoice = async (spec: StudioCharacterSpec) => {
-    setError(null);
-    setNotice(null);
-
-    const isSameOwner = playbackOwnerId === spec.id;
-    if (isSameOwner && playbackState === "paused") {
-      voiceAudioController.resume();
-      setPlaybackState("playing");
-      onActivityChange("speaking");
-      return;
-    }
-    if (isSameOwner && playbackState === "playing") {
-      voiceAudioController.pause();
-      setPlaybackState("paused");
-      onActivityChange("idle");
-      return;
-    }
-
-    stopMicCapture();
-    stopAllPlayback(false);
-
-    const profile = settings.profiles[spec.id];
-    const lang = normalizeStudioLanguage(profile?.language);
-    const sampleText = spec.samples[lang] ?? spec.samples["en-US"];
-
-    setPlaybackOwnerId(spec.id);
-    setPlaybackState("loading");
+    voiceAudioController.unlock(false);
+    setErrorText("");
+    setWarningText("");
+    setProviderUsed("");
+    setMetrics(null);
+    setPlaybackStatus("loading");
+    onActivityChange("speaking");
 
     await voiceAudioController.play({
-      text: sampleText,
+      text: textToSpeak,
       profile: {
         ...profile,
-        id: spec.id,
-        language: lang,
+        id: "aeris",
+        name: "AERIS",
+        geminiVoiceOverride: UNIVERSAL_GEMINI_VOICE,
+        language: override ? override.locale : profile.language,
       },
       provider: settings.provider,
-      muted: false,
-      streamingTts: settings.streamingTts,
-      onWarning: (msg) => setNotice(msg),
+      muted: settings.muted,
+      streamingTts: settings.streamingTts !== false,
+      explicitApi: settings.provider !== "browser-speech" && engineMode !== "local-only",
       onStatusChange: (status) => {
-        setPlaybackState(mapControllerStatus(status));
-        onActivityChange(status === "playing" || status === "loading" ? "speaking" : "idle");
+        setPlaybackStatus(status);
+        if (status === "idle") {
+          onActivityChange("idle");
+          onAmplitudeChange(0);
+        } else if (status === "playing") {
+          onActivityChange("speaking");
+        }
       },
-      onAmplitude: onAmplitudeChange,
+      onAmplitude: (amp) => onAmplitudeChange(amp),
+      onProviderUsed: (label) => setProviderUsed(label),
+      onWarning: (msg) => setWarningText(msg),
       onError: (msg) => {
-        setPlaybackState("error");
-        setError(msg);
+        setErrorText(msg);
+        setPlaybackStatus("idle");
+        onActivityChange("idle");
+        onAmplitudeChange(0);
       },
+      onMetrics: (m) => setMetrics(m),
       onDone: () => {
-        setPlaybackOwnerId(null);
-        setPlaybackState("idle");
+        setPlaybackStatus("idle");
         onActivityChange("idle");
         onAmplitudeChange(0);
       },
     });
   };
 
+  const handleStop = () => {
+    voiceAudioController.stop(false);
+    setPlaybackStatus("idle");
+    onActivityChange("idle");
+    onAmplitudeChange(0);
+  };
+
+  const handlePauseResume = () => {
+    if (playbackStatus === "playing") {
+      voiceAudioController.pause();
+    } else if (playbackStatus === "paused") {
+      voiceAudioController.resume();
+    }
+  };
+
+  const handleSave = () => {
+    onUpdateSettings(applyUnifiedProfilePatch(settings, {}));
+    setSavedNotice(true);
+    window.setTimeout(() => setSavedNotice(false), 1800);
+  };
+
+  const handleReset = () => {
+    handleStop();
+    onUpdateSettings({
+      ...DEFAULT_VOICE_SETTINGS,
+      updatedAt: Date.now(),
+    });
+    setProviderUsed("");
+    setWarningText("");
+    setErrorText("");
+    setMetrics(null);
+    setSavedNotice(true);
+    window.setTimeout(() => setSavedNotice(false), 1800);
+  };
+
+  const isBusy = playbackStatus === "loading" || playbackStatus === "playing" || playbackStatus === "paused";
+
   return (
-    <div
-      data-testid="voice-character-studio"
-      className={embedded ? "space-y-4" : "mx-auto max-w-5xl px-4 py-6 sm:px-6 space-y-5"}
-    >
-      {!embedded && (
-        <header className="space-y-1.5">
-          <h1 className="font-display text-xl sm:text-2xl font-semibold text-white">
-            Voice &amp; Character Studio
-          </h1>
-          <p className="text-xs sm:text-sm text-neutral-400">
-            Configure ORION (AETHER), LYRA (AERIS), and SERA (AERIS).
+    <div className={embedded ? "w-full space-y-5 text-slate-100" : "mx-auto w-full max-w-4xl space-y-5 px-4 py-6 text-slate-100 sm:px-6"}>
+      {/* Header */}
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-800/80 pb-4">
+        <div>
+          <p className="text-[11px] font-medium tracking-[0.2em] text-cyan-400/90 uppercase">
+            Voice Studio
           </p>
-        </header>
-      )}
-
-      {notice && (
-        <div className="rounded-xl border border-sky-500/35 bg-sky-950/25 px-3.5 py-2 text-xs text-sky-200">
-          {notice}
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-white">
+            Universal AI Voice
+          </h1>
+          <p className="mt-1 text-sm text-slate-400">
+            One natural, professional voice shared by AETHER, AERIS, ORION, LYRA, and SERA.
+          </p>
         </div>
-      )}
 
-      {error && (
-        <div className="flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-950/25 px-3.5 py-2 text-xs text-rose-200">
-          <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
-          <span>{error}</span>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onUpdateSettings({ ...settings, muted: !settings.muted, updatedAt: Date.now() })}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-700/80 bg-slate-900/70 px-3 py-2 text-xs font-medium text-slate-200 transition hover:border-slate-500 hover:bg-slate-800"
+          >
+            {settings.muted ? <VolumeX className="h-4 w-4 text-rose-400" /> : <Volume2 className="h-4 w-4 text-cyan-400" />}
+            {settings.muted ? "Muted" : "Sound On"}
+          </button>
+          <button
+            type="button"
+            onClick={handleReset}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900/70 px-3 py-2 text-xs font-medium text-slate-300 transition hover:border-slate-500 hover:text-white"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Reset
+          </button>
+          <button
+            type="button"
+            onClick={handleSave}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition hover:bg-cyan-400"
+          >
+            {savedNotice ? <Check className="h-3.5 w-3.5" /> : <Save className="h-3.5 w-3.5" />}
+            {savedNotice ? "Saved" : "Save"}
+          </button>
         </div>
-      )}
-
-      {/* Strictly ONLY Three Profiles: ORION (AETHER), LYRA (AERIS), SERA (AERIS) */}
-      <div className={embedded ? "grid grid-cols-1 gap-3.5" : "grid grid-cols-1 md:grid-cols-3 gap-4"}>
-        {STUDIO_PROFILES.map((spec) => {
-          const savedRec = recordings[spec.id];
-          const stagedRec = staged[spec.id];
-          const hasSaved = Boolean(savedRec?.hasAuthorizedRecording && savedRec.audioUrl);
-          const hasRemovableRec = Boolean(stagedRec || hasSaved);
-          const isSelected = activeStudioId === spec.id;
-          const isRecording = recordingId === spec.id;
-          const isSaving = savingId === spec.id;
-          const isDeleting = deletingId === spec.id;
-          const isAerisDefault = spec.id !== "orion" && (settings.aerisVoice ?? "lyra") === spec.id;
-          const currentLang = normalizeStudioLanguage(settings.profiles[spec.id]?.language);
-
-          const isOwner = playbackOwnerId === spec.id;
-          const isPlayingAi = isOwner && playbackState === "playing";
-          const isPausedAi = isOwner && playbackState === "paused";
-          const isLoadingAi = isOwner && playbackState === "loading";
-
-          return (
-            <section
-              key={spec.id}
-              data-testid={`voice-card-${spec.id}`}
-              className={`flex flex-col gap-3 rounded-2xl border p-4 transition-colors ${
-                isSelected
-                  ? "border-sky-400/70 bg-[#0b1328]"
-                  : "border-neutral-800 bg-[#0a1020]"
-              }`}
-            >
-              {/* Header */}
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <h2 className="font-display text-base font-semibold tracking-wide text-white">
-                      {spec.codeName}
-                    </h2>
-                    <span className="rounded-md border border-sky-500/35 bg-sky-950/60 px-1.5 py-0.5 text-[10px] font-semibold text-sky-200">
-                      {spec.assistant}
-                    </span>
-                  </div>
-                  <p className="mt-0.5 text-[11px] text-sky-300">
-                    {spec.inspiredLabel}
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {spec.id !== "orion" && (
-                    <button
-                      type="button"
-                      data-testid={`default-aeris-${spec.id}`}
-                      onClick={() => handleSetAerisDefault(spec.id as "lyra" | "sera")}
-                      className={`rounded-lg border px-2 py-1 text-[10px] font-medium cursor-pointer transition-colors ${
-                        isAerisDefault
-                          ? "border-sky-500/50 bg-sky-500/20 text-sky-200"
-                          : "border-neutral-700 bg-black text-neutral-400 hover:text-white"
-                      }`}
-                    >
-                      {isAerisDefault ? "Default" : "Set Default"}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    data-testid={`select-character-${spec.id}`}
-                    onClick={() => handleSelectProfile(spec.id)}
-                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium cursor-pointer transition-colors ${
-                      isSelected
-                        ? "bg-sky-600 text-white"
-                        : "border border-neutral-700 bg-[#060913] text-neutral-200 hover:border-sky-500/60 hover:text-white"
-                    }`}
-                  >
-                    {isSelected && <Check className="h-3.5 w-3.5" />}
-                    <span>{isSelected ? "Active" : "Select"}</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Clean Voice Actions */}
-              <div className="rounded-xl border border-neutral-800/90 bg-[#050914] p-3 space-y-2.5">
-                {(stagedRec?.file.name || (hasSaved && savedRec?.fileName)) && (
-                  <div className="truncate text-[11px] text-neutral-300">
-                    {stagedRec?.file.name ?? savedRec?.fileName}
-                  </div>
-                )}
-
-                <input
-                  ref={(el) => {
-                    fileInputsRef.current[spec.id] = el;
-                  }}
-                  type="file"
-                  accept="audio/mpeg,audio/mp3,audio/wav,audio/x-wav,audio/mp4,audio/m4a,audio/ogg,audio/webm"
-                  className="hidden"
-                  onChange={(e) => handleUploadSelection(spec, e.target.files?.[0] ?? null)}
-                />
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    data-testid={`upload-recording-${spec.id}`}
-                    disabled={isSaving || isRecording}
-                    onClick={() => fileInputsRef.current[spec.id]?.click()}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 text-[11px] font-medium text-sky-200 hover:bg-sky-500/20 cursor-pointer disabled:opacity-45"
-                  >
-                    <Upload className="h-3.5 w-3.5" />
-                    <span>Upload Voice</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    data-testid={`record-voice-${spec.id}`}
-                    disabled={isSaving}
-                    onClick={() => void handleToggleRecordVoice(spec)}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium cursor-pointer disabled:opacity-45 ${
-                      isRecording
-                        ? "border-rose-400/70 bg-rose-600/25 text-rose-100"
-                        : "border-neutral-700 bg-[#0b1120] text-neutral-200 hover:border-sky-500/60 hover:text-white"
-                    }`}
-                  >
-                    {isRecording ? (
-                      <Square className="h-3.5 w-3.5 fill-current text-rose-300" />
-                    ) : (
-                      <Mic className="h-3.5 w-3.5 text-sky-300" />
-                    )}
-                    <span>{isRecording ? "Stop Rec" : "Record Voice"}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    data-testid={`save-voice-${spec.id}`}
-                    disabled={isSaving || isRecording}
-                    onClick={() => void handleSaveVoice(spec)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/45 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/25 cursor-pointer disabled:opacity-45"
-                  >
-                    {isSaving ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Save className="h-3.5 w-3.5" />
-                    )}
-                    <span>Save Voice</span>
-                  </button>
-
-                  {hasRemovableRec && (
-                    <button
-                      type="button"
-                      data-testid={`delete-recording-${spec.id}`}
-                      disabled={isDeleting || isSaving}
-                      onClick={() => void handleRemoveRecording(spec)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/10 px-2 py-1.5 text-[11px] font-medium text-rose-300 hover:bg-rose-500/20 cursor-pointer disabled:opacity-45"
-                      aria-label={`Remove ${spec.codeName} recording`}
-                    >
-                      {isDeleting ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Trash2 className="h-3.5 w-3.5" />
-                      )}
-                      <span>Remove</span>
-                    </button>
-                  )}
-                </div>
-
-                {/* Play AI Voice + Stop */}
-                <div className="flex flex-wrap items-center gap-1.5 border-t border-neutral-800/80 pt-2">
-                  <button
-                    type="button"
-                    data-testid={`preview-ai-${spec.id}`}
-                    disabled={isRecording}
-                    onClick={() => void handlePlayAiVoice(spec)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/50 bg-sky-600/20 px-2.5 py-1.5 text-[11px] font-medium text-sky-100 hover:bg-sky-600/30 cursor-pointer disabled:opacity-45"
-                  >
-                    {isLoadingAi ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-300" />
-                    ) : isPlayingAi ? (
-                      <Pause className="h-3.5 w-3.5 text-sky-200" />
-                    ) : (
-                      <Play className="h-3.5 w-3.5 fill-current text-sky-300" />
-                    )}
-                    <span>
-                      {isPlayingAi
-                        ? "Pause"
-                        : isPausedAi
-                        ? "Resume"
-                        : `Play ${spec.codeName} (${getShortLangBadge(currentLang)})`}
-                    </span>
-                  </button>
-
-                  {isOwner && (playbackState === "loading" || playbackState === "playing" || playbackState === "paused") && (
-                    <button
-                      type="button"
-                      data-testid={`stop-playback-${spec.id}`}
-                      onClick={() => stopAllPlayback(true)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-neutral-700 bg-black px-2.5 py-1.5 text-[11px] font-medium text-neutral-200 hover:border-rose-400 hover:text-white cursor-pointer"
-                    >
-                      <Square className="h-3 w-3 fill-current text-rose-400" />
-                      <span>Stop</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Language */}
-              <label className="block space-y-1">
-                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-neutral-300">
-                  <Languages className="h-3.5 w-3.5 text-sky-400" />
-                  <span>Language</span>
-                </span>
-                <select
-                  data-testid={`language-select-${spec.id}`}
-                  value={currentLang}
-                  onChange={(e) =>
-                    handleLanguageChange(spec.id, e.target.value as VoiceLanguage)
-                  }
-                  className="w-full rounded-lg border border-neutral-800 bg-[#060913] px-2.5 py-2 text-xs text-neutral-100 focus:border-sky-500 focus:outline-none"
-                >
-                  {STUDIO_LANGUAGES.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </section>
-          );
-        })}
       </div>
 
-      {/* Engine & Playback Tuning */}
-      <section className="rounded-2xl border border-neutral-800 bg-[#060913] p-4 space-y-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex items-center gap-2 text-xs font-semibold text-white">
-            <Sliders className="h-4 w-4 text-sky-400" />
-            <span>
-              Voice Quality &amp; Playback ({STUDIO_PROFILES.find((c) => c.id === activeStudioId)?.codeName})
-            </span>
+      {/* Single Active Profile Summary */}
+      <section className="rounded-xl border border-slate-800/90 bg-slate-950/60 p-5">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div className="flex items-center gap-2.5">
+              <Volume2 className="h-5 w-5 text-cyan-400" />
+              <h2 className="text-lg font-semibold text-white">
+                {UNIVERSAL_GEMINI_VOICE}
+              </h2>
+            </div>
+            <p className="mt-1 text-sm text-slate-300">
+              Warm, clear, calm, and expressive neural voice · active everywhere across AETHER &amp; AERIS.
+            </p>
+            <p className="mt-2 text-xs tracking-wide text-slate-400">
+              Hindi &middot; English &middot; Hinglish &middot; Marathi &middot; Japanese &middot; Korean
+            </p>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="text-left text-xs text-slate-400 sm:text-right">
+            <div className="font-medium text-slate-200">Auto-Language Match</div>
+            <div className="mt-0.5">Identical voice across all companions</div>
+          </div>
+        </div>
+      </section>
+
+      {/* Live Multilingual Voice Preview */}
+      <section className="rounded-xl border border-slate-800/90 bg-slate-950/60 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-white">Live Voice Test</h3>
+          <span className="text-xs text-slate-400">
+            Tap any language to preview {UNIVERSAL_GEMINI_VOICE}
+          </span>
+        </div>
+
+        <div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-6">
+          {LANGUAGE_SAMPLES.map((sample) => {
+            const active = selectedSampleId === sample.id;
+            return (
+              <button
+                key={sample.id}
+                type="button"
+                onClick={() => {
+                  handleSelectSample(sample);
+                  void handlePlaySample(sample);
+                }}
+                className={`rounded-lg border px-2.5 py-2 text-xs font-medium transition ${
+                  active
+                    ? "border-cyan-400/80 bg-cyan-500/15 text-cyan-200"
+                    : "border-slate-800 bg-slate-900/60 text-slate-300 hover:border-slate-600 hover:text-white"
+                }`}
+              >
+                {sample.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <textarea
+          value={sampleText}
+          onChange={(e) => setSampleText(e.target.value)}
+          rows={3}
+          placeholder="Type Hindi, English, Hinglish, Marathi, Japanese, or Korean text to hear it spoken..."
+          className="mt-3 w-full resize-none rounded-lg border border-slate-800 bg-slate-900/70 px-3.5 py-2.5 text-sm leading-relaxed text-slate-100 placeholder:text-slate-500 focus:border-cyan-400/70 focus:outline-none"
+        />
+
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() =>
-                onUpdateSettings({
-                  ...settings,
-                  muted: !settings.muted,
-                  updatedAt: Date.now(),
-                })
-              }
-              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
-                settings.muted
-                  ? "border-neutral-700 bg-neutral-900 text-neutral-400"
-                  : "border-sky-500/50 bg-sky-500/15 text-sky-200"
-              }`}
+              onClick={() => void handlePlaySample()}
+              disabled={!sampleText.trim() || playbackStatus === "loading"}
+              className="inline-flex items-center gap-2 rounded-lg bg-cyan-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {settings.muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
-              <span>{settings.muted ? "Muted" : "Speaker ON"}</span>
+              {playbackStatus === "loading" ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Play className="h-3.5 w-3.5" />
+              )}
+              {playbackStatus === "loading" ? "Generating..." : "Play"}
             </button>
 
-            <button
-              type="button"
-              onClick={() =>
-                onUpdateSettings({
-                  ...settings,
-                  autoSpeakReplies: !settings.autoSpeakReplies,
-                  updatedAt: Date.now(),
-                })
-              }
-              className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
-                settings.autoSpeakReplies
-                  ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-200"
-                  : "border-neutral-700 bg-neutral-900 text-neutral-400"
-              }`}
-            >
-              Auto-Speak: {settings.autoSpeakReplies ? "ON" : "OFF"}
-            </button>
+            {(playbackStatus === "playing" || playbackStatus === "paused") && (
+              <button
+                type="button"
+                onClick={handlePauseResume}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-200 hover:border-slate-500"
+              >
+                {playbackStatus === "paused" ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+                {playbackStatus === "paused" ? "Resume" : "Pause"}
+              </button>
+            )}
 
-            <button
-              type="button"
-              onClick={handleResetCharacterDefaults}
-              className="inline-flex items-center gap-1 rounded-lg border border-neutral-700 bg-neutral-900 px-2.5 py-1 text-[11px] font-medium text-neutral-300 hover:border-sky-500/50 hover:text-white cursor-pointer"
-              title="Reset ORION, LYRA & SERA pitch, speed & language to defaults"
-            >
-              <RotateCcw className="h-3 w-3" />
-              <span>Reset</span>
-            </button>
+            {isBusy && (
+              <button
+                type="button"
+                onClick={handleStop}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-200 hover:border-rose-500/70 hover:text-rose-200"
+              >
+                <Square className="h-3.5 w-3.5" />
+                Stop
+              </button>
+            )}
+          </div>
+
+          <div className="text-xs text-slate-400">
+            {providerUsed && <span>{providerUsed}</span>}
+            {metrics && (
+              <span className={providerUsed ? "ml-2 border-l border-slate-700 pl-2" : ""}>
+                First audio: {metrics.firstAudioMs} ms
+                {metrics.totalMs ? ` · Total: ${metrics.totalMs} ms` : ""}
+                {metrics.cacheHit ? " (cached)" : ""}
+              </span>
+            )}
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-[11px]">
-          <label className="space-y-1">
-            <div className="flex justify-between text-neutral-300">
-              <span>Speed</span>
-              <span className="font-mono text-sky-300">{(activeProfile?.speed ?? 1).toFixed(2)}×</span>
+        {warningText && (
+          <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>{warningText}</span>
+          </div>
+        )}
+        {errorText && (
+          <div className="mt-3 flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>{errorText}</span>
+          </div>
+        )}
+      </section>
+
+      {/* Voice Tuning & Routing */}
+      <section className="rounded-xl border border-slate-800/90 bg-slate-950/60 p-5">
+        <div className="flex items-center gap-2 border-b border-slate-800/80 pb-3">
+          <Sliders className="h-4 w-4 text-cyan-400" />
+          <h3 className="text-sm font-semibold text-white">Voice Controls</h3>
+        </div>
+
+        <div className="mt-4 grid gap-5 md:grid-cols-3">
+          <label className="space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-slate-300">Speed</span>
+              <span className="font-mono text-cyan-300">{profile.speed.toFixed(2)}×</span>
             </div>
             <input
               type="range"
               min={0.75}
-              max={1.3}
-              step={0.01}
-              value={activeProfile?.speed ?? 1}
-              onChange={(e) => updateProfileField(activeStudioId, "speed", Number(e.target.value))}
-              className="w-full accent-sky-400 cursor-pointer"
-            />
-          </label>
-          <label className="space-y-1">
-            <div className="flex justify-between text-neutral-300">
-              <span>Pitch</span>
-              <span className="font-mono text-sky-300">{(activeProfile?.pitch ?? 1).toFixed(2)}</span>
-            </div>
-            <input
-              type="range"
-              min={0.6}
               max={1.35}
               step={0.01}
-              value={activeProfile?.pitch ?? 1}
-              onChange={(e) => updateProfileField(activeStudioId, "pitch", Number(e.target.value))}
-              className="w-full accent-sky-400 cursor-pointer"
+              value={profile.speed}
+              onChange={(e) =>
+                onUpdateSettings(applyUnifiedProfilePatch(settings, { speed: Number(e.target.value) }))
+              }
+              className="w-full accent-cyan-400"
             />
           </label>
-          <label className="space-y-1">
-            <div className="flex justify-between text-neutral-300">
-              <span>Volume</span>
-              <span className="font-mono text-sky-300">{Math.round((activeProfile?.volume ?? 1) * 100)}%</span>
+
+          <label className="space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-slate-300">Pitch</span>
+              <span className="font-mono text-cyan-300">{profile.pitch.toFixed(2)}</span>
             </div>
             <input
               type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={activeProfile?.volume ?? 1}
-              onChange={(e) => updateProfileField(activeStudioId, "volume", Number(e.target.value))}
-              className="w-full accent-sky-400 cursor-pointer"
+              min={0.8}
+              max={1.2}
+              step={0.01}
+              value={profile.pitch}
+              onChange={(e) =>
+                onUpdateSettings(applyUnifiedProfilePatch(settings, { pitch: Number(e.target.value) }))
+              }
+              className="w-full accent-cyan-400"
+            />
+          </label>
+
+          <label className="space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-slate-300">Volume</span>
+              <span className="font-mono text-cyan-300">{Math.round(profile.volume * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min={0.2}
+              max={1.0}
+              step={0.02}
+              value={profile.volume}
+              onChange={(e) =>
+                onUpdateSettings(applyUnifiedProfilePatch(settings, { volume: Number(e.target.value) }))
+              }
+              className="w-full accent-cyan-400"
+            />
+          </label>
+        </div>
+
+        <div className="mt-5 grid gap-4 md:grid-cols-2">
+          <label className="space-y-1.5">
+            <span className="text-xs text-slate-300">Language</span>
+            <select
+              value={profile.language}
+              onChange={(e) =>
+                onUpdateSettings(
+                  applyUnifiedProfilePatch(settings, { language: e.target.value as VoiceLanguage })
+                )
+              }
+              className="w-full rounded-lg border border-slate-800 bg-slate-900 px-3 py-2 text-sm text-slate-100 focus:border-cyan-400/70 focus:outline-none"
+            >
+              {LANGUAGE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="space-y-1.5">
+            <span className="text-xs text-slate-300">Speaking Tone</span>
+            <select
+              value={profile.emotion}
+              onChange={(e) =>
+                onUpdateSettings(
+                  applyUnifiedProfilePatch(settings, { emotion: e.target.value as VoiceEmotion })
+                )
+              }
+              className="w-full rounded-lg border border-slate-800 bg-slate-900 px-3 py-2 text-sm text-slate-100 focus:border-cyan-400/70 focus:outline-none"
+            >
+              {EMOTION_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="space-y-1.5">
+            <span className="text-xs text-slate-300">Voice Engine</span>
+            <select
+              value={settings.provider}
+              onChange={(e) =>
+                onUpdateSettings({
+                  ...settings,
+                  provider: e.target.value as VoiceProviderId,
+                  updatedAt: Date.now(),
+                })
+              }
+              className="w-full rounded-lg border border-slate-800 bg-slate-900 px-3 py-2 text-sm text-slate-100 focus:border-cyan-400/70 focus:outline-none"
+            >
+              {PROVIDER_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <div className="space-y-1.5">
+            <span className="text-xs text-slate-300">Routing Mode</span>
+            <div className="grid grid-cols-3 gap-1.5">
+              {ENGINE_MODE_ORDER.map((mode) => {
+                const active = engineMode === mode;
+                const meta = SELF_ENGINE_MODE_META[mode];
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setEngineMode(mode)}
+                    title={meta.description}
+                    className={`rounded-lg border px-2 py-2 text-xs font-medium transition ${
+                      active
+                        ? "border-cyan-400/80 bg-cyan-500/15 text-cyan-200"
+                        : "border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-600"
+                    }`}
+                  >
+                    {meta.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-5 grid gap-3 border-t border-slate-800/80 pt-4 sm:grid-cols-2">
+          <label className="flex cursor-pointer items-center justify-between rounded-lg border border-slate-800/80 bg-slate-900/50 px-3.5 py-2.5">
+            <div>
+              <div className="text-xs font-medium text-slate-100">Auto-speak replies</div>
+              <div className="text-[11px] text-slate-400">
+                Start speaking as soon as the first sentence is ready
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.autoSpeakReplies}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                if (checked) voiceAudioController.unlock(false);
+                onUpdateSettings({ ...settings, autoSpeakReplies: checked, updatedAt: Date.now() });
+              }}
+              className="h-4 w-4 accent-cyan-400"
+            />
+          </label>
+
+          <label className="flex cursor-pointer items-center justify-between rounded-lg border border-slate-800/80 bg-slate-900/50 px-3.5 py-2.5">
+            <div>
+              <div className="text-xs font-medium text-slate-100">Low-latency streaming TTS</div>
+              <div className="text-[11px] text-slate-400">
+                Stream neural audio chunks progressively for faster response
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.streamingTts !== false}
+              onChange={(e) =>
+                onUpdateSettings({ ...settings, streamingTts: e.target.checked, updatedAt: Date.now() })
+              }
+              className="h-4 w-4 accent-cyan-400"
             />
           </label>
         </div>
@@ -926,3 +630,5 @@ export const VoiceSettingsView: React.FC<VoiceSettingsViewProps> = ({
     </div>
   );
 };
+
+export default VoiceSettingsView;

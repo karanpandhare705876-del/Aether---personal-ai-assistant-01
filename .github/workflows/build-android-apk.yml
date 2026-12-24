@@ -1,0 +1,84 @@
+name: Build AETHER & AERIS Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "android-companion/**"
+      - ".github/workflows/build-android-apk.yml"
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android-companion
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Set up Android SDK & Build Tools
+        uses: android-actions/setup-android@v3
+
+      - name: Verify Android project structure
+        run: bash scripts/verify-android-project.sh
+
+      - name: Build Signed Release APK (when keystore secrets are configured)
+        if: ${{ secrets.AETHER_KEYSTORE_BASE64 != '' }}
+        env:
+          AETHER_ANDROID_HOST_URL: ${{ vars.AETHER_ANDROID_HOST_URL || 'https://ais-pre-2lu7d4vgzeji5f2capquq7-51278429501.asia-southeast1.run.app' }}
+          AETHER_KEYSTORE_PASSWORD: ${{ secrets.AETHER_KEYSTORE_PASSWORD }}
+          AETHER_KEY_ALIAS: ${{ secrets.AETHER_KEY_ALIAS }}
+          AETHER_KEY_PASSWORD: ${{ secrets.AETHER_KEY_PASSWORD }}
+        run: |
+          echo "${{ secrets.AETHER_KEYSTORE_BASE64 }}" | base64 --decode > /tmp/aether-release.jks
+          export AETHER_KEYSTORE_FILE=/tmp/aether-release.jks
+          gradle assembleRelease --no-daemon
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          if [[ -f "$APK_PATH" ]]; then
+            BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+            "$BUILD_TOOLS/apksigner" verify --print-certs "$APK_PATH"
+            "$BUILD_TOOLS/aapt2" dump badging "$APK_PATH" | head -n 12
+          fi
+          rm -f /tmp/aether-release.jks
+
+      - name: Build Debug APK (fallback when release signing secrets are not set)
+        if: ${{ secrets.AETHER_KEYSTORE_BASE64 == '' }}
+        env:
+          AETHER_ANDROID_HOST_URL: ${{ vars.AETHER_ANDROID_HOST_URL || 'https://ais-pre-2lu7d4vgzeji5f2capquq7-51278429501.asia-southeast1.run.app' }}
+        run: |
+          gradle assembleDebug --no-daemon
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          if [[ -f "$APK_PATH" ]]; then
+            BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+            "$BUILD_TOOLS/apksigner" verify "$APK_PATH"
+            "$BUILD_TOOLS/aapt2" dump badging "$APK_PATH" | head -n 12
+          fi
+
+      - name: Upload Release APK artifact
+        if: ${{ secrets.AETHER_KEYSTORE_BASE64 != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: aether-aeris-companion-release-apk
+          path: android-companion/app/build/outputs/apk/release/app-release.apk
+          retention-days: 30
+
+      - name: Upload Debug APK artifact
+        if: ${{ secrets.AETHER_KEYSTORE_BASE64 == '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: aether-aeris-companion-debug-apk
+          path: android-companion/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30

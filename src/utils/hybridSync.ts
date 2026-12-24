@@ -360,6 +360,12 @@ export async function runBidirectionalFirebaseSync(
     enqueueSyncRetry(input.uid, "Client offline — sync queued automatically.");
     throw new Error("Offline: sync changes queued for automatic reconnect.");
   }
+  if (!conn.reachable) {
+    throw new Error(
+      conn.lastError ||
+        "Cloud Firestore is unavailable for this Firebase configuration. Your data remains saved locally."
+    );
+  }
 
   let conflictsResolved = 0;
   const syncedAt = Date.now();
