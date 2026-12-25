@@ -283,3 +283,135 @@ test("routes companion identity, 3D Studio, and bare clarification prompts clean
   assert.ok(clarifyImage.question.includes("?"));
 });
 
+test("routes real-time chatbot visibility, API key creation, API permissions, and contextual follow-ups", () => {
+  // Real-time chatbot visibility (keeps chatbot open in background)
+  const fullVis = routeAppCommand("Make this chatbot fully visible.");
+  assert.equal(fullVis.kind, "command");
+  assert.equal(fullVis.command.type, "chatbot_visibility");
+  if (fullVis.command.type === "chatbot_visibility") assert.equal(fullVis.command.mode, "full");
+
+  const lessVis = routeAppCommand("Make this chatbot less visible.");
+  assert.equal(lessVis.kind, "command");
+  assert.equal(lessVis.command.type, "chatbot_visibility");
+  if (lessVis.command.type === "chatbot_visibility") assert.equal(lessVis.command.mode, "less");
+
+  const compact = routeAppCommand("Make the chatbot compact.");
+  assert.equal(compact.kind, "command");
+  assert.equal(compact.command.type, "chatbot_visibility");
+  if (compact.command.type === "chatbot_visibility") assert.equal(compact.command.mode, "compact");
+
+  // Hinglish API key creation ("copy format me do")
+  const createHinglish = routeAppCommand("api key create karo or mujhe copy format me do");
+  assert.equal(createHinglish.kind, "command");
+  assert.equal(createHinglish.requiresConfirmation, false);
+  assert.equal(createHinglish.command.type, "api_create_key");
+  if (createHinglish.command.type === "api_create_key") {
+    assert.equal(createHinglish.command.copyFormat, true);
+    assert.deepEqual(createHinglish.command.permissions, ["chat"]);
+  }
+
+  const createNamed = routeAppCommand("Create an API key named MyBot with chat and image permission");
+  assert.equal(createNamed.kind, "command");
+  assert.equal(createNamed.command.type, "api_create_key");
+  if (createNamed.command.type === "api_create_key") {
+    assert.equal(createNamed.command.name, "MyBot");
+    assert.ok(createNamed.command.permissions.includes("chat"));
+    assert.ok(createNamed.command.permissions.includes("image_generate"));
+  }
+
+  // Exact single-permission updates (never enables unrelated permissions!)
+  const addImg = routeAppCommand("Give this API permission to generate one image.");
+  assert.equal(addImg.kind, "command");
+  assert.equal(addImg.requiresConfirmation, false);
+  assert.equal(addImg.command.type, "api_update_permissions");
+  if (addImg.command.type === "api_update_permissions") {
+    assert.equal(addImg.command.mode, "add");
+    assert.deepEqual(addImg.command.permissions, ["image_generate"]);
+  }
+
+  const addChat = routeAppCommand("Give this API chat permission.");
+  assert.equal(addChat.kind, "command");
+  assert.equal(addChat.command.type, "api_update_permissions");
+  if (addChat.command.type === "api_update_permissions") {
+    assert.equal(addChat.command.mode, "add");
+    assert.deepEqual(addChat.command.permissions, ["chat"]);
+  }
+
+  const removeImg = routeAppCommand("Remove image permission from this API.");
+  assert.equal(removeImg.kind, "command");
+  assert.equal(removeImg.command.type, "api_update_permissions");
+  if (removeImg.command.type === "api_update_permissions") {
+    assert.equal(removeImg.command.mode, "remove");
+    assert.deepEqual(removeImg.command.permissions, ["image_generate"]);
+  }
+
+  const allowVoice = routeAppCommand("Allow voice generation.");
+  assert.equal(allowVoice.kind, "command");
+  assert.equal(allowVoice.command.type, "api_update_permissions");
+  if (allowVoice.command.type === "api_update_permissions") {
+    assert.equal(allowVoice.command.mode, "add");
+    assert.deepEqual(allowVoice.command.permissions, ["voice_tts"]);
+  }
+
+  const disableSearch = routeAppCommand("Disable search permission.");
+  assert.equal(disableSearch.kind, "command");
+  assert.equal(disableSearch.command.type, "api_update_permissions");
+  if (disableSearch.command.type === "api_update_permissions") {
+    assert.equal(disableSearch.command.mode, "remove");
+    assert.deepEqual(disableSearch.command.permissions.sort(), ["knowledge_search", "web_search"]);
+  }
+
+  // Security-sensitive API actions MUST require confirmation
+  const fullAccess = routeAppCommand("Give this API full access.");
+  assert.equal(fullAccess.kind, "command");
+  assert.equal(fullAccess.requiresConfirmation, true);
+
+  const memoryAccess = routeAppCommand("Give this API memory access.");
+  assert.equal(memoryAccess.kind, "command");
+  assert.equal(memoryAccess.requiresConfirmation, true);
+
+  const revokeKey = routeAppCommand("Revoke API key MyBot");
+  assert.equal(revokeKey.kind, "command");
+  assert.equal(revokeKey.requiresConfirmation, true);
+
+  const rotateKey = routeAppCommand("Regenerate API key MyBot");
+  assert.equal(rotateKey.kind, "command");
+  assert.equal(rotateKey.requiresConfirmation, true);
+
+  // Contextual follow-ups using AppControlContext
+  const bigger = routeAppCommand("Make it bigger.", { lastControl: "chatbot_display_size" });
+  assert.equal(bigger.kind, "command");
+  assert.equal(bigger.command.type, "chatbot_display_size");
+  if (bigger.command.type === "chatbot_display_size") assert.equal(bigger.command.mode, "increase");
+
+  const turnOff = routeAppCommand("Turn it off.", { lastControl: "web_search" });
+  assert.equal(turnOff.kind, "command");
+  assert.equal(turnOff.command.type, "set_web_search");
+  if (turnOff.command.type === "set_web_search") assert.equal(turnOff.command.enabled, false);
+
+  const enableThat = routeAppCommand("Enable that option.", { lastControl: "notifications" });
+  assert.equal(enableThat.kind, "command");
+  assert.equal(enableThat.command.type, "set_notifications");
+  if (enableThat.command.type === "set_notifications") assert.equal(enableThat.command.enabled, true);
+
+  // Voice language without closing chatbot
+  const sulafatHindi = routeAppCommand("Change Sulafat voice language to Hindi.");
+  assert.equal(sulafatHindi.kind, "command");
+  assert.equal(sulafatHindi.command.type, "set_voice_language");
+  if (sulafatHindi.command.type === "set_voice_language") assert.equal(sulafatHindi.command.language, "hi-IN");
+
+  // Memory, Download Center, AI model selection, capabilities
+  const memOff = routeAppCommand("Turn off memory");
+  assert.equal(memOff.kind, "command");
+  assert.equal(memOff.command.type, "set_memory_enabled");
+
+  const downloads = routeAppCommand("Check download center");
+  assert.equal(downloads.kind, "command");
+  assert.equal(downloads.command.type, "check_downloads");
+
+  const fastModel = routeAppCommand("Switch to fast model");
+  assert.equal(fastModel.kind, "command");
+  assert.equal(fastModel.command.type, "select_ai_model");
+});
+
+

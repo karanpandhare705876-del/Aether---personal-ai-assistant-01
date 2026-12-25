@@ -30,6 +30,18 @@ import {
   parseDeviceAutomationCommand,
   type DeviceAutomationCommand,
 } from "./deviceAutomation.ts";
+import {
+  assessSafetyAndConfirmation,
+  buildAdaptiveResponsePlan,
+  buildConversationalContextFrame,
+  type ConversationalContextFrame,
+  type ImplicitGoalPrediction,
+  predictImplicitGoal,
+  resolveContextualReference,
+  type ResolvedContextualReference,
+  type ResponseLengthMode,
+  type SafetyBoundaryAssessment,
+} from "./conversationContext.ts";
 
 export interface ConversationTurnInput {
   role: "user" | "assistant";
@@ -109,6 +121,12 @@ export interface HumanCommunicationAnalysis {
   deviceAutomation?: DeviceAutomationCommand;
   actionFollowUp?: ActionFollowUpResolution;
   activeCompanion?: "aether" | "aeris";
+  contextFrame?: ConversationalContextFrame;
+  resolvedReference?: ResolvedContextualReference;
+  predictedGoal?: ImplicitGoalPrediction;
+  safetyBoundary?: SafetyBoundaryAssessment;
+  responseLengthMode?: ResponseLengthMode;
+  avoidForcedQuestion?: boolean;
   systemCommunicationDirective: string;
 }
 
@@ -178,6 +196,24 @@ const SPELLING_AND_SLANG_MAP: Array<[RegExp, string]> = [
   [/\bpythonn\b|\bpyton\b/gi, "python"],
   [/\bkay\s+he\b|\bkay\s+hai\b/gi, "kya hai"],
   [/\bsamjho\b|\bsmajho\b/gi, "samjhao"],
+  [/\bkuch\s+nhi\b|\bkch\s+nhi\b|\bkch\s+nahi\b/gi, "kuch nahi"],
+  [/\bkrdo\b/gi, "kar do"],
+  [/\bhtado\b/gi, "hata do"],
+  [/\bdusr([ae])\b/gi, "doosr$1"],
+  [/\bphl([ae])\b/gi, "pehl$1"],
+  [/\bbna\b/gi, "bana"],
+  [/\bchll\b/gi, "chal"],
+  [/\bprob\b/gi, "problem"],
+  [/\bmsg\b/gi, "message"],
+  [/\brn\b/gi, "right now"],
+  [/\bsmth\b/gi, "something"],
+  [/\bnvm\b/gi, "never mind"],
+  [/\bbcz\b|\bbcuz\b/gi, "because"],
+  [/\bgr8\b/gi, "great"],
+  [/\bsry\b|\bsrry\b/gi, "sorry"],
+  [/\babt\b/gi, "about"],
+  [/\bngl\b/gi, "not going to lie"],
+  [/\bimo\b/gi, "in my opinion"],
 ];
 
 export function normalizeHumanText(raw: string): string {
@@ -807,8 +843,40 @@ export function analyzeHumanCommunication(params: {
       ? "teaching_advanced"
       : "teaching_intermediate";
 
+  const contextFrame = buildConversationalContextFrame(history, rawPrompt);
+  const resolvedReference = resolveContextualReference(
+    rawPrompt,
+    lower,
+    contextFrame,
+    history
+  );
+  const predictedGoal =
+    !isIdentityQuery && !isCapabilitiesQuery && !isNaturalCasualSocial
+      ? predictImplicitGoal(rawPrompt, lower, contextFrame)
+      : undefined;
+  const safetyBoundary = assessSafetyAndConfirmation(
+    rawPrompt,
+    lower,
+    resolvedReference
+  );
+  const adaptivePlan = buildAdaptiveResponsePlan({
+    intent,
+    emotionalCue,
+    depthLevel,
+    isCasualSocial: isNaturalCasualSocial || resolvedReference?.kind === "short_casual_followup",
+    resolvedRef: resolvedReference,
+    predictedGoal,
+    safetyBoundary,
+    frame: contextFrame,
+    activeCompanion: params.activeCompanion,
+    rawPrompt,
+  });
+
   const clarifyingQuestionNeeded =
     !actionFollowUp &&
+    !resolvedReference &&
+    !predictedGoal &&
+    safetyBoundary.decision !== "confirm_required" &&
     !isConfusionRetry &&
     !isCapabilitiesQuery &&
     !isIdentityQuery &&
@@ -822,15 +890,31 @@ export function analyzeHumanCommunication(params: {
   const langDef = getLanguageDefinition(language);
   const directiveParts = [
     `Detected Language: ${langDef.name} (${language} / ${langResolved.speechLocale}) | Register: ${register} | Intent: ${intent} (AETHER Local Model v${modelPred.modelVersion}, conf ${Math.round(modelPred.confidence * 100)}%)`,
-    `Teaching Depth: ${depthLevel.toUpperCase()} | Method: ${teachingMethod} | Emotional Cue: ${emotionalCue}`,
+    `Teaching Depth: ${depthLevel.toUpperCase()} | Method: ${teachingMethod} | Emotional Cue: ${emotionalCue} | Response Length: ${adaptivePlan.responseLengthMode}${adaptivePlan.avoidForcedQuestion ? " (NO forced follow-up question)" : ""}`,
+    adaptivePlan.companionToneDirective,
+    adaptivePlan.maturityDirective,
     resolvedTopic ? `Resolved Topic Focus: "${resolvedTopic}"` : "",
+    contextFrame.topicStack.length > 1
+      ? `Topic Stack (oldest -> newest): ${contextFrame.topicStack.join(" -> ")}`
+      : "",
+    contextFrame.activeTask ? `Active Task Context: "${contextFrame.activeTask}"` : "",
+    contextFrame.lastArtifact ? `Last Discussed Artifact: "${contextFrame.lastArtifact}"` : "",
+    resolvedReference
+      ? `CONTEXTUAL REFERENCE RESOLVED (${resolvedReference.kind}): ${resolvedReference.explanation}`
+      : "",
+    predictedGoal
+      ? `IMPLICIT GOAL PREDICTED (${predictedGoal.goal}, conf ${Math.round(predictedGoal.confidence * 100)}%): ${predictedGoal.summary} Proactive safe prep: ${predictedGoal.safeAutoPrep}`
+      : "",
+    safetyBoundary.decision === "confirm_required"
+      ? `SAFETY CONFIRMATION REQUIRED (${safetyBoundary.category}): ${safetyBoundary.reason} Ask for explicit user confirmation BEFORE executing any destructive, financial, external, or irreversible step.`
+      : "",
     actionFollowUp
       ? `ACTION FOLLOW-UP CONFIRMED (${actionFollowUp.type}): User confirmed the previously suggested action (${actionFollowUp.type}) via "${rawPrompt}". Immediately execute it for "${actionFollowUp.targetQuery || resolvedTopic || "the prior request"}" and answer directly using retrieved results — do NOT re-ask to enable Web Search.`
       : "",
     isCapabilitiesQuery
       ? "CAPABILITIES QUERY: Directly explain what you can help with (questions, learning, coding, research, languages, explanations) in the user's detected language. Do NOT mention prior questions like name or technical DB/API internals."
       : "",
-    isStandaloneQuestion && !isFollowUp
+    isStandaloneQuestion && !isFollowUp && !resolvedReference
       ? "STANDALONE MESSAGE RULE: Treat this message independently. Answer the exact current question directly — NEVER reuse or repeat topics from earlier unrelated turns."
       : "",
     isConfusionRetry
@@ -884,6 +968,12 @@ export function analyzeHumanCommunication(params: {
     deviceAutomation,
     actionFollowUp,
     activeCompanion: params.activeCompanion,
+    contextFrame,
+    resolvedReference,
+    predictedGoal,
+    safetyBoundary,
+    responseLengthMode: adaptivePlan.responseLengthMode,
+    avoidForcedQuestion: adaptivePlan.avoidForcedQuestion,
     systemCommunicationDirective: directiveParts.join("\n"),
   };
 }
@@ -2528,6 +2618,19 @@ function buildDraftCommunicationReply(params: {
     };
   }
 
+  // 0a. Safety & Confirmation Boundary (destructive / financial / external / irreversible)
+  if (analysis.safetyBoundary?.decision === "confirm_required") {
+    const msg = isHin
+      ? analysis.safetyBoundary.confirmationPromptHinglish || analysis.safetyBoundary.confirmationPromptEn
+      : analysis.safetyBoundary.confirmationPromptEn;
+    return {
+      content: msg || "Please confirm explicitly before I proceed with this sensitive or irreversible action.",
+      usedKb: false,
+      usedWeb: false,
+      replyOrigin: "deterministic_tool",
+    };
+  }
+
   // 0b. Mobile & Web Device Automation Command
   if (analysis.deviceAutomation?.isCommand) {
     return {
@@ -2631,6 +2734,177 @@ function buildDraftCommunicationReply(params: {
       usedKb: true,
       usedWeb: false,
       replyOrigin: "knowledge_lesson",
+    };
+  }
+
+  // 5d. Resolved Contextual References (short chill follow-ups, "0 kar do", "ab 10 kar do", "isko hata do", "wahi pehle wala", "thoda aur achha", return to earlier topic)
+  if (analysis.resolvedReference) {
+    const ref = analysis.resolvedReference;
+    const isAether = analysis.activeCompanion === "aether";
+    if (ref.kind === "short_casual_followup") {
+      if (ref.target === "chill_check_in") {
+        return {
+          content: isHin
+            ? isAether
+              ? "Theek hai, aaj bas aaram ka mood hai."
+              : "Achha, aaj bas chill kar rahe ho?"
+            : isAether
+            ? "Fair enough — sounds like a quiet day."
+            : "Nice, just taking it easy today?",
+          usedKb: false,
+          usedWeb: false,
+          replyOrigin: "deterministic_tool",
+        };
+      }
+      return {
+        content: isHin
+          ? isAether
+            ? "Sahi hai. Kabhi-kabhi break lena bhi practical hota hai."
+            : "Nice! Kabhi-kabhi relax karna bhi zaroori hai."
+          : isAether
+          ? "Good. Downtime keeps things balanced."
+          : "Nice! Taking time to recharge is worth it.",
+        usedKb: false,
+        usedWeb: false,
+        replyOrigin: "deterministic_tool",
+      };
+    }
+
+    if (ref.kind === "short_preference_followup") {
+      return {
+        content: isHin
+          ? isAether
+            ? `Samajh gaya — ${ref.target} ko "${params.prompt.trim()}" style mein rakhenge. Isme koi specific limit ya tone chahiye?`
+            : `Got it! **${ref.target}** ko short/compact style mein rakhein — matlab replies bilkul brief aur crisp hon?`
+          : isAether
+          ? `Understood — keeping the **${ref.target}** focused on "${params.prompt.trim()}". Do you want a specific reply length limit?`
+          : `Do you mean a **${ref.target}** that gives short, crisp replies?`,
+        usedKb: false,
+        usedWeb: false,
+        replyOrigin: "deterministic_tool",
+      };
+    }
+
+    if (ref.kind === "numeric_adjustment") {
+      const val = ref.value;
+      if (val === 0 && ref.target === "response length") {
+        return {
+          content: isHin
+            ? isAether
+              ? "Understood — chatbot **response length** ko minimum (0 extra fluff / ultra-short) par set kar rahe hain."
+              : "Samajh gaya! Chatbot ki **response length** ko zero-fluff / ultra-short mode par set kar dete hain."
+            : isAether
+            ? "Understood — targeting minimal **response length** (0 extra words / ultra-short mode)."
+            : "Got it! Setting the **response length** goal to minimal / ultra-short mode (no extra fluff).",
+          usedKb: false,
+          usedWeb: false,
+          replyOrigin: "deterministic_tool",
+        };
+      }
+      return {
+        content: isHin
+          ? isAether
+            ? `Updated context: **${ref.target}** -> **${val}**.`
+            : `Done! **${ref.target}** ko **${val}** ke hisaab se update kar rahe hain.`
+          : isAether
+          ? `Context updated: **${ref.target}** set to **${val}**.`
+          : `Got it — updating **${ref.target}** to **${val}** based on what we were discussing.`,
+        usedKb: false,
+        usedWeb: false,
+        replyOrigin: "deterministic_tool",
+      };
+    }
+
+    if (ref.kind === "option_selection") {
+      const chosen = ref.selectedOptionLabel || ref.target;
+      return {
+        content: isHin
+          ? isAether
+            ? `Confirmed: option ${ref.optionIndex ?? ""} — **${chosen}**. Isi par aage proceed karte hain.`
+            : `Done! **${chosen}** (${ref.optionIndex ? `option ${ref.optionIndex}` : "wahi choice"}) select kar liya — ab isi ke hisaab se aage badhte hain.`
+          : isAether
+          ? `Confirmed: **${chosen}**${ref.optionIndex ? ` (option ${ref.optionIndex})` : ""}. Proceeding with that choice.`
+          : `Got it — going with **${chosen}**${ref.optionIndex ? ` (option ${ref.optionIndex})` : ""} now.`,
+        usedKb: false,
+        usedWeb: false,
+        replyOrigin: "deterministic_tool",
+      };
+    }
+
+    if (ref.kind === "remove_artifact") {
+      return {
+        content: isHin
+          ? isAether
+            ? `Target identified: **${ref.target}**. Hataane ke liye ready — agar confirm hai toh main clean kar dunga.`
+            : `Samajh gaya — tum pichle **${ref.target}** ko hataane ki baat kar rahe ho. Confirm karte hi clean kar dete hain.`
+          : isAether
+          ? `Identified **${ref.target}** as the item to remove. Ready to drop it from our current plan.`
+          : `Got it — you mean removing the **${ref.target}** from what we just worked on.`,
+        usedKb: false,
+        usedWeb: false,
+        replyOrigin: "deterministic_tool",
+      };
+    }
+
+    if (ref.kind === "improve_artifact") {
+      return {
+        content: isHin
+          ? isAether
+            ? `**${ref.target}** ko sharpen kar sakte hain: clarity badhao, extra clutter hatao, aur structure tight rakho. Koi specific angle (visual, tone, ya speed) pe focus karein?`
+            : `Bilkul! **${ref.target}** ko aur achha banane ke liye clean spacing, sharper tone, aur simpler flow rakh sakte hain — batana kis side pe zyada focus karein.`
+          : isAether
+          ? `We can tighten **${ref.target}** in three ways: clearer hierarchy, less clutter, and stronger precision. Tell me which angle matters most.`
+          : `Sure! To polish **${ref.target}**, we can simplify the flow, tighten the phrasing, and make it feel sharper. Let me know which direction you prefer.`,
+        usedKb: false,
+        usedWeb: false,
+        replyOrigin: "deterministic_tool",
+      };
+    }
+
+    if (ref.kind === "return_to_previous_topic") {
+      return {
+        content: isHin
+          ? isAether
+            ? `Wapas **${ref.target}** par aa gaye. Yahin se continue karte hain.`
+            : `Chalo wapas **${ref.target}** pe aa jaate hain! Yahin se continue karte hain.`
+          : isAether
+          ? `Back to **${ref.target}**. Picking up where we left off.`
+          : `Sure, jumping right back to **${ref.target}**!`,
+        usedKb: false,
+        usedWeb: false,
+        replyOrigin: "deterministic_tool",
+      };
+    }
+  }
+
+  // 5e. Implicit Goal Prediction & Proactive Safe Preparation
+  if (
+    analysis.predictedGoal &&
+    analysis.intent !== "greeting" &&
+    analysis.intent !== "capabilities_query" &&
+    !analysis.isIdentityQuery
+  ) {
+    const goal = analysis.predictedGoal;
+    const isAether = analysis.activeCompanion === "aether";
+    const stepsText = goal.proactiveNextSteps.map((s, i) => `${i + 1}. ${s}`).join("\n");
+    const confirmNote =
+      goal.requiresConfirmationFor.length > 0
+        ? isHin
+          ? `\n\n_Note: Main **${goal.requiresConfirmationFor.join(", ")}** se pehle hamesha explicit confirmation lunga._`
+          : `\n\n_Note: I will ask for explicit confirmation before **${goal.requiresConfirmationFor.join(", ")}**._`
+        : "";
+    const intro = isHin
+      ? isAether
+        ? `Goal clear hai — **${goal.summary}**\n\nRecommended steps:`
+        : `Samajh gaya kya chahiye! **${goal.summary}**\n\nYeh rahe practical next steps:`
+      : isAether
+      ? `Clear objective: **${goal.summary}**\n\nPrepared workflow:`
+      : `I get what you're aiming for — **${goal.summary}**\n\nHere's a ready-to-follow plan:`;
+    return {
+      content: `${intro}\n${stepsText}${confirmNote}`,
+      usedKb: false,
+      usedWeb: false,
+      replyOrigin: "deterministic_tool",
     };
   }
 

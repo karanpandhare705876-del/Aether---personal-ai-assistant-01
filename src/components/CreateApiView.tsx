@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { authFetch } from "../utils/apiClient";
+import { DEV_KEYS_CHANGED_EVENT } from "../utils/backgroundAppActions";
 
 type DeveloperApiPermission =
   | "chat"
@@ -28,6 +29,18 @@ type DeveloperApiPermission =
   | "web_search"
   | "three_d_generate"
   | "file_access";
+
+const ALL_EDITABLE_PERMS: readonly DeveloperApiPermission[] = [
+  "chat",
+  "reasoning",
+  "knowledge_search",
+  "web_search",
+  "memory_access",
+  "image_generate",
+  "voice_tts",
+  "three_d_generate",
+  "file_access",
+];
 
 interface DeveloperApiKeyView {
   id: string;
@@ -223,7 +236,48 @@ export const CreateApiView: React.FC = () => {
 
   useEffect(() => {
     void loadData();
+    const onChanged = () => {
+      void loadData();
+    };
+    window.addEventListener(DEV_KEYS_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(DEV_KEYS_CHANGED_EVENT, onChanged);
   }, [loadData]);
+
+  const handleTogglePermission = async (
+    item: DeveloperApiKeyView,
+    perm: DeveloperApiPermission
+  ) => {
+    const hasPerm = item.permissions.includes(perm);
+    setBusyId(item.id);
+    setFeedback(null);
+    try {
+      const resp = await authFetch(`/api/dev-keys/${encodeURIComponent(item.id)}/permissions`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: hasPerm ? "remove" : "add",
+          permissions: [perm],
+        }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+      };
+      if (!resp.ok || !data.ok) {
+        setFeedback({ type: "error", text: data.error || "Could not update permission." });
+        return;
+      }
+      await loadData();
+      setFeedback({
+        type: "ok",
+        text: `${hasPerm ? "Removed" : "Enabled"} ${perm} for ${item.name}.`,
+      });
+    } catch {
+      setFeedback({ type: "error", text: "Network error updating permission." });
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const copyText = async (text: string, id: string) => {
     try {
@@ -721,6 +775,32 @@ client.newCall(req).execute().use { println(it.body?.string()) }`;
                       <div>ID: <span className="font-mono text-neutral-200">{item.id}</span></div>
                       <div>Expires: {item.expiresAt ? new Date(item.expiresAt).toLocaleString() : "Never"}</div>
                       <div>Base URL: <span className="font-mono text-sky-300">{effectiveBaseUrl}</span></div>
+                      {item.storedStatus !== "revoked" && (
+                        <div className="pt-2 space-y-1.5">
+                          <div className="text-neutral-500">Toggle Permissions:</div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {ALL_EDITABLE_PERMS.map((perm) => {
+                              const enabled = item.permissions.includes(perm);
+                              return (
+                                <button
+                                  key={perm}
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleTogglePermission(item, perm)}
+                                  className={`rounded-md border px-2 py-0.5 text-[10px] font-medium transition cursor-pointer ${
+                                    enabled
+                                      ? "border-sky-400/60 bg-sky-500/20 text-sky-200"
+                                      : "border-neutral-800 bg-[#0d0d12] text-neutral-500 hover:border-neutral-600 hover:text-neutral-300"
+                                  }`}
+                                >
+                                  {enabled ? "✓ " : "+ "}
+                                  {perm}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                       {item.permissionRulesText && (
                         <div className="pt-1">
                           <div className="text-neutral-500 mb-1">Rules:</div>

@@ -1,0 +1,100 @@
+name: Build & Publish AETHER & AERIS Desktop Apps
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish built installers to GitHub Release"
+        required: false
+        type: boolean
+        default: true
+      release_tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: false
+        type: string
+        default: "v1.0.0"
+  push:
+    tags:
+      - "v*"
+    paths:
+      - "desktop/**"
+      - ".github/workflows/build-desktop-apps.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build-desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            build_cmd: npm run build:win
+            artifact_name: aether-aeris-windows-exe
+            glob: "desktop/dist-desktop/*.exe"
+          - os: macos-latest
+            build_cmd: npm run build:mac
+            artifact_name: aether-aeris-macos-dmg
+            glob: "desktop/dist-desktop/*.dmg"
+          - os: ubuntu-latest
+            build_cmd: npm run build:linux
+            artifact_name: aether-aeris-linux-packages
+            glob: "desktop/dist-desktop/*.AppImage"
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Prepare desktop icon & install dependencies
+        shell: bash
+        working-directory: desktop
+        run: |
+          cp ../public/pwa-512x512.png icon.png
+          npm install
+
+      - name: Build installer
+        shell: bash
+        working-directory: desktop
+        env:
+          AETHER_SERVER_URL: ${{ vars.AETHER_SERVER_URL || 'https://ais-pre-afjayg3arlapn3aq6k5ckm-1035278114997.asia-southeast1.run.app' }}
+        run: |
+          ${{ matrix.build_cmd }}
+          ls -lh dist-desktop/
+          for f in dist-desktop/*.exe dist-desktop/*.dmg dist-desktop/*.AppImage dist-desktop/*.deb; do
+            if [[ -f "$f" ]]; then
+              sha256sum "$f" > "$f.sha256" || shasum -a 256 "$f" > "$f.sha256"
+            fi
+          done
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: |
+            desktop/dist-desktop/*.exe
+            desktop/dist-desktop/*.dmg
+            desktop/dist-desktop/*.AppImage
+            desktop/dist-desktop/*.deb
+            desktop/dist-desktop/*.sha256
+          retention-days: 90
+
+      - name: Publish installers to GitHub Release
+        if: ${{ startsWith(github.ref, 'refs/tags/v') || github.event.inputs.publish_release == 'true' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || github.event.inputs.release_tag || 'v1.0.0' }}
+          name: AETHER & AERIS Cross-Platform Release
+          generate_release_notes: true
+          files: |
+            desktop/dist-desktop/*.exe
+            desktop/dist-desktop/*.dmg
+            desktop/dist-desktop/*.AppImage
+            desktop/dist-desktop/*.deb
+            desktop/dist-desktop/*.sha256

@@ -67,6 +67,11 @@ import {
 import { performanceManager } from "../utils/performanceManager";
 import { voiceAudioController } from "../utils/voicePlayer";
 import { getActiveVoiceProfile } from "../utils/voiceProfiles";
+import {
+  isNativeAndroidSttAvailable,
+  startNativeAndroidRecognition,
+  type NativeRecognitionHandle,
+} from "../utils/nativeAndroidVoice";
 import { AetherCoreOrb3D } from "./AetherCoreOrb3D";
 import { AerisHologram3D } from "./AerisHologram3D";
 import { DeviceAutomationCard } from "./DeviceAutomationCard";
@@ -263,6 +268,7 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
   const micAudioCtxRef = useRef<AudioContext | null>(null);
   const micRafRef = useRef<number>(0);
   const speechRecRef = useRef<StageSpeechRec | null>(null);
+  const nativeRecRef = useRef<NativeRecognitionHandle | null>(null);
   const liveVoiceRef = useRef<LiveVoiceSessionClient | null>(null);
   const vadRef = useRef<AdaptiveVad>(new AdaptiveVad());
   const micActiveRef = useRef(false);
@@ -361,6 +367,10 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
       liveVoiceRef.current.stop();
       liveVoiceRef.current = null;
     }
+    if (nativeRecRef.current) {
+      nativeRecRef.current.cancel();
+      nativeRecRef.current = null;
+    }
     if (speechRecRef.current) {
       const rec = speechRecRef.current;
       speechRecRef.current = null;
@@ -426,7 +436,46 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
       webkitSpeechRecognition?: new () => StageSpeechRec;
     };
     const Rec = win.SpeechRecognition || win.webkitSpeechRecognition;
-    if (!Rec || speechRecRef.current) return;
+    if (!Rec) {
+      if (isNativeAndroidSttAvailable() && !nativeRecRef.current) {
+        const activeProf = voiceSettings
+          ? voiceSettings.profiles[voiceSettings.activeVoice]
+          : undefined;
+        const lang =
+          activeProf?.language && activeProf.language !== "auto"
+            ? activeProf.language
+            : preferredLanguage && preferredLanguage !== "auto"
+            ? preferredLanguage
+            : "en-IN";
+        let heardFinal = "";
+        nativeRecRef.current = startNativeAndroidRecognition({
+          lang,
+          onRms: (level) => setMicAmp(level),
+          onFinal: (text) => {
+            heardFinal = text.trim();
+            if (!heardFinal || !micActiveRef.current) return;
+            if (voiceAudioController.isPlaying() && voiceSettings?.bargeInEnabled !== false) {
+              voiceAudioController.stop(false);
+              onSpeechAmplitude?.(0);
+            }
+            const normalized = normalizeVoiceTranscript(heardFinal);
+            if (normalized.cleaned && onQuickAsk) {
+              void onQuickAsk(normalized.cleaned);
+            }
+          },
+          onEnd: () => {
+            nativeRecRef.current = null;
+            if (micActiveRef.current && voiceSettings?.continuousConversation !== false) {
+              setTimeout(() => {
+                if (micActiveRef.current) startStageSpeechListener();
+              }, 450);
+            }
+          },
+        });
+      }
+      return;
+    }
+    if (speechRecRef.current) return;
 
     try {
       const rec = new Rec();

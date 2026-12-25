@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">AETHER Companion</string>
+    <string name="app_name">AETHER &amp; AERIS</string>
+    <string name="quick_tile_label">AETHER AI</string>
+    <string name="shortcut_chat_short">Chat AERIS</string>
+    <string name="shortcut_chat_long">Chat with AERIS Companion</string>
+    <string name="shortcut_voice_short">Voice</string>
+    <string name="shortcut_voice_long">Open Voice &amp; Language Controls</string>
     <string name="accessibility_service_description">Allows AETHER &amp; AERIS to perform user-triggered navigation, scrolling, tapping, and app automation on your Android device.</string>
 </resources>

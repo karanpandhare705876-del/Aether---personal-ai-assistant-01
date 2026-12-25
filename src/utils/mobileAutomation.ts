@@ -6,7 +6,24 @@ import { apiUrl } from "./apiClient";
 
 export interface AetherAndroidBridgeApi {
   speak?: (text: string) => void;
+  speakWithOptions?: (
+    text: string,
+    langTag: string,
+    rate: number,
+    pitch: number,
+    volume: number
+  ) => boolean;
+  pauseSpeaking?: () => void;
+  resumeSpeaking?: () => boolean;
   stopSpeaking?: () => void;
+  setMediaVolumePercent?: (percent: number) => boolean;
+  getMediaVolumePercent?: () => number;
+  startListening?: (langTag: string) => boolean;
+  stopListening?: () => void;
+  cancelListening?: () => void;
+  isSpeechRecognitionAvailable?: () => boolean;
+  getAudioDiagnostics?: () => string;
+  requestMicPermission?: () => boolean;
   shareText?: (title: string, body: string) => void;
   openOverlaySettings?: () => void;
   openAccessibilitySettings?: () => void;

@@ -25,6 +25,12 @@ import {
   inspectGitPortabilityStatus,
   validateAndImportProjectZip,
 } from "./server/githubExport.ts";
+import {
+  findVerifiedArtifact,
+  getPlatformDistributionStatus,
+  mimeTypeForPlatform,
+  type PlatformId,
+} from "./server/platformDistribution.ts";
 import { tryDeterministicLocalUtility } from "./server/localAssistant.ts";
 import { analyzeImageBinary, generateProceduralImage } from "./server/visionAndImageEngine.ts";
 import {
@@ -70,6 +76,7 @@ import {
   regenerateDeveloperApiKey,
   revokeDeveloperApiKey,
   toggleDeveloperApiKey,
+  updateDeveloperApiKeyPermissions,
 } from "./server/developerApiKeys.ts";
 import {
   AERIS_INTRO_HINDI_TEXT,
@@ -2833,6 +2840,55 @@ async function createApp(): Promise<express.Express> {
     }
   });
 
+  app.get("/api/dev-keys/:id", requireAuthIfEnabled, (req, res) => {
+    const id = String(req.params.id);
+    if (id === "audit") {
+      const limit = Number(req.query.limit) || 60;
+      res.json({ ok: true, audit: listDeveloperApiAudit(limit) });
+      return;
+    }
+    const found = getDeveloperApiKeyPublic(id);
+    if (!found) {
+      res.status(404).json({ ok: false, error: "API credential not found." });
+      return;
+    }
+    res.json({ ok: true, credential: found });
+  });
+
+  app.patch("/api/dev-keys/:id/permissions", requireAuthIfEnabled, (req, res) => {
+    try {
+      const body = (req.body || {}) as {
+        mode?: "add" | "remove" | "set";
+        permissions?: unknown;
+        rateLimitPerMinute?: number;
+      };
+      const mode: "add" | "remove" | "set" =
+        body.mode === "add" || body.mode === "remove" || body.mode === "set"
+          ? body.mode
+          : "set";
+      const permissions = Array.isArray(body.permissions)
+        ? body.permissions.filter((p): p is DeveloperApiPermission => typeof p === "string")
+        : [];
+      const result = updateDeveloperApiKeyPermissions({
+        id: String(req.params.id),
+        mode,
+        permissions,
+        rateLimitPerMinute: body.rateLimitPerMinute,
+      });
+      res.json({
+        ok: true,
+        credential: result.credential,
+        added: result.added,
+        removed: result.removed,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Failed to update API permissions.",
+      });
+    }
+  });
+
   app.get("/api/dev-keys/audit", requireAuthIfEnabled, (req, res) => {
     const limit = Number(req.query.limit) || 60;
     res.json({ ok: true, audit: listDeveloperApiAudit(limit) });
@@ -5506,6 +5562,41 @@ async function createApp(): Promise<express.Express> {
     );
     res.setHeader("Content-Length", String(apk.sizeBytes));
     res.sendFile(apk.absPath);
+  });
+
+  app.get("/api/platform/status", (req, res) => {
+    const envUrl = (process.env.APP_URL || process.env.AETHER_SERVER_URL || "").trim();
+    const protoHeader = req.get("x-forwarded-proto") || req.protocol || "https";
+    const hostHeader = req.get("x-forwarded-host") || req.get("host") || `localhost:${PORT}`;
+    const resolvedBackendUrl = envUrl || `${protoHeader.split(",")[0].trim()}://${hostHeader.split(",")[0].trim()}`;
+    const status = getPlatformDistributionStatus(resolvedBackendUrl);
+    res.json({
+      ok: true,
+      ...status,
+      platforms: status.platforms.map(({ absPath: _absPath, ...pub }) => pub),
+    });
+  });
+
+  app.get("/api/platform/download/:platform", (req, res) => {
+    const platformId = String(req.params.platform || "").toLowerCase() as PlatformId;
+    if (!["android", "windows", "macos", "linux"].includes(platformId)) {
+      res.status(400).json({ ok: false, error: "Unsupported platform download target." });
+      return;
+    }
+    const found = findVerifiedArtifact(platformId as Exclude<PlatformId, "web">);
+    if (!found.exists) {
+      res.status(409).json({
+        ok: false,
+        ready: false,
+        platform: platformId,
+        error: `No verified ${platformId} build artifact is currently published on this server. Build via GitHub Actions and publish to GitHub Releases.`,
+      });
+      return;
+    }
+    res.setHeader("Content-Type", mimeTypeForPlatform(found.fileName));
+    res.setHeader("Content-Disposition", `attachment; filename="${found.fileName}"`);
+    res.setHeader("Content-Length", String(found.sizeBytes));
+    res.sendFile(found.absPath);
   });
 
   app.get("/api/system/git-status", async (_req, res) => {

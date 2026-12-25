@@ -21,6 +21,10 @@ import {
 } from "../types/aether";
 import { voiceAudioController } from "../utils/voicePlayer";
 import {
+  isNativeAndroidSttAvailable,
+  startNativeAndroidRecognition,
+} from "../utils/nativeAndroidVoice";
+import {
   AerisSpatialState,
   AppVoiceCommandType,
   applyAerisCommand,
@@ -204,6 +208,33 @@ export const FloatingAetherWidget: React.FC<FloatingAetherWidgetProps> = ({
     };
     const Rec = win.SpeechRecognition || win.webkitSpeechRecognition;
     if (!Rec) {
+      if (isNativeAndroidSttAvailable()) {
+        let heardNative = "";
+        const handle = startNativeAndroidRecognition({
+          lang: voiceSettings?.profiles?.[voiceSettings.activeVoice]?.language || "en-IN",
+          onPartial: (t) => setInput(t),
+          onFinal: (t) => {
+            heardNative = t.trim();
+            setInput(heardNative);
+          },
+          onEnd: () => {
+            setListening(false);
+            onActivityChange("idle");
+            if (heardNative) {
+              if (!applyWidgetVoiceCommand(heardNative)) {
+                void submitQuickPrompt(heardNative);
+              } else {
+                setInput("");
+              }
+            }
+          },
+        });
+        if (handle) {
+          setListening(true);
+          onActivityChange("listening");
+          return;
+        }
+      }
       setReplyText("Type your message below or open Full Chatbot for voice transcription.");
       return;
     }

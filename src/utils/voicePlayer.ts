@@ -10,6 +10,14 @@ import {
   transliterateDevanagariToLatin,
 } from "./voiceProfiles";
 import { getSelfEngineMode, shouldUseCloudApi } from "./selfEngineMode";
+import {
+  isNativeAndroidTtsAvailable,
+  pauseNativeAndroidTts,
+  resumeNativeAndroidTts,
+  speakViaNativeAndroidTts,
+  stopNativeAndroidTts,
+  subscribeNativeVoiceEvents,
+} from "./nativeAndroidVoice";
 
 export type VoicePlaybackStatus = "idle" | "loading" | "playing" | "paused";
 
@@ -179,6 +187,9 @@ class VoiceAudioController {
   private formantPaused = false;
   private synthSpeaking = false;
   private synthPaused = false;
+  private nativeTtsActive = false;
+  private nativeTtsPaused = false;
+  private nativeTtsUnsub: (() => void) | null = null;
   private currentVolume = 1;
   private currentMuted = false;
   private activeDoneCallback: (() => void) | null = null;
@@ -591,6 +602,15 @@ class VoiceAudioController {
     }
     this.synthSpeaking = false;
     this.synthPaused = false;
+    if (this.nativeTtsUnsub) {
+      this.nativeTtsUnsub();
+      this.nativeTtsUnsub = null;
+    }
+    if (this.nativeTtsActive) {
+      this.nativeTtsActive = false;
+      this.nativeTtsPaused = false;
+      stopNativeAndroidTts();
+    }
     this.activeStatusCallback?.("idle");
     this.activeAmpCallback?.(0);
     this.activeProgressCallback?.({ ratio: 0, spokenCharIndex: 0, textLength: 0 });
@@ -603,6 +623,7 @@ class VoiceAudioController {
     return (
       this.streamActive ||
       this.synthSpeaking ||
+      this.nativeTtsActive ||
       this.formantPlaying ||
       this.pcmStreamPlayer.isPlaying() ||
       Boolean(this.audioEl && !this.audioEl.paused && !this.audioEl.ended)
@@ -610,6 +631,13 @@ class VoiceAudioController {
   }
 
   public pause() {
+    if (this.nativeTtsActive && !this.nativeTtsPaused) {
+      this.nativeTtsPaused = true;
+      pauseNativeAndroidTts();
+      this.stopMeters();
+      this.activeStatusCallback?.("paused");
+      return;
+    }
     if (this.streamActive && !this.streamPaused) {
       if (this.pcmStreamPlayer.pause()) {
         this.streamPaused = true;
@@ -643,6 +671,16 @@ class VoiceAudioController {
 
   public resume() {
     this.pausedByVisibility = false;
+    if (this.nativeTtsActive && this.nativeTtsPaused) {
+      this.nativeTtsPaused = false;
+      if (resumeNativeAndroidTts()) {
+        this.activeStatusCallback?.("playing");
+        return;
+      }
+      this.nativeTtsActive = false;
+      this.activeStatusCallback?.("idle");
+      return;
+    }
     if (this.audioCtx && this.audioCtx.state === "suspended") {
       void this.audioCtx.resume().catch(() => {});
     }
@@ -2145,6 +2183,13 @@ class VoiceAudioController {
       }
     }
 
+    // Real native Android TextToSpeech bridge (fixes silent/0-voice Android WebView)
+    if (isNativeAndroidTtsAvailable()) {
+      const targetLang = normalizeSpeechLangTag(speechLang);
+      const started = await this.speakViaNativeBridge(seq, cleaned, targetLang, opts);
+      if (started) return;
+    }
+
     // Real Web Audio formant fallback when OS has 0 browser voices
     const playedFormant = await this.playFormantFallback(seq, cleaned, opts.profile, opts);
     if (playedFormant) {
@@ -2154,6 +2199,84 @@ class VoiceAudioController {
     opts.onError?.("Audio playback is unavailable in this environment.");
     opts.onStatusChange?.("idle");
     opts.onDone?.();
+  }
+
+  private async speakViaNativeBridge(
+    seq: number,
+    text: string,
+    langTag: string,
+    opts: PlayOptions
+  ): Promise<boolean> {
+    if (this.nativeTtsUnsub) {
+      this.nativeTtsUnsub();
+      this.nativeTtsUnsub = null;
+    }
+    this.nativeTtsActive = true;
+    this.nativeTtsPaused = false;
+
+    const finish = (errored?: string) => {
+      if (seq !== this.playSeq) return;
+      if (this.nativeTtsUnsub) {
+        this.nativeTtsUnsub();
+        this.nativeTtsUnsub = null;
+      }
+      this.nativeTtsActive = false;
+      this.nativeTtsPaused = false;
+      this.stopMeters();
+      if (errored) {
+        opts.onError?.(errored);
+      } else {
+        this.activeProgressCallback?.({
+          ratio: 1,
+          spokenCharIndex: text.length,
+          textLength: text.length,
+        });
+      }
+      this.activeStatusCallback?.("idle");
+      const done = this.activeDoneCallback;
+      this.activeDoneCallback = null;
+      done?.();
+    };
+
+    this.nativeTtsUnsub = subscribeNativeVoiceEvents((ev) => {
+      if (seq !== this.playSeq) return;
+      if (ev.type === "tts_start") {
+        this.activeStatusCallback?.("playing");
+        opts.onProviderUsed?.(`android-native-tts (${opts.profile.name} · ${langTag})`);
+      } else if (ev.type === "tts_lang_fallback") {
+        opts.onWarning?.(
+          `Android TTS lacked ${ev.requested || langTag} voice data — speaking via ${ev.used || "default"}.`
+        );
+      } else if (ev.type === "tts_paused") {
+        this.nativeTtsPaused = true;
+        this.activeStatusCallback?.("paused");
+      } else if (ev.type === "tts_done" || ev.type === "tts_stopped" || ev.type === "tts_interrupted") {
+        finish();
+      } else if (ev.type === "tts_error" || ev.type === "tts_unavailable") {
+        finish(`Android native TTS error (${ev.error || ev.reason || "unavailable"}).`);
+      }
+    });
+
+    const ok = speakViaNativeAndroidTts({
+      text: text.slice(0, 3900),
+      langTag,
+      rate: Math.max(0.65, Math.min(1.6, opts.profile.speed)),
+      pitch: Math.max(0.65, Math.min(1.45, opts.profile.pitch)),
+      volume: this.currentMuted ? 0 : Math.max(0, Math.min(1, this.currentVolume)),
+    });
+
+    if (!ok) {
+      if (this.nativeTtsUnsub) {
+        this.nativeTtsUnsub();
+        this.nativeTtsUnsub = null;
+      }
+      this.nativeTtsActive = false;
+      this.nativeTtsPaused = false;
+      return false;
+    }
+    this.activeStatusCallback?.("playing");
+    opts.onProviderUsed?.(`android-native-tts (${opts.profile.name} · ${langTag})`);
+    return true;
   }
 
   public async playAuthorizedRecording(opts: {

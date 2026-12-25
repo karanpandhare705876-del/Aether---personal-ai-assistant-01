@@ -25,6 +25,11 @@ const ALLOWED_ROOT_FILES = [
   "firestore.rules",
   "local-models.manifest.json",
   "public/sw.js",
+  "public/manifest.webmanifest",
+  "public/pwa-192x192.png",
+  "public/pwa-512x512.png",
+  "public/pwa-maskable-512x512.png",
+  "public/apple-touch-icon.png",
 ];
 
 const ALLOWED_DIRECTORIES = [
@@ -32,6 +37,7 @@ const ALLOWED_DIRECTORIES = [
   "server",
   "public/assets",
   "android-companion",
+  "desktop",
   ".github",
 ];
 

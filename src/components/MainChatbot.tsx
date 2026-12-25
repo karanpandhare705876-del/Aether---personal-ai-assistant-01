@@ -79,13 +79,16 @@ import {
   Share2,
   Globe,
   ArrowUp,
-  Maximize2,
-  Minimize2,
   Cloud,
   Download,
 } from "lucide-react";
 import type { FirebaseUser } from "../firebase";
 import type { HybridSyncStatus } from "../utils/hybridSync";
+import {
+  isNativeAndroidSttAvailable,
+  startNativeAndroidRecognition,
+  type NativeRecognitionHandle,
+} from "../utils/nativeAndroidVoice";
 import {
   AetherActivityState,
   AetherMemoryPreferences,
@@ -120,6 +123,7 @@ import {
 import {
   type AppCommand,
   type AppCommandExecutionResult,
+  type AppControlContext,
   type CommandLang,
   detectAddressedCompanion,
   parseConfirmationReply,
@@ -226,7 +230,8 @@ interface MainChatbotProps {
     cmd: AppCommand,
     lang: CommandLang,
     localHandlers?: { setDeepThinking?: (next: boolean) => void }
-  ) => AppCommandExecutionResult;
+  ) => AppCommandExecutionResult | Promise<AppCommandExecutionResult>;
+  getAppControlContext?: () => AppControlContext;
   onAppendCommandMessage?: (userText: string, assistantText: string) => void;
   onUpdateMemoryPrefs: (prefs: AetherMemoryPreferences) => void;
   onSelectConversation: (id: string) => void;
@@ -350,6 +355,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
   onAerisVoiceCommand,
   onAppVoiceCommand,
   onExecuteAppCommand,
+  getAppControlContext,
   onAppendCommandMessage,
   onUpdateMemoryPrefs,
   onSelectConversation,
@@ -491,7 +497,6 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     y: number;
   } | null>(null);
   const [selectTextModal, setSelectTextModal] = useState<string | null>(null);
-  const [composerExpanded, setComposerExpanded] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [findInChatOpen, setFindInChatOpen] = useState(false);
   const [findInChatQuery, setFindInChatQuery] = useState("");
@@ -577,6 +582,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [plusOpen, setPlusOpen] = useState(false);
   const [deepThinking, setDeepThinking] = useState(false);
+  const [imageGenMode, setImageGenMode] = useState(false);
   const [pendingAppCommand, setPendingAppCommand] = useState<{
     command: AppCommand;
     lang: CommandLang;
@@ -617,6 +623,12 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [viewportHeight, setViewportHeight] = useState<number | null>(null);
+  const [composerScrolledTop, setComposerScrolledTop] = useState(false);
+  const [isComposerMultiline, setIsComposerMultiline] = useState(false);
+  const voiceBannerTimerRef = useRef<number | null>(null);
+  const commandInFlightRef = useRef(false);
+  const scrollRafRef = useRef<number>(0);
+  const resizeRafRef = useRef<number>(0);
 
   // Dislike picker target message ID
   const [dislikeTargetId, setDislikeTargetId] = useState<string | null>(null);
@@ -646,6 +658,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
   } | null>(null);
   const scrollFollowRafRef = useRef<number>(0);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+  const nativeRecRef = useRef<NativeRecognitionHandle | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const isStartingMicRef = useRef(false);
@@ -741,15 +754,44 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     };
   }, []);
 
-  // Auto-resize composer height cleanly (or expanded range when toggled)
+  // Clean up transient timers / animation frames on unmount
   useEffect(() => {
-    const el = composerRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    const minH = composerExpanded ? 140 : 44;
-    const maxH = composerExpanded ? 340 : 220;
-    el.style.height = `${Math.min(maxH, Math.max(minH, el.scrollHeight))}px`;
-  }, [input, composerExpanded]);
+    return () => {
+      if (voiceBannerTimerRef.current !== null) {
+        window.clearTimeout(voiceBannerTimerRef.current);
+        voiceBannerTimerRef.current = null;
+      }
+      if (scrollRafRef.current) {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = 0;
+      }
+      if (resizeRafRef.current) {
+        cancelAnimationFrame(resizeRafRef.current);
+        resizeRafRef.current = 0;
+      }
+    };
+  }, []);
+
+  // Auto-resize composer height cleanly via rAF to avoid synchronous layout thrashing on Android typing
+  useEffect(() => {
+    if (resizeRafRef.current) cancelAnimationFrame(resizeRafRef.current);
+    resizeRafRef.current = requestAnimationFrame(() => {
+      resizeRafRef.current = 0;
+      const el = composerRef.current;
+      if (!el) return;
+      if (!input) {
+        el.style.height = "44px";
+        setIsComposerMultiline(false);
+        setComposerScrolledTop(false);
+        return;
+      }
+      el.style.height = "auto";
+      const nextH = Math.min(220, Math.max(44, el.scrollHeight));
+      el.style.height = `${nextH}px`;
+      setIsComposerMultiline(el.scrollHeight > 54);
+      setComposerScrolledTop(el.scrollTop > 4);
+    });
+  }, [input]);
 
   // Preserve exact visual scroll position synchronously when earlier history prepends
   useLayoutEffect(() => {
@@ -978,6 +1020,12 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     micCancelledRef.current = cancelDiscard;
     isStartingMicRef.current = false;
     stopMicAmplitudeMeter();
+    if (nativeRecRef.current) {
+      const nRec = nativeRecRef.current;
+      nativeRecRef.current = null;
+      if (cancelDiscard) nRec.cancel();
+      else nRec.stop();
+    }
     if (recognitionRef.current) {
       const rec = recognitionRef.current;
       recognitionRef.current = null;
@@ -1143,14 +1191,14 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
 
   const { activeConversationsList, archivedConversationsList } = useMemo(() => {
     const active = conversations
-      .filter((c) => !c.archived)
+      .filter((c) => !c.archived && c.messages.length > 0)
       .sort((a, b) => {
         const pinDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
         if (pinDiff !== 0) return pinDiff;
         return b.updatedAt - a.updatedAt;
       });
     const archived = conversations
-      .filter((c) => Boolean(c.archived))
+      .filter((c) => Boolean(c.archived) && c.messages.length > 0)
       .sort((a, b) => b.updatedAt - a.updatedAt);
 
     return {
@@ -1550,6 +1598,31 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     setWorkspaceTab("integrations");
   }, []);
 
+  const handleSelectText = useCallback((m: ChatMessage) => {
+    setSelectTextModal(m.content);
+  }, []);
+
+  const handleOpenIdeWorkspace = useCallback((projectId?: string) => {
+    if (projectId) setIdeInitialProjectId(projectId);
+    setWorkspaceTab("ide");
+  }, []);
+
+  const showTransientBanner = useCallback((text: string, durationMs = 2800) => {
+    if (voiceBannerTimerRef.current !== null) {
+      window.clearTimeout(voiceBannerTimerRef.current);
+    }
+    setVoiceBanner(text);
+    voiceBannerTimerRef.current = window.setTimeout(() => {
+      voiceBannerTimerRef.current = null;
+      setVoiceBanner(null);
+    }, durationMs);
+  }, []);
+
+  const activeVoiceLabel = useMemo(
+    () => getActiveVoiceProfile(voiceSettings).name,
+    [voiceSettings]
+  );
+
   const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024; // 20 MB
 
   const detectAttachmentCategory = (
@@ -1770,18 +1843,26 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
 
     // Handle explicit confirmation / cancellation for a pending destructive or sensitive action
     if (atts.length === 0 && trimmed && pendingAppCommand && onExecuteAppCommand) {
+      if (commandInFlightRef.current) return;
       const reply = parseConfirmationReply(trimmed);
       if (reply === "confirm") {
-        const pending = pendingAppCommand;
-        setPendingAppCommand(null);
-        const res = onExecuteAppCommand(pending.command, pending.lang, {
-          setDeepThinking,
-        });
-        if (pending.command.type !== "clear_all_chats" || !res.ok) {
-          onAppendCommandMessage?.(trimmed, res.message);
+        commandInFlightRef.current = true;
+        try {
+          const pending = pendingAppCommand;
+          setPendingAppCommand(null);
+          const res = await onExecuteAppCommand(pending.command, pending.lang, {
+            setDeepThinking,
+          });
+          if (pending.command.type !== "clear_all_chats" || !res.ok) {
+            onAppendCommandMessage?.(trimmed, res.message);
+          }
+          showTransientBanner(
+            res.ok ? (res.actionLabel || res.message) : `Failed: ${res.actionLabel || res.message}`,
+            2800
+          );
+        } finally {
+          commandInFlightRef.current = false;
         }
-        setVoiceBanner(res.ok ? res.message : `Failed: ${res.message}`);
-        setTimeout(() => setVoiceBanner(null), 2800);
         return;
       }
       if (reply === "cancel") {
@@ -1794,8 +1875,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
             ? "Theek hai, action cancel kar diya."
             : "Okay, action cancelled.";
         onAppendCommandMessage?.(trimmed, cancelledText);
-        setVoiceBanner(cancelledText);
-        setTimeout(() => setVoiceBanner(null), 2200);
+        showTransientBanner(cancelledText, 2200);
         return;
       }
       setPendingAppCommand(null);
@@ -1803,11 +1883,10 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
 
     // Centralized natural-language app command router (Hindi, English, Hinglish)
     if (atts.length === 0 && trimmed && onExecuteAppCommand) {
-      const routed = routeAppCommand(trimmed);
+      const routed = routeAppCommand(trimmed, getAppControlContext?.());
       if (routed.kind === "clarify") {
         onAppendCommandMessage?.(trimmed, routed.question);
-        setVoiceBanner(routed.question);
-        setTimeout(() => setVoiceBanner(null), 3600);
+        showTransientBanner(routed.question, 3600);
         return;
       }
       if (routed.kind === "command") {
@@ -1821,12 +1900,18 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
           onAppendCommandMessage?.(trimmed, routed.confirmPrompt);
           return;
         }
-        const res = onExecuteAppCommand(routed.command, routed.lang, {
-          setDeepThinking,
-        });
-        onAppendCommandMessage?.(trimmed, res.message);
-        setVoiceBanner(res.ok ? res.message : `Failed: ${res.message}`);
-        setTimeout(() => setVoiceBanner(null), 2800);
+        if (commandInFlightRef.current) return;
+        commandInFlightRef.current = true;
+        try {
+          const res = await onExecuteAppCommand(routed.command, routed.lang, {
+            setDeepThinking,
+          });
+          onAppendCommandMessage?.(trimmed, res.message);
+          const bannerText = res.actionLabel || res.message.split("\n")[0];
+          showTransientBanner(res.ok ? bannerText : `Failed: ${bannerText}`, 2800);
+        } finally {
+          commandInFlightRef.current = false;
+        }
         return;
       }
     }
@@ -1835,14 +1920,12 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     if (classified && trimmed.split(/\s+/).length <= 6) {
       if (classified.kind === "spatial" && onAerisVoiceCommand) {
         onAerisVoiceCommand(classified.command);
-        setVoiceBanner(`AERIS: Executed "${classified.command.replace(/_/g, " ")}"`);
-        setTimeout(() => setVoiceBanner(null), 2400);
+        showTransientBanner(`AERIS: Executed "${classified.command.replace(/_/g, " ")}"`, 2400);
         return;
       }
       if (classified.kind === "app" && onAppVoiceCommand) {
         onAppVoiceCommand(classified.command, trimmed);
-        setVoiceBanner(`Executed "${classified.command.replace(/_/g, " ")}"`);
-        setTimeout(() => setVoiceBanner(null), 2400);
+        showTransientBanner(`Executed "${classified.command.replace(/_/g, " ")}"`, 2400);
         return;
       }
     }
@@ -1853,6 +1936,11 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
         await onGenerateInlineImage(prompt);
         return;
       }
+    }
+
+    if (imageGenMode && atts.length === 0 && trimmed) {
+      await onGenerateInlineImage(trimmed);
+      return;
     }
 
     if (!voiceSettings.muted && voiceSettings.autoSpeakReplies) {
@@ -1920,7 +2008,9 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
               const data = (await resp.json()) as { text?: string };
               const spoken = data.text?.trim() ?? "";
               if (spoken) {
-                const routedVoice = onExecuteAppCommand ? routeAppCommand(spoken) : null;
+                const routedVoice = onExecuteAppCommand
+                  ? routeAppCommand(spoken, getAppControlContext?.())
+                  : null;
                 if (routedVoice && routedVoice.kind !== "none") {
                   await dispatchMessage(spoken, []);
                 } else {
@@ -2040,7 +2130,9 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
           } else {
             // Functional state append preserves any concurrent manual edits in <textarea>!
             if (cleanFinal) {
-              const routedLive = onExecuteAppCommand ? routeAppCommand(cleanFinal) : null;
+              const routedLive = onExecuteAppCommand
+                ? routeAppCommand(cleanFinal, getAppControlContext?.())
+                : null;
               if (routedLive && routedLive.kind !== "none") {
                 void dispatchMessage(cleanFinal, []);
               } else {
@@ -2115,6 +2207,75 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
         return;
       } catch {
         // Fallback below
+      }
+    }
+
+    // Real native Android SpeechRecognizer fallback for Android APK WebView
+    if (isNativeAndroidSttAvailable()) {
+      const profLang = voiceSettings.profiles[voiceSettings.activeVoice].language;
+      const lang =
+        profLang && profLang !== "auto"
+          ? profLang
+          : userProfile.preferredLanguage && userProfile.preferredLanguage !== "auto"
+          ? userProfile.preferredLanguage
+          : "en-IN";
+      let nativeFinalTranscript = "";
+      let nativeDispatched = false;
+      const handle = startNativeAndroidRecognition({
+        lang,
+        onReady: () => {
+          setRecording(true);
+          setMicPaused(false);
+          setVoiceBanner(
+            autoSubmitTranscript
+              ? "Android mic active — speak naturally"
+              : "Dictating via Android mic…"
+          );
+          onActivityChange("listening");
+        },
+        onPartial: (text) => {
+          setInterimTranscript(text);
+        },
+        onFinal: (text) => {
+          nativeFinalTranscript = text.trim();
+          if (!autoSubmitTranscript && nativeFinalTranscript) {
+            setInput((prev) =>
+              prev ? `${prev.replace(/\s+$/, "")} ${nativeFinalTranscript}` : nativeFinalTranscript
+            );
+          } else {
+            setInterimTranscript(nativeFinalTranscript);
+          }
+        },
+        onError: (code) => {
+          if (code === "permission_denied") {
+            setVoiceBanner("Microphone permission denied. Allow mic access in Android App Info.");
+          } else if (code !== "no_match") {
+            setVoiceBanner(`Voice input error (${code}). Tap mic to retry.`);
+          }
+        },
+        onEnd: () => {
+          const wasCancelled = micCancelledRef.current;
+          micCancelledRef.current = false;
+          nativeRecRef.current = null;
+          setRecording(false);
+          setMicPaused(false);
+          setInterimTranscript("");
+          setVoiceBanner(null);
+          if (!isStreaming) onActivityChange("idle");
+          if (!wasCancelled && !nativeDispatched && autoSubmitTranscript && nativeFinalTranscript) {
+            nativeDispatched = true;
+            void dispatchMessage(nativeFinalTranscript, []);
+          }
+        },
+      });
+      if (handle) {
+        nativeRecRef.current = handle;
+        setRecording(true);
+        setMicPaused(false);
+        setVoiceBanner("Android mic starting…");
+        onActivityChange("listening");
+        isStartingMicRef.current = false;
+        return;
       }
     }
 
@@ -2246,13 +2407,13 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                   setWorkspaceTab(item.id);
                   setSidebarOpen(false);
                 }}
-                className={`flex min-h-[46px] items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-[13px] font-medium transition-colors cursor-pointer ${
+                className={`flex min-h-[50px] items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-[14px] font-medium transition-colors cursor-pointer touch-manipulation ${
                   active
-                    ? "border-sky-500/50 bg-sky-500/15 text-white"
-                    : "border-neutral-800 bg-black text-neutral-200 hover:border-neutral-600 hover:text-white"
+                    ? "border-white/50 bg-white/15 text-white"
+                    : "border-white/10 bg-[#141417] text-white hover:border-white/25 hover:bg-white/[0.08]"
                 }`}
               >
-                <Icon className="h-4 w-4 text-sky-400 shrink-0" />
+                <Icon className="h-5 w-5 text-white shrink-0" />
                 <span className="truncate">{item.label}</span>
               </button>
             );
@@ -2360,7 +2521,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                       >
                         <div className="flex items-center gap-2 min-w-0">
                           {conv.pinned && (
-                            <Pin className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+                            <Pin className="h-3.5 w-3.5 text-white shrink-0" />
                           )}
                           {conv.locked && (
                             <Lock className="h-3.5 w-3.5 text-amber-400 shrink-0" />
@@ -2493,10 +2654,10 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
               onNewConversation(activeChatProjectId ?? undefined);
               setSidebarOpen(false);
             }}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-[#2563eb] px-4 py-2.5 text-[13px] font-medium text-white shadow-[0_8px_24px_rgba(37,99,235,0.42)] hover:bg-[#1d4ed8] transition-colors cursor-pointer"
+            className="inline-flex min-h-[46px] items-center gap-2 rounded-full bg-white px-5 py-2.5 text-[14px] font-semibold text-black whitespace-nowrap shrink-0 shadow-[0_6px_20px_rgba(255,255,255,0.16)] hover:bg-neutral-200 active:scale-[0.98] transition-all cursor-pointer touch-manipulation"
           >
-            <SquarePen className="h-4 w-4" />
-            <span>New Chat</span>
+            <SquarePen className="h-4 w-4 shrink-0 stroke-[2.2]" />
+            <span className="whitespace-nowrap">New Chat</span>
           </button>
           <button
             type="button"
@@ -2924,15 +3085,21 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                 data-testid="chat-scroll-container"
                 onScroll={(e) => {
                   const el = e.currentTarget;
-                  const distFromBottom =
-                    el.scrollHeight - el.scrollTop - el.clientHeight;
-                  const nearBottom = distFromBottom < 180;
-                  isNearBottomRef.current = nearBottom;
-                  setShowScrollBottom(distFromBottom > 140);
-                  convScrollStateRef.current.set(activeConvIdRef.current, {
-                    scrollTop: el.scrollTop,
-                    isNearBottom: nearBottom,
-                    visibleCount: visibleWindowCountRef.current,
+                  if (scrollRafRef.current) return;
+                  scrollRafRef.current = requestAnimationFrame(() => {
+                    scrollRafRef.current = 0;
+                    const distFromBottom =
+                      el.scrollHeight - el.scrollTop - el.clientHeight;
+                    const nearBottom = distFromBottom < 180;
+                    isNearBottomRef.current = nearBottom;
+                    setShowScrollBottom((prev) =>
+                      prev === (distFromBottom > 140) ? prev : distFromBottom > 140
+                    );
+                    convScrollStateRef.current.set(activeConvIdRef.current, {
+                      scrollTop: el.scrollTop,
+                      isNearBottom: nearBottom,
+                      visibleCount: visibleWindowCountRef.current,
+                    });
                   });
                 }}
                 style={{ WebkitOverflowScrolling: "touch", overflowAnchor: "auto" }}
@@ -3058,7 +3225,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                         isSpeakingThis={speakingId === msg.id}
                         isLoadingTtsThis={loadingTtsId === msg.id}
                         playbackStatus={speakingId === msg.id ? playbackStatus : "idle"}
-                        activeVoiceLabel={getActiveVoiceProfile(voiceSettings).name}
+                        activeVoiceLabel={activeVoiceLabel}
                         speechProgress={
                           speechProgress?.msgId === msg.id ? speechProgress : null
                         }
@@ -3085,12 +3252,9 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                         onCloseDislikePicker={handleCloseDislikePicker}
                         onOpenIntegrations={handleOpenIntegrations}
                         onLongPressMessage={openMessageContextMenuAt}
-                        onSelectText={(m) => setSelectTextModal(m.content)}
+                        onSelectText={handleSelectText}
                         onUpdateAutomation={onUpdateAutomation}
-                        onOpenIdeWorkspace={(projectId) => {
-                          if (projectId) setIdeInitialProjectId(projectId);
-                          setWorkspaceTab("ide");
-                        }}
+                        onOpenIdeWorkspace={handleOpenIdeWorkspace}
                         isFindMatched={findInChatOpen && findMatches.includes(msg.id)}
                         isFindCurrent={findInChatOpen && activeFindMessageId === msg.id}
                       />
@@ -3107,21 +3271,30 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                           <button
                             type="button"
                             data-testid="app-command-confirm-btn"
-                            onClick={() => {
-                              const pending = pendingAppCommand;
-                              setPendingAppCommand(null);
-                              const res = onExecuteAppCommand(
-                                pending.command,
-                                pending.lang,
-                                { setDeepThinking }
-                              );
-                              if (pending.command.type !== "clear_all_chats" || !res.ok) {
-                                onAppendCommandMessage?.("", res.message);
+                            onClick={async () => {
+                              if (commandInFlightRef.current) return;
+                              commandInFlightRef.current = true;
+                              try {
+                                const pending = pendingAppCommand;
+                                setPendingAppCommand(null);
+                                const res = await onExecuteAppCommand(
+                                  pending.command,
+                                  pending.lang,
+                                  { setDeepThinking }
+                                );
+                                if (pending.command.type !== "clear_all_chats" || !res.ok) {
+                                  onAppendCommandMessage?.("", res.message);
+                                }
+                                const bannerText = res.actionLabel || res.message.split("\n")[0];
+                                showTransientBanner(
+                                  res.ok ? bannerText : `Failed: ${bannerText}`,
+                                  2800
+                                );
+                              } finally {
+                                commandInFlightRef.current = false;
                               }
-                              setVoiceBanner(res.ok ? res.message : `Failed: ${res.message}`);
-                              setTimeout(() => setVoiceBanner(null), 2800);
                             }}
-                            className="rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-black hover:bg-amber-300 cursor-pointer"
+                            className="rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-black hover:bg-amber-300 cursor-pointer touch-manipulation"
                           >
                             Confirm
                           </button>
@@ -3335,24 +3508,140 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
 
                 <div className="flex w-full items-end">
                   <div
-                    className={`relative flex flex-1 min-w-0 gap-2 rounded-[26px] border border-white/10 bg-[#212124] px-2.5 py-1.5 focus-within:border-white/25 transition-all shadow-[0_8px_28px_rgba(0,0,0,0.65)] ${
-                      composerExpanded ? "flex-col items-stretch pt-2.5" : "items-end"
+                    className={`relative flex flex-1 min-w-0 flex-wrap items-end rounded-[26px] border border-white/10 bg-[#212124] px-3 py-2 focus-within:border-white/25 transition-[border-color,box-shadow] duration-150 shadow-[0_8px_28px_rgba(0,0,0,0.65)] ${
+                      isComposerMultiline || deepThinking || effectiveWebSearch || imageGenMode
+                        ? "gap-x-0 gap-y-1.5 pt-2.5 pb-2"
+                        : "gap-x-1.5 gap-y-0"
                     }`}
                   >
+                    {/* Active Selected Tool Chips inside the chat input area (no duplicates) */}
+                    {(deepThinking || effectiveWebSearch || imageGenMode) && (
+                      <div
+                        data-testid="active-tools-bar"
+                        className="order-0 basis-full flex flex-wrap items-center gap-1.5 px-1 pb-0.5"
+                      >
+                        {deepThinking && (
+                          <span
+                            data-testid="active-tool-thinking"
+                            className="inline-flex items-center gap-1.5 rounded-full border border-[#2b5ea8]/70 bg-[#163a70] px-2.5 py-1 text-[12.5px] font-medium text-white shadow-sm whitespace-nowrap shrink-0 transition-colors"
+                          >
+                            <ThinkGaugeMenuIcon className="h-3.5 w-3.5 text-white shrink-0" />
+                            <span>@ Thinking</span>
+                            <button
+                              type="button"
+                              onClick={() => setDeepThinking(false)}
+                              aria-label="Turn off Deep Thinking"
+                              className="ml-0.5 flex h-4 w-4 items-center justify-center rounded-full text-white/80 hover:bg-white/15 hover:text-white transition-colors cursor-pointer touch-manipulation"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </span>
+                        )}
+                        {effectiveWebSearch && (
+                          <span
+                            data-testid="active-tool-web-search"
+                            className="inline-flex items-center gap-1.5 rounded-full border border-[#2b5ea8]/70 bg-[#163a70] px-2.5 py-1 text-[12.5px] font-medium text-white shadow-sm whitespace-nowrap shrink-0 transition-colors"
+                          >
+                            <GlobeMenuIcon className="h-3.5 w-3.5 text-white shrink-0" />
+                            <span>@ Web Search</span>
+                            <button
+                              type="button"
+                              onClick={() => onToggleWebSearch?.(false)}
+                              aria-label="Turn off Web Search"
+                              className="ml-0.5 flex h-4 w-4 items-center justify-center rounded-full text-white/80 hover:bg-white/15 hover:text-white transition-colors cursor-pointer touch-manipulation"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </span>
+                        )}
+                        {imageGenMode && (
+                          <span
+                            data-testid="active-tool-image"
+                            className="inline-flex items-center gap-1.5 rounded-full border border-[#2b5ea8]/70 bg-[#163a70] px-2.5 py-1 text-[12.5px] font-medium text-white shadow-sm whitespace-nowrap shrink-0 transition-colors"
+                          >
+                            <GenerateImageMenuIcon className="h-3.5 w-3.5 text-white shrink-0" />
+                            <span>@ Image</span>
+                            <button
+                              type="button"
+                              onClick={() => setImageGenMode(false)}
+                              aria-label="Turn off Image Generation mode"
+                              className="ml-0.5 flex h-4 w-4 items-center justify-center rounded-full text-white/80 hover:bg-white/15 hover:text-white transition-colors cursor-pointer touch-manipulation"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Subtle top fade mask when scrolling inside a long message */}
+                    {composerScrolledTop && isComposerMultiline && (
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute left-3 right-3 top-2.5 z-10 h-6 rounded-t-[20px] bg-gradient-to-b from-[#212124] via-[#212124]/80 to-transparent"
+                      />
+                    )}
+
+                    {/* Single persistent Message Input (never unmounts, so Android keyboard & caret stay intact) */}
+                    <textarea
+                      ref={composerRef}
+                      rows={1}
+                      value={input}
+                      onChange={(e) => setInput(e.target.value)}
+                      onScroll={(e) => {
+                        const scrolled = e.currentTarget.scrollTop > 4;
+                        setComposerScrolledTop((prev) => (prev === scrolled ? prev : scrolled));
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault();
+                          submitMessage();
+                        }
+                      }}
+                      placeholder={
+                        imageGenMode ? "Describe the image to generate..." : "Ask Anything"
+                      }
+                      aria-label={
+                        imageGenMode ? "Describe the image to generate" : "Ask Anything"
+                      }
+                      className={`min-w-0 resize-none overflow-y-auto overscroll-contain break-words whitespace-pre-wrap bg-transparent text-[15px] leading-6 text-white placeholder:text-neutral-400 focus:outline-none ${
+                        isComposerMultiline
+                          ? "order-1 basis-full w-full px-1.5 py-1.5 min-h-[54px] max-h-[220px]"
+                          : "order-2 flex-1 px-1 py-2.5 min-h-[44px] max-h-[220px]"
+                      }`}
+                    />
+
                   {/* Plus (+) Menu */}
-                  <div ref={plusMenuRef} className="relative shrink-0">
+                  <div
+                    ref={plusMenuRef}
+                    className={`relative shrink-0 ${
+                      isComposerMultiline ? "order-2 flex-1 pt-1" : "order-1"
+                    }`}
+                  >
                     <button
                       type="button"
                       onClick={() => setPlusOpen((v) => !v)}
                       aria-label="Open attachments and tools menu"
                       aria-expanded={plusOpen}
-                      className="flex h-10 w-10 items-center justify-center rounded-full bg-[#2b2b2f] text-neutral-100 hover:bg-[#36363c] hover:text-white transition-colors cursor-pointer"
+                      className={`flex h-10 w-10 items-center justify-center rounded-full text-white active:scale-[0.96] transition-all cursor-pointer touch-manipulation ${
+                        plusOpen
+                          ? "bg-[#3a3a40]"
+                          : "bg-[#2e2e33] hover:bg-[#3a3a40]"
+                      }`}
                     >
-                      <Plus className="h-[18px] w-[18px]" />
+                      <Plus
+                        className={`h-5 w-5 transition-transform duration-150 ${
+                          plusOpen ? "rotate-45" : ""
+                        }`}
+                      />
                     </button>
 
                     {plusOpen && (
-                      <div className="absolute bottom-12 left-0 z-30 w-56 rounded-2xl border border-neutral-700 bg-[#0d0d0f] p-1.5 shadow-2xl">
+                      <div
+                        data-testid="plus-menu-popover"
+                        style={{ WebkitOverflowScrolling: "touch" }}
+                        className="aether-menu-enter no-scrollbar absolute bottom-14 left-0 z-30 w-[268px] sm:w-[280px] max-h-[324px] sm:max-h-[344px] overflow-y-auto overscroll-contain touch-pan-y scroll-smooth rounded-[26px] border border-white/10 bg-[#242428] p-2 shadow-[0_18px_50px_rgba(0,0,0,0.75)]"
+                      >
                         <button
                           type="button"
                           onClick={() => {
@@ -3361,10 +3650,12 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                               setCameraOpen(true)
                             );
                           }}
-                          className="flex w-full min-h-[40px] items-center gap-2.5 rounded-xl px-3 py-2 text-xs text-neutral-200 hover:bg-neutral-800 cursor-pointer"
+                          className="flex w-full min-h-[58px] items-center gap-3.5 rounded-[18px] px-2.5 py-2 text-[15.5px] font-medium text-white hover:bg-white/10 active:bg-white/15 transition-colors cursor-pointer touch-manipulation"
                         >
-                          <CameraMenuIcon className="h-4 w-4 text-neutral-200" />
-                          <span>Camera</span>
+                          <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#35353a]">
+                            <CameraMenuIcon className="h-[26px] w-[26px] text-white" />
+                          </span>
+                          <span className="truncate">Camera</span>
                         </button>
 
                         <button
@@ -3375,10 +3666,12 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                               photoInputRef.current?.click()
                             );
                           }}
-                          className="flex w-full min-h-[40px] items-center gap-2.5 rounded-xl px-3 py-2 text-xs text-neutral-200 hover:bg-neutral-800 cursor-pointer"
+                          className="flex w-full min-h-[58px] items-center gap-3.5 rounded-[18px] px-2.5 py-2 text-[15.5px] font-medium text-white hover:bg-white/10 active:bg-white/15 transition-colors cursor-pointer touch-manipulation"
                         >
-                          <PhotosMenuIcon className="h-4 w-4 text-neutral-200" />
-                          <span>Photo Gallery</span>
+                          <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#35353a]">
+                            <PhotosMenuIcon className="h-[26px] w-[26px] text-white" />
+                          </span>
+                          <span className="truncate">Photo Gallery</span>
                         </button>
 
                         <button
@@ -3389,10 +3682,12 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                               fileInputRef.current?.click()
                             );
                           }}
-                          className="flex w-full min-h-[40px] items-center gap-2.5 rounded-xl px-3 py-2 text-xs text-neutral-200 hover:bg-neutral-800 cursor-pointer"
+                          className="flex w-full min-h-[58px] items-center gap-3.5 rounded-[18px] px-2.5 py-2 text-[15.5px] font-medium text-white hover:bg-white/10 active:bg-white/15 transition-colors cursor-pointer touch-manipulation"
                         >
-                          <FilesMenuIcon className="h-4 w-4 text-neutral-200" />
-                          <span>File / Media Upload</span>
+                          <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#35353a]">
+                            <FilesMenuIcon className="h-[26px] w-[26px] text-white" />
+                          </span>
+                          <span className="truncate">File / Media Upload</span>
                         </button>
 
                         <button
@@ -3403,43 +3698,82 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                               void handleCaptureScreen();
                             });
                           }}
-                          className="flex w-full min-h-[40px] items-center gap-2.5 rounded-xl px-3 py-2 text-xs text-neutral-200 hover:bg-neutral-800 cursor-pointer"
+                          className="flex w-full min-h-[58px] items-center gap-3.5 rounded-[18px] px-2.5 py-2 text-[15.5px] font-medium text-white hover:bg-white/10 active:bg-white/15 transition-colors cursor-pointer touch-manipulation"
                         >
-                          <ScreenNodeMenuIcon className="h-4 w-4 text-neutral-200" />
-                          <span>Screen Capture</span>
+                          <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#35353a]">
+                            <ScreenNodeMenuIcon className="h-[26px] w-[26px] text-white" />
+                          </span>
+                          <span className="truncate">Screen Capture</span>
                         </button>
 
                         <button
                           type="button"
                           onClick={() => {
+                            setImageGenMode((prev) => {
+                              const next = !prev;
+                              if (next) setDeepThinking(false);
+                              return next;
+                            });
                             setPlusOpen(false);
-                            setInput((prev) =>
-                              prev.startsWith("/image ") ? prev : `/image ${prev}`
-                            );
                             composerRef.current?.focus();
                           }}
-                          className="flex w-full min-h-[40px] items-center gap-2.5 rounded-xl px-3 py-2 text-xs text-neutral-200 hover:bg-neutral-800 cursor-pointer"
+                          aria-pressed={imageGenMode}
+                          className={`flex w-full min-h-[58px] items-center justify-between gap-2 rounded-[18px] px-2.5 py-2 text-[15.5px] font-medium transition-colors cursor-pointer touch-manipulation ${
+                            imageGenMode
+                              ? "border border-[#2b5ea8]/70 bg-[#163a70] text-white hover:bg-[#1b4687]"
+                              : "border border-transparent text-white hover:bg-white/10 active:bg-white/15"
+                          }`}
                         >
-                          <GenerateImageMenuIcon className="h-4 w-4 text-neutral-200" />
-                          <span>Generate Image</span>
+                          <span className="flex min-w-0 items-center gap-3.5">
+                            <span
+                              className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full transition-colors ${
+                                imageGenMode ? "bg-[#1e4d91]" : "bg-[#35353a]"
+                              }`}
+                            >
+                              <GenerateImageMenuIcon className="h-[26px] w-[26px] text-white" />
+                            </span>
+                            <span className="truncate">Generate Image</span>
+                          </span>
+                          {imageGenMode && (
+                            <span className="shrink-0 pr-1 text-[12px] font-semibold text-white">
+                              ON
+                            </span>
+                          )}
                         </button>
 
-                        <div className="my-1 border-t border-neutral-800" />
+                        <div className="my-2 border-t border-white/10" />
 
                         <button
                           type="button"
-                          onClick={() => setDeepThinking((v) => !v)}
-                          className="flex w-full min-h-[40px] items-center justify-between rounded-xl px-3 py-2 text-xs text-neutral-200 hover:bg-neutral-800 cursor-pointer"
+                          onClick={() => {
+                            setDeepThinking((prev) => {
+                              const next = !prev;
+                              if (next) setImageGenMode(false);
+                              return next;
+                            });
+                            setPlusOpen(false);
+                            composerRef.current?.focus();
+                          }}
+                          aria-pressed={deepThinking}
+                          className={`flex w-full min-h-[58px] items-center justify-between gap-2 rounded-[18px] px-2.5 py-2 text-[15.5px] font-medium transition-colors cursor-pointer touch-manipulation ${
+                            deepThinking
+                              ? "border border-[#2b5ea8]/70 bg-[#163a70] text-white hover:bg-[#1b4687]"
+                              : "border border-transparent text-white hover:bg-white/10 active:bg-white/15"
+                          }`}
                         >
-                          <span className="flex items-center gap-2.5">
-                            <ThinkGaugeMenuIcon className="h-4 w-4 text-neutral-200" />
-                            <span>Deep Thinking</span>
+                          <span className="flex min-w-0 items-center gap-3.5">
+                            <span
+                              className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full transition-colors ${
+                                deepThinking ? "bg-[#1e4d91]" : "bg-[#35353a]"
+                              }`}
+                            >
+                              <ThinkGaugeMenuIcon className="h-[26px] w-[26px] text-white" />
+                            </span>
+                            <span className="truncate">Deep Thinking</span>
                           </span>
                           <span
-                            className={`text-[11px] font-semibold ${
-                              deepThinking
-                                ? "text-emerald-400"
-                                : "text-neutral-500"
+                            className={`shrink-0 pr-1 text-[12px] font-semibold ${
+                              deepThinking ? "text-white" : "text-neutral-400"
                             }`}
                           >
                             {deepThinking ? "ON" : "OFF"}
@@ -3450,23 +3784,40 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                           type="button"
                           onClick={() => {
                             if (isOfflineMode) return;
-                            onToggleWebSearch?.(!webSearchEnabled);
+                            const next = !webSearchEnabled;
+                            if (next) setImageGenMode(false);
+                            onToggleWebSearch?.(next);
+                            setPlusOpen(false);
+                            composerRef.current?.focus();
                           }}
                           disabled={isOfflineMode}
                           aria-label="Toggle Web Search"
-                          className="flex w-full min-h-[40px] items-center justify-between rounded-xl px-3 py-2 text-xs text-neutral-200 hover:bg-neutral-800 disabled:opacity-60 cursor-pointer"
+                          aria-pressed={effectiveWebSearch}
+                          className={`mt-1 flex w-full min-h-[58px] items-center justify-between gap-2 rounded-[18px] px-2.5 py-2 text-[15.5px] font-medium disabled:opacity-60 transition-colors cursor-pointer touch-manipulation ${
+                            effectiveWebSearch
+                              ? "border border-[#2b5ea8]/70 bg-[#163a70] text-white hover:bg-[#1b4687]"
+                              : "border border-transparent text-white hover:bg-white/10 active:bg-white/15"
+                          }`}
                         >
-                          <span className="flex items-center gap-2.5">
-                            <GlobeMenuIcon className="h-4 w-4 text-neutral-200" />
-                            <span>Web Search</span>
+                          <span className="flex min-w-0 items-center gap-3.5">
+                            <span
+                              className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full transition-colors ${
+                                effectiveWebSearch
+                                  ? "bg-[#1e4d91]"
+                                  : "bg-[#35353a]"
+                              }`}
+                            >
+                              <GlobeMenuIcon className="h-[26px] w-[26px] text-white" />
+                            </span>
+                            <span className="truncate">Web Search</span>
                           </span>
                           <span
-                            className={`text-[11px] font-semibold ${
+                            className={`shrink-0 pr-1 text-[12px] font-semibold ${
                               isOfflineMode
                                 ? "text-amber-400"
                                 : effectiveWebSearch
-                                ? "text-emerald-400"
-                                : "text-neutral-500"
+                                ? "text-white"
+                                : "text-neutral-400"
                             }`}
                           >
                             {isOfflineMode
@@ -3480,43 +3831,12 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                     )}
                   </div>
 
-                  {/* Message Input — clean ChatGPT auto-expanding composer */}
-                  <textarea
-                    ref={composerRef}
-                    rows={composerExpanded ? 5 : 1}
-                    value={input}
-                    onChange={(e) => setInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.shiftKey) {
-                        e.preventDefault();
-                        submitMessage();
-                      }
-                    }}
-                    placeholder="Ask Anything"
-                    aria-label="Ask Anything"
-                    className={`flex-1 resize-none bg-transparent px-1 py-2 text-[15px] leading-6 text-white placeholder:text-neutral-400 focus:outline-none ${
-                      composerExpanded
-                        ? "min-h-[140px] max-h-[340px]"
-                        : "min-h-[40px] max-h-[220px]"
+                  {/* Right Action Buttons: Mic, Send/Voice */}
+                  <div
+                    className={`order-3 flex items-center gap-1.5 shrink-0 ${
+                      isComposerMultiline ? "pt-1" : ""
                     }`}
-                  />
-
-                  <div className={`flex items-center gap-1 shrink-0 ${composerExpanded ? "justify-end border-t border-white/10 pt-1.5" : ""}`}>
-                  {/* Expand / Collapse Composer Button */}
-                  <button
-                    type="button"
-                    onClick={() => setComposerExpanded((v) => !v)}
-                    data-testid="composer-expand-btn"
-                    aria-label={composerExpanded ? "Collapse input box" : "Expand input box"}
-                    title={composerExpanded ? "Collapse" : "Expand editor"}
-                    className="flex h-9 w-9 items-center justify-center rounded-full text-neutral-300 hover:bg-white/10 hover:text-white transition-colors shrink-0 cursor-pointer"
                   >
-                    {composerExpanded ? (
-                      <Minimize2 className="h-4 w-4" />
-                    ) : (
-                      <Maximize2 className="h-4 w-4" />
-                    )}
-                  </button>
 
                   {/* Microphone Inside Input Box */}
                   <button
@@ -3524,26 +3844,26 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                     onClick={toggleMicrophone}
                     aria-label={recording ? "Stop voice input" : "Microphone input"}
                     title={recording ? "Stop listening" : "Voice input"}
-                    className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors shrink-0 cursor-pointer ${
+                    className={`flex h-10 w-10 items-center justify-center rounded-full transition-all active:scale-[0.95] shrink-0 cursor-pointer touch-manipulation ${
                       recording
                         ? "bg-white text-black animate-pulse"
-                        : "text-neutral-200 hover:bg-white/10 hover:text-white"
+                        : "text-white hover:bg-white/10"
                     }`}
                   >
                     {recording ? (
-                      <MicOff className="h-[18px] w-[18px]" />
+                      <MicOff className="h-[19px] w-[19px]" />
                     ) : (
-                      <Mic className="h-[18px] w-[18px]" />
+                      <Mic className="h-[19px] w-[19px]" />
                     )}
                   </button>
 
-                  {/* Primary Action Circle: Stop when streaming, Send when ready, Blue AudioLines Voice Mode when idle */}
+                  {/* Primary Action Circle: Stop when streaming, White Send when ready, Clean White AudioLines Voice Mode when idle */}
                   {isStreaming ? (
                     <button
                       type="button"
                       onClick={onStopStreaming}
                       aria-label="Stop response"
-                      className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-black hover:bg-neutral-200 transition-colors shrink-0 cursor-pointer"
+                      className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-black hover:bg-neutral-200 active:scale-[0.95] transition-all shrink-0 cursor-pointer touch-manipulation"
                     >
                       <Square className="h-4 w-4 fill-current" />
                     </button>
@@ -3556,9 +3876,9 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                         (a) => a.uploadStatus === "reading"
                       )}
                       aria-label="Send message"
-                      className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-black hover:bg-neutral-200 disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0 cursor-pointer"
+                      className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-black hover:bg-neutral-200 active:scale-[0.95] disabled:opacity-40 disabled:cursor-not-allowed transition-all shrink-0 cursor-pointer touch-manipulation"
                     >
-                      <ArrowUp className="h-[18px] w-[18px] stroke-[2.4]" />
+                      <ArrowUp className="h-[19px] w-[19px] stroke-[2.5]" />
                     </button>
                   ) : (
                     <button
@@ -3574,13 +3894,13 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                           ? "Stop voice conversation"
                           : "Voice conversation mode"
                       }
-                      className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors shrink-0 cursor-pointer ${
+                      className={`flex h-10 w-10 items-center justify-center rounded-full transition-all active:scale-[0.95] shrink-0 cursor-pointer touch-manipulation ${
                         voiceConversationMode
-                          ? "bg-sky-400 text-black animate-pulse"
-                          : "bg-[#2563eb] text-white hover:bg-[#1d4ed8]"
+                          ? "bg-white text-black ring-2 ring-white/50 animate-pulse"
+                          : "bg-white text-black hover:bg-neutral-200"
                       }`}
                     >
-                      <AudioLines className="h-[18px] w-[18px]" />
+                      <AudioLines className="h-[19px] w-[19px] stroke-[2.2]" />
                     </button>
                   )}
                   </div>

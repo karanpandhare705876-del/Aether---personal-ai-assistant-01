@@ -1,0 +1,39 @@
+appId: ai.aether.desktop
+productName: "AETHER & AERIS"
+directories:
+  output: dist-desktop
+files:
+  - main.cjs
+  - preload.cjs
+  - offline.html
+  - icon.png
+  - package.json
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: "AETHER-AERIS-Setup-${version}.${ext}"
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+mac:
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+  category: public.app-category.productivity
+  artifactName: "AETHER-AERIS-${version}-${arch}.${ext}"
+linux:
+  target:
+    - target: AppImage
+      arch:
+        - x64
+    - target: deb
+      arch:
+        - x64
+  category: Utility
+  artifactName: "AETHER-AERIS-${version}-${arch}.${ext}"

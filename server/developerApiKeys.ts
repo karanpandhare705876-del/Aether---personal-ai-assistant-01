@@ -576,6 +576,79 @@ export function revokeDeveloperApiKey(id: string): PublicDeveloperApiKey {
   return toPublicView(updated);
 }
 
+export function updateDeveloperApiKeyPermissions(params: {
+  id: string;
+  mode: "add" | "remove" | "set";
+  permissions: DeveloperApiPermission[];
+  rateLimitPerMinute?: number;
+}): {
+  credential: PublicDeveloperApiKey;
+  added: DeveloperApiPermission[];
+  removed: DeveloperApiPermission[];
+} {
+  const existing = keysMap.get(params.id);
+  if (!existing) throw new Error("API credential not found.");
+  if (existing.status === "revoked") {
+    throw new Error("Revoked API keys cannot be modified.");
+  }
+
+  const validRequested = new Set<DeveloperApiPermission>();
+  for (const p of params.permissions) {
+    if (typeof p === "string" && VALID_PERM_SET.has(p as DeveloperApiPermission)) {
+      validRequested.add(p as DeveloperApiPermission);
+    }
+  }
+
+  const before = new Set<DeveloperApiPermission>(existing.permissions);
+  const after = new Set<DeveloperApiPermission>(params.mode === "set" ? [] : existing.permissions);
+
+  if (params.mode === "set") {
+    for (const p of validRequested) after.add(p);
+  } else if (params.mode === "add") {
+    for (const p of validRequested) after.add(p);
+  } else if (params.mode === "remove") {
+    for (const p of validRequested) after.delete(p);
+  }
+
+  const orderedAfter = ALL_DEVELOPER_API_PERMISSIONS.map((d) => d.id).filter((id) =>
+    after.has(id)
+  );
+  const added = orderedAfter.filter((id) => !before.has(id));
+  const removed = [...before].filter((id) => !after.has(id));
+
+  const nextRateLimit =
+    typeof params.rateLimitPerMinute === "number" && Number.isFinite(params.rateLimitPerMinute)
+      ? Math.min(Math.max(Math.round(params.rateLimitPerMinute), 5), 300)
+      : existing.rateLimitPerMinute;
+
+  const updated: StoredDeveloperApiKey = {
+    ...existing,
+    permissions: orderedAfter,
+    permissionRulesText: orderedAfter.map((p) => `${p}: allow`).join("\n"),
+    rateLimitPerMinute: nextRateLimit,
+    updatedAt: Date.now(),
+  };
+  keysMap.set(params.id, updated);
+  saveStore();
+
+  recordDeveloperApiAudit({
+    keyId: params.id,
+    keyName: updated.name,
+    appName: updated.appName,
+    method: "SYSTEM",
+    endpoint: `key.permissions_${params.mode}`,
+    statusCode: 200,
+    latencyMs: 0,
+    outcome: "ok",
+  });
+
+  return {
+    credential: toPublicView(updated),
+    added,
+    removed,
+  };
+}
+
 export function recordDeveloperApiAudit(
   entry: Omit<DeveloperApiAuditEntry, "id" | "timestamp">
 ): void {

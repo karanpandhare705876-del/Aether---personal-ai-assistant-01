@@ -38,6 +38,8 @@ function formatSourceRetrievedAt(ts?: number): string | null {
 }
 
 const DISLIKE_REASONS = ["Too long", "Inaccurate", "Code error", "Off-topic"];
+const MARKDOWN_REMARK_PLUGINS = [remarkGfm];
+const MARKDOWN_REHYPE_PLUGINS = [rehypeHighlight];
 
 function stripInlineToolTrace(raw: string): string {
   return raw
@@ -220,8 +222,8 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
         }}
         className={
           isUser
-            ? "max-w-[85%] sm:max-w-[70%] min-w-0 break-words rounded-[22px] px-4 py-2.5 bg-[#163a9c] text-white select-text shadow-[0_2px_12px_rgba(22,58,156,0.28)]"
-            : "w-full min-w-0 max-w-full break-words py-1 text-neutral-100 select-text"
+            ? "max-w-[85%] sm:max-w-[70%] min-w-0 break-words [overflow-wrap:anywhere] rounded-[22px] px-4 py-2.5 bg-[#163a9c] text-white select-text shadow-[0_2px_12px_rgba(22,58,156,0.28)]"
+            : "w-full min-w-0 max-w-full break-words [overflow-wrap:anywhere] py-1 text-neutral-100 select-text"
         }
       >
         {msg.attachments && msg.attachments.length > 0 && (
@@ -327,17 +329,17 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
             </div>
           </div>
         ) : isUser ? (
-          <p className="text-[15px] leading-relaxed whitespace-pre-wrap text-white">
+          <p className="text-[15px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-white">
             {msg.content}
           </p>
         ) : (
           <>
             {(msg.content || (msg.isStreaming && !msg.error)) && (
-              <div className="aether-prose aether-prose-mono max-w-full min-w-0">
+              <div className="aether-prose aether-prose-mono max-w-full min-w-0 break-words [overflow-wrap:anywhere]">
                 {msg.content ? (
                   <ReactMarkdown
-                    remarkPlugins={[remarkGfm]}
-                    rehypePlugins={[rehypeHighlight]}
+                    remarkPlugins={MARKDOWN_REMARK_PLUGINS}
+                    rehypePlugins={MARKDOWN_REHYPE_PLUGINS}
                     components={{
                       pre({ children }) {
                         return <>{children}</>;

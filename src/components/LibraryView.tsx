@@ -352,7 +352,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 No library items match your view yet. Upload files, capture photos, or generate images to store them here.
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                 {filtered.map((item) => (
                   <div
                     key={item.id}
@@ -362,19 +362,21 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       <button
                         type="button"
                         onClick={() => openPreview(item)}
-                        className="aspect-video w-full bg-black overflow-hidden cursor-pointer"
+                        className="flex aspect-[4/3] min-h-[240px] sm:min-h-[280px] w-full items-center justify-center bg-neutral-950 p-2 overflow-hidden cursor-pointer"
                       >
                         <img
                           src={item.dataUrl}
                           alt={item.name}
-                          className="h-full w-full object-cover"
+                          loading="lazy"
+                          decoding="async"
+                          className="h-full w-full object-contain rounded-lg"
                         />
                       </button>
                     ) : (
                       <button
                         type="button"
                         onClick={() => openPreview(item)}
-                        className="flex aspect-video w-full flex-col items-start justify-between bg-black p-4 text-left cursor-pointer"
+                        className="flex aspect-[4/3] min-h-[180px] w-full flex-col items-start justify-between bg-black p-4 text-left cursor-pointer"
                       >
                         <div className="flex items-center gap-2 text-neutral-300">
                           <FileText className="h-5 w-5" />
@@ -382,8 +384,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                             {item.mimeType || "text/plain"}
                           </span>
                         </div>
-                        <p className="text-xs text-neutral-400 line-clamp-3 font-mono">
-                          {item.textContent?.slice(0, 180) || "Binary document"}
+                        <p className="text-xs text-neutral-400 line-clamp-4 font-mono">
+                          {item.textContent?.slice(0, 220) || "Binary document"}
                         </p>
                       </button>
                     )}

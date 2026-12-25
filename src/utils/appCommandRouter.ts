@@ -14,8 +14,66 @@ export type CommandLang = "hi" | "hinglish" | "en";
 
 export type AnimationEffectKey = keyof AnimationSettingsState["effects"];
 
+export type DeveloperApiPermissionId =
+  | "chat"
+  | "reasoning"
+  | "knowledge_search"
+  | "memory_access"
+  | "image_generate"
+  | "voice_tts"
+  | "web_search"
+  | "three_d_generate"
+  | "file_access";
+
+export const ALL_API_PERMISSION_IDS: readonly DeveloperApiPermissionId[] = [
+  "chat",
+  "reasoning",
+  "knowledge_search",
+  "web_search",
+  "memory_access",
+  "image_generate",
+  "voice_tts",
+  "three_d_generate",
+  "file_access",
+];
+
+export type ContextControlTarget =
+  | "chatbot_display_size"
+  | "chatbot_opacity"
+  | "display_scale"
+  | "hologram_brightness"
+  | "voice_volume"
+  | "voice_speed"
+  | "voice_pitch"
+  | "web_search"
+  | "deep_thinking"
+  | "hologram_visibility"
+  | "sidebar"
+  | "fullscreen"
+  | "notifications"
+  | "memory"
+  | "auto_speak"
+  | "streaming_tts"
+  | "muted"
+  | "particles"
+  | "orbitalRings"
+  | "lightningWaves"
+  | "energyWings"
+  | "scanSweep"
+  | "facialExpressions";
+
+export interface AppControlContext {
+  activePage?: ActivePage;
+  activeTab?: ChatbotWorkspaceTab;
+  lastControl?: ContextControlTarget;
+  lastApiKeyId?: string;
+  lastApiKeyName?: string;
+  lastApiPermissions?: DeveloperApiPermissionId[];
+  lastActionLabel?: string;
+}
+
 export type AppCommand =
-  // Navigation
+  // Navigation (ONLY when the user explicitly requests changing screens)
   | { type: "navigate"; target: ActivePage; tab?: ChatbotWorkspaceTab }
   | { type: "open_core" }
   | { type: "open_hologram" }
@@ -27,7 +85,7 @@ export type AppCommand =
   | { type: "close_chatbot" }
   | { type: "new_chat" }
   | { type: "set_sidebar"; open: boolean }
-  // Display & Hologram Appearance
+  // Display, Chatbot Visibility & Hologram Appearance (background, keeps chatbot open)
   | { type: "set_theme"; theme: "dark" | "light" | "toggle" }
   | {
       type: "display_scale";
@@ -40,6 +98,10 @@ export type AppCommand =
       value?: number;
     }
   | { type: "hologram_visibility"; visible: boolean | "toggle" }
+  | {
+      type: "chatbot_visibility";
+      mode: "full" | "less" | "more" | "compact" | "normal";
+    }
   | {
       type: "chatbot_display_size";
       mode: "increase" | "decrease" | "set" | "reset";
@@ -54,11 +116,16 @@ export type AppCommand =
   // 3D Animation & Spatial Control
   | { type: "set_animation_quality"; quality: AnimationSettingsState["quality"] }
   | { type: "set_animation_effect"; effect: AnimationEffectKey; enabled: boolean }
+  | { type: "set_auto_adapt_mobile"; enabled: boolean }
   | { type: "spatial_command"; command: AerisCommandType }
-  // Voice & Audio (preserves single Universal AI Voice)
+  // Voice & Audio (preserves single Universal AI Voice / Sulafat)
   | { type: "set_muted"; muted: boolean }
   | { type: "set_auto_speak"; enabled: boolean }
   | { type: "set_streaming_tts"; enabled: boolean }
+  | { type: "set_barge_in"; enabled: boolean }
+  | { type: "set_echo_cancellation"; enabled: boolean }
+  | { type: "set_noise_suppression"; enabled: boolean }
+  | { type: "set_voice_emotion"; emotion: "adaptive" | "warm" | "calm" | "confident" | "cheerful" | "serious" }
   | {
       type: "voice_speed";
       mode: "increase" | "decrease" | "set" | "reset";
@@ -77,16 +144,71 @@ export type AppCommand =
   | { type: "set_voice_language"; language: string }
   | { type: "set_voice_provider"; provider: "auto" | "gemini-tts" | "browser-speech" }
   | { type: "interrupt_speech" }
-  // AI & Interaction Modes
+  // AI, Model Selection, Notifications, Memory & Platform Status (background)
   | { type: "set_engine_mode"; mode: SelfEngineMode }
   | { type: "set_web_search"; enabled: boolean }
   | { type: "set_deep_thinking"; enabled: boolean }
   | { type: "set_comm_mode"; mode: "text" | "voice" | "text_voice" }
   | { type: "set_mic_mode"; mode: "push_to_talk" | "continuous" | "disabled" }
   | { type: "set_paused"; paused: boolean }
+  | { type: "set_notifications"; enabled: boolean }
+  | { type: "check_notifications" }
+  | { type: "set_memory_enabled"; enabled: boolean }
+  | {
+      type: "select_ai_model";
+      mode: "auto" | "fast" | "balanced" | "quality" | "provider";
+      provider?: string;
+      model?: string;
+    }
+  | { type: "check_downloads" }
+  | { type: "check_platform_status" }
+  | { type: "list_capabilities" }
+  | { type: "open_download_center" }
+  // Live Developer API Key & Permission Control (background, verified against backend!)
+  | {
+      type: "api_create_key";
+      name?: string;
+      permissions: DeveloperApiPermissionId[];
+      rateLimitPerMinute?: number;
+      expiryPreset?: "7d" | "30d" | "90d" | "1y" | "never";
+      copyFormat?: boolean;
+    }
+  | { type: "api_list_keys" }
+  | {
+      type: "api_update_permissions";
+      targetQuery?: string;
+      mode: "add" | "remove" | "set";
+      permissions: DeveloperApiPermissionId[];
+      fullAccess?: boolean;
+      requiresConfirmation?: boolean;
+      confirmPrompt?: string;
+    }
+  | {
+      type: "api_toggle_key";
+      targetQuery?: string;
+      enabled: boolean;
+    }
+  | {
+      type: "api_set_rate_limit";
+      targetQuery?: string;
+      rateLimitPerMinute: number;
+    }
+  | {
+      type: "api_regenerate_key";
+      targetQuery?: string;
+      requiresConfirmation: true;
+      confirmPrompt: string;
+    }
+  | {
+      type: "api_revoke_key";
+      targetQuery?: string;
+      requiresConfirmation: true;
+      confirmPrompt: string;
+    }
   // Destructive / Security-Sensitive / External (require explicit confirmation!)
   | { type: "clear_all_chats"; requiresConfirmation: true; confirmPrompt: string }
   | { type: "clear_tasks"; requiresConfirmation: true; confirmPrompt: string }
+  | { type: "clear_notifications"; requiresConfirmation: true; confirmPrompt: string }
   | { type: "reset_voice_settings"; requiresConfirmation: true; confirmPrompt: string }
   | { type: "reset_display_settings"; requiresConfirmation: true; confirmPrompt: string }
   | { type: "reset_all_settings"; requiresConfirmation: true; confirmPrompt: string }
@@ -122,12 +244,14 @@ export interface AppCommandExecutionResult {
   status: "executed" | "failed" | "unsupported";
   message: string;
   actionLabel?: string;
+  verified?: boolean;
+  contextUpdate?: Partial<AppControlContext>;
 }
 
 const DEVANAGARI_RE = /[\u0900-\u097F]/;
 
 const HINGLISH_HINT_RE =
-  /\b(karo|kardo|kar\s+do|kholo|khol\s+do|band|chalu|dikhao|chhupao|chupao|badhao|badha\s+do|kam|ghatao|bada|chhota|wapas|jao|hatao|lagao|rakho|bhejo|saare|sabhi|sab|mein|ko|ki|ka|ke|par|pe|mera|meri|apna|nahi|haan|hai|ho|ruko|bolo|sunao|chup|dikhana|karna|chahiye|banao|naya|purani)\b/i;
+  /\b(karo|kardo|kar\s+do|kholo|khol\s+do|band|chalu|dikhao|chhupao|chupao|badhao|badha\s+do|kam|ghatao|bada|chhota|wapas|jao|hatao|lagao|rakho|bhejo|saare|sabhi|sab|mein|ko|ki|ka|ke|par|pe|mera|meri|apna|nahi|haan|hai|ho|ruko|bolo|sunao|chup|dikhana|karna|chahiye|banao|bana|naya|purani|mujhe|de|dedo|do|sida|seedha|format|iska|isko|iski|usko|uska|jisme)\b/i;
 
 export function detectCommandLanguage(text: string): CommandLang {
   if (DEVANAGARI_RE.test(text)) return "hi";
@@ -205,10 +329,10 @@ export function parseConfirmationReply(
 
 function isInformationalQuestion(lower: string, raw: string): boolean {
   const hasExplicitActionVerb =
-    /\b(open|launch|close|hide|show|enable|disable|turn\s+on|turn\s+off|switch|set|increase|decrease|raise|lower|boost|dim|brighten|reset|clear|delete|remove|mute|unmute|stop|pause|resume|go\s+(?:to|back)|navigate|toggle|change|kholo|khol\s+do|band\s+karo|chalu\s+karo|chupao|chhupao|dikhao|badhao|badha\s+do|kam\s+karo|ghatao|lagao|wapas\s+jao|hatao|delete\s+karo|clear\s+karo|reset\s+karo|bhejo|ruko)\b/i.test(
+    /\b(open|launch|close|hide|show|enable|disable|allow|grant|permit|give|revoke|regenerate|rotate|turn\s+on|turn\s+off|switch|set|make|create|generate|list|check|increase|decrease|raise|lower|boost|dim|brighten|reset|clear|delete|remove|mute|unmute|stop|pause|resume|go\s+(?:to|back)|navigate|toggle|change|kholo|khol\s+do|band\s+karo|chalu\s+karo|chupao|chhupao|dikhao|badhao|badha\s+do|kam\s+karo|ghatao|lagao|wapas\s+jao|hatao|delete\s+karo|clear\s+karo|reset\s+karo|bhejo|ruko|banao|bana|de\s+do|dedo)\b/i.test(
       lower
     ) ||
-    /(खोलो|खोल दो|बंद करो|चालू करो|छुपाओ|दिखाओ|बढ़ाओ|कम करो|घटाओ|वापस जाओ|हटाओ|डिलीट करो|क्लियर करो|रीसेट करो|रोको|म्यूट करो|अनम्यूट करो)/.test(
+    /(खोलो|खोल दो|बंद करो|चालू करो|छुपाओ|दिखाओ|बढ़ाओ|कम करो|घटाओ|वापस जाओ|हटाओ|डिलीट करो|क्लियर करो|रीसेट करो|रोको|म्यूट करो|अनम्यूट करो|बनाओ|बना दो|दे दो)/.test(
       raw
     );
   // Explicit action verbs win over accidental question marks; otherwise pure questions go to chat AI.
@@ -262,17 +386,17 @@ function detectReset(text: string): boolean {
 
 function detectTurnOn(text: string): boolean {
   return (
-    /\b(enable|turn\s+on|switch\s+on|activate|start|on\s+karo|on\s+kar\s+do|chalu|lagao|shuru|unhide)\b/i.test(
+    /\b(enable|allow|grant|permit|turn\s+on|switch\s+on|activate|start|on\s+karo|on\s+kar\s+do|chalu|lagao|shuru|unhide|add|give)\b/i.test(
       text
-    ) || /\bon\b/i.test(text) || /(ऑन करो|चालू करो|सक्रिय करो|लगाओ|शुरू करो)/.test(text)
+    ) || /\bon\b/i.test(text) || /(ऑन करो|चालू करो|सक्रिय करो|लगाओ|शुरू करो|अनुमति दो|दो)/.test(text)
   );
 }
 
 function detectTurnOff(text: string): boolean {
   return (
-    /\b(disable|turn\s+off|switch\s+off|deactivate|stop|off\s+karo|off\s+kar\s+do|band\s+karo|band\s+kar\s+do|hatao)\b/i.test(
+    /\b(disable|remove|revoke|block|deny|disallow|turn\s+off|switch\s+off|deactivate|stop|off\s+karo|off\s+kar\s+do|band\s+karo|band\s+kar\s+do|hatao|hata\s+do)\b/i.test(
       text
-    ) || /\boff\b/i.test(text) || /(ऑफ करो|ऑफ़ करो|बंद करो|हटाओ|रोको)/.test(text)
+    ) || /\boff\b/i.test(text) || /(ऑफ करो|ऑफ़ करो|बंद करो|हटाओ|हटा दो|रोको)/.test(text)
   );
 }
 
@@ -307,14 +431,143 @@ function extractBrightnessOrScaleMode(
   return null;
 }
 
+const API_PERMISSION_PATTERNS: ReadonlyArray<[RegExp, DeveloperApiPermissionId]> = [
+  [/\b(image\s*gen(?:eration|erate)?|image_generate|images?|photo|picture|tasveer)\b/i, "image_generate"],
+  [/\b(3d\s*gen(?:eration|erate)?|three_d_generate|3d\s*model|3d)\b/i, "three_d_generate"],
+  [/\b(voice\s*(?:gen(?:eration|erate)?|tts|output|synthesis)?|voice_tts|tts|speech|audio|sulafat)\b/i, "voice_tts"],
+  [/\b(web\s*search|web_search|internet\s*search|live\s*search)\b/i, "web_search"],
+  [/\b(knowledge\s*search|knowledge_search|knowledge\s*base|rag|kb)\b/i, "knowledge_search"],
+  [/\b(memory\s*access|memory_access|memory)\b/i, "memory_access"],
+  [/\b(file\s*access|file_access|files?|storage)\b/i, "file_access"],
+  [/\b(reasoning|deep\s*thinking|reason)\b/i, "reasoning"],
+  [/\b(chat|ai\s*responses?|conversation)\b/i, "chat"],
+];
+
+function extractApiPermissionsFromText(lower: string): DeveloperApiPermissionId[] {
+  const found = new Set<DeveloperApiPermissionId>();
+  for (const [rx, perm] of API_PERMISSION_PATTERNS) {
+    if (rx.test(lower)) found.add(perm);
+  }
+  // Generic bare "search permission" maps to web_search + knowledge_search when neither specific one matched
+  if (
+    !found.has("web_search") &&
+    !found.has("knowledge_search") &&
+    /\bsearch(?:\s+permission)?\b/i.test(lower)
+  ) {
+    found.add("web_search");
+    found.add("knowledge_search");
+  }
+  return [...found];
+}
+
+function extractQuotedOrNamedApi(raw: string): string | undefined {
+  const quoted = raw.match(/["'“”]([^"'“”]{1,60})["'“”]/);
+  if (quoted) return quoted[1].trim();
+  const named = raw.match(
+    /\b(?:named|called|name|naam|for\s+key|for\s+api)\s+([A-Za-z0-9][A-Za-z0-9 _-]{0,40}?)(?=\s+(?:with|having|permission|permissions|jisme|mein|ke|ki|and|aur|copy|expiry|expires|limit|rate|to|allow|enable|disable|remove|$)|$)/i
+  );
+  if (named) {
+    const candidate = named[1].trim();
+    if (
+      !/^(this|that|it|the|my|a|an|api|key|this\s+api|that\s+api|mera|meri)$/i.test(
+        candidate
+      )
+    ) {
+      return candidate;
+    }
+  }
+  const keyId = raw.match(/\b(akey_[a-f0-9]{6,})\b/i);
+  if (keyId) return keyId[1];
+  return undefined;
+}
+
+function extractExpiryPreset(
+  lower: string
+): "7d" | "30d" | "90d" | "1y" | "never" | undefined {
+  if (/\b(never\s+expir|no\s+expir|lifetime|permanent)\b/i.test(lower)) return "never";
+  if (/\b(7\s*d|7\s*days?|1\s*week|one\s*week)\b/i.test(lower)) return "7d";
+  if (/\b(30\s*d|30\s*days?|1\s*month|one\s*month)\b/i.test(lower)) return "30d";
+  if (/\b(90\s*d|90\s*days?|3\s*months?)\b/i.test(lower)) return "90d";
+  if (/\b(1\s*y|1\s*year|one\s*year|365\s*days?)\b/i.test(lower)) return "1y";
+  return undefined;
+}
+
+function extractRateLimit(lower: string): number | undefined {
+  const m = lower.match(/\b(\d{1,3})\s*(?:req(?:uests?)?(?:\s*\/\s*|\s+per\s+)(?:min(?:ute)?|m)|rpm)\b/i);
+  if (m) return Math.min(300, Math.max(5, Number(m[1])));
+  return undefined;
+}
+
+function buildContextToggleCommand(
+  target: ContextControlTarget,
+  enabled: boolean
+): AppCommand | null {
+  switch (target) {
+    case "web_search":
+      return { type: "set_web_search", enabled };
+    case "deep_thinking":
+      return { type: "set_deep_thinking", enabled };
+    case "hologram_visibility":
+      return { type: "hologram_visibility", visible: enabled };
+    case "sidebar":
+      return { type: "set_sidebar", open: enabled };
+    case "fullscreen":
+      return { type: "set_fullscreen", enabled };
+    case "notifications":
+      return { type: "set_notifications", enabled };
+    case "memory":
+      return { type: "set_memory_enabled", enabled };
+    case "auto_speak":
+      return { type: "set_auto_speak", enabled };
+    case "streaming_tts":
+      return { type: "set_streaming_tts", enabled };
+    case "muted":
+      return { type: "set_muted", muted: !enabled };
+    case "particles":
+    case "orbitalRings":
+    case "lightningWaves":
+    case "energyWings":
+    case "scanSweep":
+    case "facialExpressions":
+      return { type: "set_animation_effect", effect: target, enabled };
+    default:
+      return null;
+  }
+}
+
+function buildContextAdjustCommand(
+  target: ContextControlTarget,
+  mode: "increase" | "decrease" | "reset"
+): AppCommand | null {
+  switch (target) {
+    case "chatbot_display_size":
+      return { type: "chatbot_display_size", mode };
+    case "chatbot_opacity":
+      return { type: "chatbot_opacity", mode };
+    case "display_scale":
+      return { type: "display_scale", mode };
+    case "hologram_brightness":
+      return { type: "hologram_brightness", mode };
+    case "voice_volume":
+      return { type: "voice_volume", mode };
+    case "voice_speed":
+      return { type: "voice_speed", mode };
+    case "voice_pitch":
+      return { type: "voice_pitch", mode };
+    default:
+      return null;
+  }
+}
+
 /**
  * Centralized natural-language app command router (Hindi, English, Hinglish).
- * Returns:
- *  - kind: "command" -> execute directly (or ask inline confirmation if destructive/sensitive)
- *  - kind: "clarify" -> ask one short clarification question
- *  - kind: "none"    -> normal conversation, forward untouched to shared Intelligence Core
+ * Supports background app control without leaving the chatbot, live API key creation
+ * & permission management, and contextual follow-ups ("this API", "make it bigger", etc.).
  */
-export function routeAppCommand(rawText: string): AppCommandRouteResult {
+export function routeAppCommand(
+  rawText: string,
+  context?: AppControlContext
+): AppCommandRouteResult {
   const trimmed = rawText.trim();
   const lang = detectCommandLanguage(trimmed);
   if (!trimmed) return { kind: "none", lang };
@@ -323,8 +576,496 @@ export function routeAppCommand(rawText: string): AppCommandRouteResult {
   const lower = cleaned.toLowerCase().replace(/[.!?,।]+$/g, "").trim();
 
   // Never hijack informational questions or long paragraphs into accidental app actions
-  if (cleaned.split(/\s+/).length > 16) return { kind: "none", lang };
+  if (cleaned.split(/\s+/).length > 28) return { kind: "none", lang };
   if (isInformationalQuestion(lower, cleaned)) return { kind: "none", lang };
+
+  // ── 0. Developer API Key Creation, Listing & Permission Control (Background, Verified!) ──
+  const mentionsApiKeyWord =
+    /\b(api\s*keys?|api\s*kiy|aether\s*api|developer\s*api|dev\s*key|api\s*token|api\s*credential)\b/i.test(
+      lower
+    ) || /(एपीआई\s*की|API\s*की)/.test(cleaned);
+  const mentionsApiRef =
+    /\b(this\s+api|that\s+api|the\s+api|is\s+api|us\s+api|my\s+api|current\s+api|last\s+api|selected\s+api|api)\b/i.test(
+      lower
+    ) || /(इस\s*एपीआई|उस\s*एपीआई|एपीआई)/.test(cleaned);
+  const mentionsPermissionWord =
+    /\b(permission|permissions|access|scope|scopes|anumati|allow|grant|permit|revoke|disable|remove|enable)\b/i.test(
+      lower
+    ) || /(परमिशन|अनुमति|एक्सेस)/.test(cleaned);
+
+  // Create API key ("api key create karo or mujhe copy format me do")
+  if (
+    mentionsApiKeyWord &&
+    (/\b(create|generate|make|new|issue|banao|bana|banado|bana\s+do|nikalo|chahiye)\b/i.test(
+      lower
+    ) ||
+      /(बनाओ|बना दो|नई|नया|जनरेट|चाहिए)/.test(cleaned)) &&
+    !/\b(revoke|delete|disable|enable|regenerate|rotate|remove)\b/i.test(lower)
+  ) {
+    const requestedPerms = extractApiPermissionsFromText(lower);
+    const hasExplicitFull = /\bfull\s+access\b/i.test(lower);
+    const perms: DeveloperApiPermissionId[] = hasExplicitFull
+      ? ["chat", "reasoning", "knowledge_search", "web_search", "image_generate", "voice_tts"]
+      : requestedPerms.length > 0
+      ? requestedPerms
+      : ["chat"];
+    const name = extractQuotedOrNamedApi(cleaned);
+    const copyFormat =
+      /\b(copy|format|clipboard|sida|seedha|direct|text|code)\b/i.test(lower) ||
+      /(कॉपी|सीधा)/.test(cleaned);
+    return commandResult(
+      {
+        type: "api_create_key",
+        name,
+        permissions: perms,
+        rateLimitPerMinute: extractRateLimit(lower),
+        expiryPreset: extractExpiryPreset(lower),
+        copyFormat,
+      },
+      lang
+    );
+  }
+
+  // List API keys
+  if (
+    (mentionsApiKeyWord || /\b(my\s+apis|all\s+apis|api\s+list)\b/i.test(lower)) &&
+    (/\b(list|show|view|check|see|dikhao|batao|dekhna)\b/i.test(lower) ||
+      /(दिखाओ|लिस्ट|बताओ|देखो)/.test(cleaned)) &&
+    !/\b(create|new|make|banao|revoke|delete|regenerate|enable|disable|permission)\b/i.test(
+      lower
+    )
+  ) {
+    return commandResult({ type: "api_list_keys" }, lang);
+  }
+
+  // Revoke API key (ALWAYS confirm!)
+  if (
+    (mentionsApiKeyWord || mentionsApiRef) &&
+    (/\b(revoke|delete|remove\s+api|destroy)\b/i.test(lower) ||
+      /(रिवोक|डिलीट)/.test(cleaned)) &&
+    !/\b(permission|permissions|image|voice|search|chat|memory|file|3d|reasoning)\b/i.test(
+      lower
+    )
+  ) {
+    const targetQuery = extractQuotedOrNamedApi(cleaned);
+    return commandResult(
+      {
+        type: "api_revoke_key",
+        targetQuery,
+        requiresConfirmation: true,
+        confirmPrompt: localized(
+          lang,
+          `Permanently revoke ${targetQuery ? `API key "${targetQuery}"` : "the selected API key"}? This cannot be undone.`,
+          `Kya ${targetQuery ? `"${targetQuery}"` : "selected"} API key permanently revoke kar doon? Ye wapas active nahi hogi.`,
+          `क्या ${targetQuery ? `"${targetQuery}"` : "चुनी गई"} API की को स्थायी रूप से रिवोक कर दूँ? इसे वापस चालू नहीं किया जा सकता।`
+        ),
+      },
+      lang
+    );
+  }
+
+  // Regenerate / rotate API key (ALWAYS confirm!)
+  if (
+    (mentionsApiKeyWord || mentionsApiRef) &&
+    /\b(regenerate|rotate|reset\s+key|new\s+secret)\b/i.test(lower)
+  ) {
+    const targetQuery = extractQuotedOrNamedApi(cleaned);
+    return commandResult(
+      {
+        type: "api_regenerate_key",
+        targetQuery,
+        requiresConfirmation: true,
+        confirmPrompt: localized(
+          lang,
+          `Regenerate ${targetQuery ? `API key "${targetQuery}"` : "the selected API key"}? The old key will stop working immediately.`,
+          `Kya ${targetQuery ? `"${targetQuery}"` : "selected"} API key regenerate kar doon? Purani key turant band ho jayegi.`,
+          `क्या ${targetQuery ? `"${targetQuery}"` : "चुनी गई"} API की रीजनरेट कर दूँ? पुरानी की तुरंत काम करना बंद कर देगी।`
+        ),
+      },
+      lang
+    );
+  }
+
+  // Update API rate limit
+  if ((mentionsApiKeyWord || mentionsApiRef) && /\b(rate\s*limit|rpm|requests?\s+per\s+min)\b/i.test(lower)) {
+    const rpm = extractRateLimit(lower) ?? extractPercentOrNumber(lower);
+    if (rpm && rpm >= 5 && rpm <= 300) {
+      return commandResult(
+        {
+          type: "api_set_rate_limit",
+          targetQuery: extractQuotedOrNamedApi(cleaned),
+          rateLimitPerMinute: Math.round(rpm),
+        },
+        lang
+      );
+    }
+  }
+
+  // Enable / disable API key itself (not a permission)
+  if (
+    (mentionsApiKeyWord || /\b(this\s+api|that\s+api|my\s+api)\b/i.test(lower)) &&
+    !mentionsPermissionWord &&
+    /\b(enable|disable|turn\s+on|turn\s+off|pause|resume|activate|deactivate|band|chalu)\b/i.test(
+      lower
+    ) &&
+    extractApiPermissionsFromText(lower).length === 0
+  ) {
+    const off = detectTurnOff(cleaned) || /\bpause\b/i.test(lower);
+    return commandResult(
+      {
+        type: "api_toggle_key",
+        targetQuery: extractQuotedOrNamedApi(cleaned),
+        enabled: !off,
+      },
+      lang
+    );
+  }
+
+  // API Permission updates:
+  // Examples:
+  // - "Give this API permission to generate one image."
+  // - "Give this API chat permission."
+  // - "Remove image permission from this API."
+  // - "Give this API full access."
+  // - "Allow voice generation."
+  // - "Disable search permission."
+  const explicitPermPhrases =
+    /\b(full\s+access|image\s+permission|chat\s+permission|voice\s+(?:generation|permission|tts)|search\s+permission|web\s+search\s+permission|knowledge\s+search\s+permission|memory\s+(?:permission|access)|file\s+(?:permission|access)|3d\s+(?:permission|generation)|reasoning\s+permission|generate\s+(?:an?|one)\s+image|that\s+permission)\b/i.test(
+      lower
+    );
+
+  if (
+    explicitPermPhrases ||
+    ((mentionsApiRef || mentionsApiKeyWord) &&
+      mentionsPermissionWord &&
+      !/\b(web\s*search\s+(?:on|off)|turn\s+(?:on|off)\s+web\s*search)\b/i.test(lower))
+  ) {
+    const targetQuery = extractQuotedOrNamedApi(cleaned);
+    const isFullAccess = /\bfull\s+access\b/i.test(lower);
+    const isRemove =
+      /\b(remove|revoke|disable|deny|block|disallow|turn\s+off|take\s+away|hatao|hata\s+do|band)\b/i.test(
+        lower
+      ) || /(हटाओ|हटा दो|बंद करो)/.test(cleaned);
+    const isAdd =
+      !isRemove &&
+      (/\b(give|allow|grant|permit|enable|add|turn\s+on|de\s+do|dedo|chalu|do)\b/i.test(
+        lower
+      ) ||
+        /(दो|दे दो|अनुमति|चालू)/.test(cleaned));
+
+    if (isFullAccess) {
+      return commandResult(
+        {
+          type: "api_update_permissions",
+          targetQuery,
+          mode: "set",
+          permissions: [...ALL_API_PERMISSION_IDS],
+          fullAccess: true,
+          requiresConfirmation: true,
+          confirmPrompt: localized(
+            lang,
+            `Grant FULL ACCESS (all 9 permissions including memory & file access) to ${targetQuery ? `"${targetQuery}"` : "the selected API key"}?`,
+            `Kya ${targetQuery ? `"${targetQuery}"` : "selected API key"} ko FULL ACCESS (saari 9 permissions, memory aur file access sahit) de doon?`,
+            `क्या ${targetQuery ? `"${targetQuery}"` : "चुनी गई API की"} को FULL ACCESS (मेमोरी और फ़ाइल एक्सेस सहित सभी 9 अनुमतियाँ) दे दूँ?`
+          ),
+        },
+        lang
+      );
+    }
+
+    let perms = extractApiPermissionsFromText(lower);
+    if (
+      perms.length === 0 &&
+      /\b(that\s+permission|this\s+permission|same\s+permission)\b/i.test(lower) &&
+      context?.lastApiPermissions?.length
+    ) {
+      perms = [...context.lastApiPermissions];
+    }
+
+    if (perms.length > 0 && (isAdd || isRemove)) {
+      const touchesSensitive =
+        isAdd && (perms.includes("memory_access") || perms.includes("file_access"));
+      if (touchesSensitive) {
+        return commandResult(
+          {
+            type: "api_update_permissions",
+            targetQuery,
+            mode: "add",
+            permissions: perms,
+            requiresConfirmation: true,
+            confirmPrompt: localized(
+              lang,
+              `Grant sensitive permission (${perms.join(", ")}) to ${targetQuery ? `"${targetQuery}"` : "the selected API key"}?`,
+              `Kya sensitive permission (${perms.join(", ")}) ${targetQuery ? `"${targetQuery}"` : "selected API key"} ko de doon?`,
+              `क्या संवेदनशील अनुमति (${perms.join(", ")}) ${targetQuery ? `"${targetQuery}"` : "चुनी गई API की"} को दे दूँ?`
+            ),
+          },
+          lang
+        );
+      }
+      return commandResult(
+        {
+          type: "api_update_permissions",
+          targetQuery,
+          mode: isRemove ? "remove" : "add",
+          permissions: perms,
+        },
+        lang
+      );
+    }
+
+    if (mentionsApiRef && mentionsPermissionWord && perms.length === 0) {
+      return {
+        kind: "clarify",
+        lang,
+        question: localized(
+          lang,
+          "Which permission should I change — chat, image_generate, voice_tts, web_search, knowledge_search, reasoning, memory_access, 3D, or file_access?",
+          "Kaunsi permission change karoon — chat, image_generate, voice_tts, web_search, knowledge_search, reasoning, memory_access, 3D, ya file_access?",
+          "कौन-सी अनुमति बदलूँ — chat, image_generate, voice_tts, web_search, knowledge_search, reasoning, memory_access, 3D, या file_access?"
+        ),
+      };
+    }
+  }
+
+  // ── 0b. Real-Time Chatbot Visibility Controls (ALWAYS keeps chatbot open!) ──
+  const mentionsChatTarget =
+    /\b(this\s+chat(?:bot)?|the\s+chat(?:bot)?|chat(?:bot)?|chat\s+panel|chat\s+window)\b/i.test(
+      lower
+    ) || /(चैटबॉट|इस\s*चैटबॉट)/.test(cleaned);
+  if (
+    mentionsChatTarget &&
+    (/\b(fully\s+visible|full\s+visible|100%\s+visible|completely\s+visible|poora\s+dikhe|pura\s+dikhe|saaf\s+dikhe|clear\s+visible)\b/i.test(
+      lower
+    ) ||
+      /(पूरी\s*तरह\s*दिखे|पूरा\s*दिखे)/.test(cleaned))
+  ) {
+    return commandResult({ type: "chatbot_visibility", mode: "full" }, lang);
+  }
+  if (
+    mentionsChatTarget &&
+    (/\b(less\s+visible|more\s+transparent|dim|fade|kam\s+dikhe|thoda\s+transparent|semi\s*transparent)\b/i.test(
+      lower
+    ) ||
+      /(कम\s*दिखे|धुंधला|पारदर्शी)/.test(cleaned))
+  ) {
+    return commandResult({ type: "chatbot_visibility", mode: "less" }, lang);
+  }
+  if (
+    mentionsChatTarget &&
+    /\b(more\s+visible|solid|opaque|zyada\s+dikhe|jyada\s+dikhe)\b/i.test(lower)
+  ) {
+    return commandResult({ type: "chatbot_visibility", mode: "more" }, lang);
+  }
+  if (
+    mentionsChatTarget &&
+    /\b(compact(?:\s+mode)?|mini\s+mode|smaller|chhota|chota)\b/i.test(lower) &&
+    !/\b(close|band|open|kholo)\b/i.test(lower)
+  ) {
+    return commandResult({ type: "chatbot_visibility", mode: "compact" }, lang);
+  }
+  if (
+    mentionsChatTarget &&
+    /\b(normal(?:\s+mode|\s+size)?|default\s+visibility|medium(?:\s+mode)?)\b/i.test(lower)
+  ) {
+    return commandResult({ type: "chatbot_visibility", mode: "normal" }, lang);
+  }
+
+  // ── 0c. Context-Aware Follow-ups ("make it bigger", "turn it off", "enable that option") ──
+  if (
+    /^(make\s+it|ise|isko)\s+(bigger|larger|brighter|louder|faster|higher|more|bada|badhao|zyada|jyada|tez)$/i.test(
+      lower
+    ) ||
+    /^(bigger|larger|increase\s+it|more\s+of\s+that|badha\s+do)$/i.test(lower)
+  ) {
+    if (context?.lastControl) {
+      const cmd = buildContextAdjustCommand(context.lastControl, "increase");
+      if (cmd) return commandResult(cmd, lang);
+    }
+    return {
+      kind: "clarify",
+      lang,
+      question: localized(
+        lang,
+        "What should I make bigger or increase — chatbot size, display size, hologram brightness, or voice volume?",
+        "Kisko bada ya increase karoon — chatbot size, display size, hologram brightness, ya voice volume?",
+        "किसे बड़ा या ज़्यादा करूँ — चैटबॉट साइज, डिस्प्ले साइज, होलोग्राम ब्राइटनेस, या वॉल्यूम?"
+      ),
+    };
+  }
+  if (
+    /^(make\s+it|ise|isko)\s+(smaller|dimmer|quieter|slower|lower|less|chhota|chota|kam|ghatao|dheere)$/i.test(
+      lower
+    ) ||
+    /^(smaller|decrease\s+it|less\s+of\s+that|kam\s+kar\s+do)$/i.test(lower)
+  ) {
+    if (context?.lastControl) {
+      const cmd = buildContextAdjustCommand(context.lastControl, "decrease");
+      if (cmd) return commandResult(cmd, lang);
+    }
+    return {
+      kind: "clarify",
+      lang,
+      question: localized(
+        lang,
+        "What should I reduce — chatbot size, display size, hologram brightness, or voice volume?",
+        "Kisko kam karoon — chatbot size, display size, hologram brightness, ya voice volume?",
+        "किसे कम करूँ — चैटबॉट साइज, डिस्प्ले साइज, होलोग्राम ब्राइटनेस, या वॉल्यूम?"
+      ),
+    };
+  }
+  if (
+    /^(turn\s+it\s+off|disable\s+it|disable\s+that(?:\s+option)?|switch\s+it\s+off|band\s+kar\s+do|off\s+kar\s+do|ise\s+band\s+karo|isko\s+band\s+karo)$/i.test(
+      lower
+    )
+  ) {
+    if (context?.lastControl) {
+      const cmd = buildContextToggleCommand(context.lastControl, false);
+      if (cmd) return commandResult(cmd, lang);
+    }
+    return {
+      kind: "clarify",
+      lang,
+      question: localized(
+        lang,
+        "Which option should I turn off?",
+        "Kaunsa option band karoon?",
+        "कौन-सा विकल्प बंद करूँ?"
+      ),
+    };
+  }
+  if (
+    /^(turn\s+it\s+on|enable\s+it|enable\s+that(?:\s+option)?|switch\s+it\s+on|chalu\s+kar\s+do|on\s+kar\s+do|ise\s+on\s+karo|isko\s+on\s+karo)$/i.test(
+      lower
+    )
+  ) {
+    if (context?.lastControl) {
+      const cmd = buildContextToggleCommand(context.lastControl, true);
+      if (cmd) return commandResult(cmd, lang);
+    }
+    return {
+      kind: "clarify",
+      lang,
+      question: localized(
+        lang,
+        "Which option should I turn on?",
+        "Kaunsa option chalu karoon?",
+        "कौन-सा विकल्प चालू करूँ?"
+      ),
+    };
+  }
+
+  // ── 0d. Notifications, Memory, AI Model Selection, Download Center, Capabilities ──
+  if (/\bnotifications?\b/i.test(lower) || /(नोटिफिकेशन)/.test(cleaned)) {
+    if (/\b(clear|delete|dismiss\s+all|saaf|hatao)\b/i.test(lower)) {
+      return commandResult(
+        {
+          type: "clear_notifications",
+          requiresConfirmation: true,
+          confirmPrompt: localized(
+            lang,
+            "Clear all saved notifications?",
+            "Kya saari notifications clear kar doon?",
+            "क्या सभी नोटिफिकेशन हटा दूँ?"
+          ),
+        },
+        lang
+      );
+    }
+    if (detectTurnOff(cleaned)) {
+      return commandResult({ type: "set_notifications", enabled: false }, lang);
+    }
+    if (detectTurnOn(cleaned)) {
+      return commandResult({ type: "set_notifications", enabled: true }, lang);
+    }
+    if (/\b(check|show|list|read|view|dikhao|batao)\b/i.test(lower)) {
+      return commandResult({ type: "check_notifications" }, lang);
+    }
+  }
+
+  if (
+    /\b(memory|auto\s*memory|long\s*term\s*memory)\b/i.test(lower) &&
+    !mentionsApiRef &&
+    !mentionsPermissionWord &&
+    (detectTurnOn(cleaned) || detectTurnOff(cleaned))
+  ) {
+    return commandResult({ type: "set_memory_enabled", enabled: !detectTurnOff(cleaned) }, lang);
+  }
+
+  if (
+    /\b(download\s+center|apk\s+download|download\s+apk|desktop\s+download|download\s+links?)\b/i.test(
+      lower
+    ) ||
+    /(डाउनलोड\s*सेंटर|एपीके\s*डाउनलोड)/.test(cleaned)
+  ) {
+    if (/\b(open|kholo|go\s+to)\b/i.test(lower)) {
+      return commandResult({ type: "open_download_center" }, lang);
+    }
+    return commandResult({ type: "check_downloads" }, lang);
+  }
+
+  if (
+    /\b(platform\s+status|device\s+status|app\s+status|system\s+capabilities|app\s+capabilities|list\s+capabilities)\b/i.test(
+      lower
+    )
+  ) {
+    return commandResult(
+      { type: /capabilit/i.test(lower) ? "list_capabilities" : "check_platform_status" },
+      lang
+    );
+  }
+
+  if (
+    /\b(ai\s+model|model\s+selection|switch\s+model|set\s+model|change\s+model|use\s+model|fast\s+model|best\s+model|quality\s+model)\b/i.test(
+      lower
+    )
+  ) {
+    if (/\b(auto|automatic|default)\b/i.test(lower)) {
+      return commandResult({ type: "select_ai_model", mode: "auto" }, lang);
+    }
+    if (/\b(fast|quick|speed|fastest|light)\b/i.test(lower)) {
+      return commandResult({ type: "select_ai_model", mode: "fast" }, lang);
+    }
+    if (/\b(balanced|normal|medium)\b/i.test(lower)) {
+      return commandResult({ type: "select_ai_model", mode: "balanced" }, lang);
+    }
+    if (/\b(quality|best|smartest|deep|pro)\b/i.test(lower)) {
+      return commandResult({ type: "select_ai_model", mode: "quality" }, lang);
+    }
+    const provMatch = lower.match(
+      /\b(gemini|openai|anthropic|claude|groq|openrouter|mistral|deepseek|ollama)\b/i
+    );
+    if (provMatch) {
+      const provider = provMatch[1].toLowerCase() === "claude" ? "anthropic" : provMatch[1].toLowerCase();
+      return commandResult({ type: "select_ai_model", mode: "provider", provider }, lang);
+    }
+  }
+
+  // Advanced Voice Studio toggles (background, keeps chatbot open)
+  if (/\bbarge[\s-]*in\b/i.test(lower) && (detectTurnOn(cleaned) || detectTurnOff(cleaned))) {
+    return commandResult({ type: "set_barge_in", enabled: !detectTurnOff(cleaned) }, lang);
+  }
+  if (/\becho\s*cancel(?:lation)?\b/i.test(lower) && (detectTurnOn(cleaned) || detectTurnOff(cleaned))) {
+    return commandResult({ type: "set_echo_cancellation", enabled: !detectTurnOff(cleaned) }, lang);
+  }
+  if (/\bnoise\s*suppression\b/i.test(lower) && (detectTurnOn(cleaned) || detectTurnOff(cleaned))) {
+    return commandResult({ type: "set_noise_suppression", enabled: !detectTurnOff(cleaned) }, lang);
+  }
+  if (/\b(voice\s+emotion|emotion\s+tone|tone)\b/i.test(lower)) {
+    const em = lower.match(/\b(adaptive|warm|calm|confident|cheerful|serious)\b/i);
+    if (em) {
+      return commandResult(
+        {
+          type: "set_voice_emotion",
+          emotion: em[1].toLowerCase() as "adaptive" | "warm" | "calm" | "confident" | "cheerful" | "serious",
+        },
+        lang
+      );
+    }
+  }
+  if (/\bauto[\s-]*adapt(?:\s+mobile)?\b/i.test(lower) && (detectTurnOn(cleaned) || detectTurnOff(cleaned))) {
+    return commandResult({ type: "set_auto_adapt_mobile", enabled: !detectTurnOff(cleaned) }, lang);
+  }
 
   // ── 1. Destructive / Security-Sensitive / External Actions (ALWAYS confirm) ──
   const wantsClearOrDelete =

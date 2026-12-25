@@ -86,10 +86,15 @@ import {
 import {
   type AppCommand,
   type AppCommandExecutionResult,
+  type AppControlContext,
   type CommandLang,
   detectAddressedCompanion,
   routeAppCommand,
 } from "./utils/appCommandRouter";
+import {
+  executeBackgroundCommand,
+  isAsyncBackgroundCommand,
+} from "./utils/backgroundAppActions";
 import {
   AetherSafeBackupPayload,
   aetherFeedbackStore,
@@ -126,6 +131,7 @@ import { TopBar } from "./components/TopBar";
 import { AetherCoreStage } from "./components/AetherCoreStage";
 import { MainChatbot } from "./components/MainChatbot";
 import { FloatingAetherWidget } from "./components/FloatingAetherWidget";
+import { OfflineIndicator } from "./components/PWAInstallButton";
 import {
   generateWithWebLlmStream,
   interruptWebLlmGeneration,
@@ -445,10 +451,15 @@ export default function App() {
       if (raw) {
         const parsed = JSON.parse(raw) as ChatConversation[];
         if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed.map((c) => ({
-            ...c,
-            messages: dedupeMessages(Array.isArray(c.messages) ? c.messages : []),
-          }));
+          const nonEmpty = parsed
+            .map((c) => ({
+              ...c,
+              messages: dedupeMessages(Array.isArray(c.messages) ? c.messages : []),
+            }))
+            .filter((c) => c.messages.length > 0);
+          if (nonEmpty.length > 0) {
+            return nonEmpty;
+          }
         }
       }
       const legacy = localStorage.getItem(LEGACY_CHAT_KEY);
@@ -479,6 +490,8 @@ export default function App() {
   const [activeConversationId, setActiveConversationId] = useState<string>(
     () => conversations[0]?.id ?? ""
   );
+  const activeConvIdRef = useRef(activeConversationId);
+  activeConvIdRef.current = activeConversationId;
 
   const [webSearchEnabled, setWebSearchEnabled] = useState<boolean>(() => {
     try {
@@ -520,6 +533,7 @@ export default function App() {
   userProfileRef.current = userProfile;
   const modelRouterPrefRef = useRef(modelRouterPref);
   modelRouterPrefRef.current = modelRouterPref;
+  const appControlContextRef = useRef<AppControlContext>({});
   const voiceSettingsRef = useRef(voiceSettings);
   voiceSettingsRef.current = voiceSettings;
   const interactionSettingsRef = useRef(interactionSettings);
@@ -707,21 +721,22 @@ export default function App() {
 
     let mounted = true;
     const mergeRemoteOrLocalConvs = (incoming: ChatConversation[]) => {
-      const cleanConvs = incoming.map((c) => ({
-        ...c,
-        messages: dedupeMessages(Array.isArray(c.messages) ? c.messages : []),
-      }));
+      const cleanConvs = incoming
+        .map((c) => ({
+          ...c,
+          messages: dedupeMessages(Array.isArray(c.messages) ? c.messages : []),
+        }))
+        .filter((c) => c.messages.length > 0);
       if (cleanConvs.length === 0) return;
 
       setConversations((prev) => {
         const merged = new Map<string, ChatConversation>();
-        const hasNonEmptyIncoming = cleanConvs.some((c) => c.messages.length > 0);
+        const hasNonEmptyIncoming = cleanConvs.length > 0;
         for (const local of prev) {
           if (
-            !userInteractedConvRef.current &&
-            hasNonEmptyIncoming &&
             local.messages.length === 0 &&
-            local.title === "New Conversation"
+            (!userInteractedConvRef.current || local.id !== activeConvIdRef.current) &&
+            hasNonEmptyIncoming
           ) {
             continue;
           }
@@ -828,7 +843,7 @@ export default function App() {
           ? Date.now() - userProfile.retentionDays * 86400_000
           : 0;
       const fullSanitized = conversations
-        .filter((c) => c.messages.length === 0 || c.updatedAt >= cutoff)
+        .filter((c) => c.messages.length > 0 && c.updatedAt >= cutoff)
         .slice(0, 60)
         .map((c) => ({
           ...c,
@@ -1131,16 +1146,15 @@ export default function App() {
     []
   );
 
-  // Real Proactive AI Friend SSE Live Push + Service Worker Browser Notification (only when permitted)
+  // Register Universal PWA & Notification Service Worker for offline shell caching
   useEffect(() => {
-    if (
-      typeof navigator !== "undefined" &&
-      "serviceWorker" in navigator &&
-      typeof Notification !== "undefined" &&
-      Notification.permission === "granted"
-    ) {
+    if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
       void navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
+  }, []);
+
+  // Real Proactive AI Friend SSE Live Push + Service Worker Browser Notification (only when permitted)
+  useEffect(() => {
 
     if (typeof EventSource === "undefined") return;
     const es = new EventSource(apiUrl("/api/proactive/stream"));
@@ -1600,6 +1614,37 @@ export default function App() {
       };
 
       try {
+        const recordControl = (target: AppControlContext["lastControl"]) => {
+          appControlContextRef.current = {
+            ...appControlContextRef.current,
+            activePage: activePageRef.current,
+            activeTab: workspaceTabRef.current,
+            lastControl: target,
+          };
+        };
+        const autoTargetMap: Partial<Record<AppCommand["type"], AppControlContext["lastControl"]>> = {
+          display_scale: "display_scale",
+          hologram_brightness: "hologram_brightness",
+          hologram_visibility: "hologram_visibility",
+          chatbot_display_size: "chatbot_display_size",
+          chatbot_opacity: "chatbot_opacity",
+          set_sidebar: "sidebar",
+          set_fullscreen: "fullscreen",
+          set_muted: "muted",
+          set_auto_speak: "auto_speak",
+          set_streaming_tts: "streaming_tts",
+          voice_speed: "voice_speed",
+          voice_pitch: "voice_pitch",
+          voice_volume: "voice_volume",
+          set_web_search: "web_search",
+          set_deep_thinking: "deep_thinking",
+          set_memory_enabled: "memory",
+        };
+        if (cmd.type === "set_animation_effect") {
+          recordControl(cmd.effect);
+        } else if (autoTargetMap[cmd.type]) {
+          recordControl(autoTargetMap[cmd.type]);
+        }
         switch (cmd.type) {
           case "navigate": {
             const targetTab = cmd.tab ?? "chat";
@@ -1900,9 +1945,11 @@ export default function App() {
           }
           case "set_sidebar": {
             setChatbotSidebarOpen(cmd.open);
+            recordControl("sidebar");
             return {
               ok: true,
               status: "executed",
+              verified: true,
               actionLabel: cmd.open ? "Open Sidebar" : "Close Sidebar",
               message: cmd.open
                 ? msg("Sidebar opened.", "Sidebar khol diya.", "साइडबार खोल दिया गया है।")
@@ -1918,14 +1965,18 @@ export default function App() {
                   : "dark"
                 : cmd.theme;
             handleUpdateDisplaySettings({ ...cur, theme: nextTheme });
+            const verified =
+              typeof document === "undefined" ||
+              document.documentElement.dataset.theme === nextTheme;
             return {
               ok: true,
               status: "executed",
+              verified,
               actionLabel: nextTheme === "dark" ? "Dark Mode" : "Light Mode",
               message:
                 nextTheme === "dark"
-                  ? msg("Dark mode enabled.", "Dark mode enable kar diya.", "डार्क मोड चालू कर दिया गया है।")
-                  : msg("Light mode enabled.", "Light mode enable kar diya.", "लाइट मोड चालू कर दिया गया है।"),
+                  ? msg("Dark mode enabled in the background.", "Dark mode background mein enable kar diya.", "डार्क मोड पृष्ठभूमि में चालू कर दिया गया है।")
+                  : msg("Light mode enabled in the background.", "Light mode background mein enable kar diya.", "लाइट मोड पृष्ठभूमि में चालू कर दिया गया है।"),
             };
           }
           case "display_scale": {
@@ -1943,10 +1994,12 @@ export default function App() {
               )
             );
             handleUpdateDisplaySettings({ ...cur, displayScale: nextScale });
+            recordControl("display_scale");
             const pct = Math.round(nextScale * 100);
             return {
               ok: true,
               status: "executed",
+              verified: true,
               actionLabel: `Display Size ${pct}%`,
               message: msg(
                 `Display size set to ${pct}%.`,
@@ -2003,6 +2056,48 @@ export default function App() {
                   ),
             };
           }
+          case "chatbot_visibility": {
+            const curSize = loadChatbotDisplayLevel();
+            const curOpacity = loadChatbotOpacity();
+            let nextSize = curSize;
+            let nextOpacity = curOpacity;
+            let label = "Chatbot Visibility";
+            if (cmd.mode === "full") {
+              nextSize = 100;
+              nextOpacity = 100;
+              label = "Chatbot Full Visible";
+            } else if (cmd.mode === "less") {
+              nextOpacity = Math.max(30, curOpacity - 25);
+              label = "Chatbot Less Visible";
+            } else if (cmd.mode === "more") {
+              nextOpacity = Math.min(100, curOpacity + 25);
+              label = "Chatbot More Visible";
+            } else if (cmd.mode === "compact") {
+              nextSize = 15;
+              label = "Chatbot Compact";
+            } else {
+              nextSize = DEFAULT_CHATBOT_DISPLAY_LEVEL;
+              nextOpacity = DEFAULT_CHATBOT_BG_OPACITY;
+              label = "Chatbot Normal";
+            }
+            const savedSize = saveChatbotDisplayLevel(nextSize);
+            const savedOpacity = saveChatbotOpacity(nextOpacity);
+            const verified =
+              loadChatbotDisplayLevel() === savedSize &&
+              loadChatbotOpacity() === savedOpacity;
+            recordControl(cmd.mode === "compact" ? "chatbot_display_size" : "chatbot_opacity");
+            return {
+              ok: true,
+              status: "executed",
+              verified,
+              actionLabel: label,
+              message: msg(
+                `Chatbot updated in place (size: ${savedSize}%, visibility/opacity: ${savedOpacity}%)${verified ? " — verified." : "."}`,
+                `Chatbot yahin update kar diya (size: ${savedSize}%, visibility: ${savedOpacity}%)${verified ? " — verified." : "."}`,
+                `चैटबॉट यहीं अपडेट कर दिया गया है (साइज: ${savedSize}%, दृश्यता: ${savedOpacity}%)${verified ? " — सत्यापित।" : "।"}`
+              ),
+            };
+          }
           case "chatbot_display_size": {
             const cur = loadChatbotDisplayLevel();
             const next =
@@ -2014,14 +2109,17 @@ export default function App() {
                 ? cur + (cmd.value ?? 20)
                 : cur - (cmd.value ?? 20);
             const saved = saveChatbotDisplayLevel(next);
+            const verified = loadChatbotDisplayLevel() === saved;
+            recordControl("chatbot_display_size");
             return {
               ok: true,
               status: "executed",
+              verified,
               actionLabel: `Chatbot Size ${saved}%`,
               message: msg(
-                `Chatbot display size set to ${saved}%.`,
-                `Chatbot display size ${saved}% kar diya.`,
-                `चैटबॉट डिस्प्ले साइज ${saved}% कर दिया गया है।`
+                `Chatbot display size set to ${saved}%${verified ? " (verified)." : "."}`,
+                `Chatbot display size ${saved}% kar diya${verified ? " (verified)." : "."}`,
+                `चैटबॉट डिस्प्ले साइज ${saved}% कर दिया गया है${verified ? " (सत्यापित)।" : "।"}`
               ),
             };
           }
@@ -2036,14 +2134,17 @@ export default function App() {
                 ? cur + (cmd.value ?? 15)
                 : cur - (cmd.value ?? 15);
             const saved = saveChatbotOpacity(next);
+            const verified = loadChatbotOpacity() === saved;
+            recordControl("chatbot_opacity");
             return {
               ok: true,
               status: "executed",
+              verified,
               actionLabel: `Opacity ${saved}%`,
               message: msg(
-                `Chatbot background opacity set to ${saved}%.`,
-                `Chatbot opacity ${saved}% kar di.`,
-                `चैटबॉट ओपेसिटी ${saved}% कर दी गई है।`
+                `Chatbot background opacity set to ${saved}%${verified ? " (verified)." : "."}`,
+                `Chatbot opacity ${saved}% kar di${verified ? " (verified)." : "."}`,
+                `चैटबॉट ओपेसिटी ${saved}% कर दी गई है${verified ? " (सत्यापित)।" : "।"}`
               ),
             };
           }
@@ -2300,9 +2401,11 @@ export default function App() {
           }
           case "set_web_search": {
             handleToggleWebSearch(cmd.enabled);
+            recordControl("web_search");
             return {
               ok: true,
               status: "executed",
+              verified: true,
               actionLabel: `Web Search ${cmd.enabled ? "ON" : "OFF"}`,
               message: msg(
                 `Web search turned ${cmd.enabled ? "on" : "off"}.`,
@@ -2324,9 +2427,11 @@ export default function App() {
               };
             }
             localHandlers.setDeepThinking(cmd.enabled);
+            recordControl("deep_thinking");
             return {
               ok: true,
               status: "executed",
+              verified: true,
               actionLabel: `Deep Thinking ${cmd.enabled ? "ON" : "OFF"}`,
               message: msg(
                 `Deep thinking turned ${cmd.enabled ? "on" : "off"}.`,
@@ -2501,6 +2606,146 @@ export default function App() {
               ),
             };
           }
+          case "set_memory_enabled": {
+            const next = { ...memoryPrefsRef.current, enabled: cmd.enabled };
+            handleUpdateMemoryPrefs(next);
+            recordControl("memory");
+            return {
+              ok: true,
+              status: "executed",
+              verified: true,
+              actionLabel: `Memory ${cmd.enabled ? "ON" : "OFF"}`,
+              message: msg(
+                `Memory turned ${cmd.enabled ? "on" : "off"} in the background.`,
+                `Memory background mein ${cmd.enabled ? "on" : "off"} kar di.`,
+                `मेमोरी पृष्ठभूमि में ${cmd.enabled ? "चालू" : "बंद"} कर दी गई है।`
+              ),
+            };
+          }
+          case "select_ai_model": {
+            const cur = modelRouterPrefRef.current;
+            const next: ModelRouterPreference =
+              cmd.mode === "auto"
+                ? { ...cur, mode: "auto", speedBias: "balanced" }
+                : cmd.mode === "provider"
+                ? {
+                    ...cur,
+                    mode: cmd.provider ? "locked" : "auto",
+                    provider: (cmd.provider as ModelRouterPreference["provider"]) ?? cur.provider,
+                  }
+                : { ...cur, mode: "auto", speedBias: cmd.mode };
+            handleUpdateModelRouterPref(next);
+            const desc =
+              cmd.mode === "provider" && cmd.provider
+                ? `provider **${cmd.provider}**`
+                : `mode **${cmd.mode}**`;
+            return {
+              ok: true,
+              status: "executed",
+              verified: true,
+              actionLabel: `Model: ${cmd.provider ?? cmd.mode}`,
+              message: msg(
+                `AI model routing updated in the background to ${desc}.`,
+                `AI model selection background mein ${desc} par set kar diya.`,
+                `AI मॉडल चयन पृष्ठभूमि में ${desc} पर सेट कर दिया गया है।`
+              ),
+            };
+          }
+          case "set_barge_in": {
+            handleUpdateVoiceSettings({ ...voiceSettingsRef.current, bargeInEnabled: cmd.enabled });
+            return {
+              ok: true,
+              status: "executed",
+              verified: true,
+              actionLabel: `Barge-In ${cmd.enabled ? "ON" : "OFF"}`,
+              message: `Barge-in turned ${cmd.enabled ? "on" : "off"} in the background.`,
+            };
+          }
+          case "set_echo_cancellation": {
+            handleUpdateVoiceSettings({ ...voiceSettingsRef.current, echoCancellation: cmd.enabled });
+            return {
+              ok: true,
+              status: "executed",
+              verified: true,
+              actionLabel: `Echo Cancel ${cmd.enabled ? "ON" : "OFF"}`,
+              message: `Echo cancellation turned ${cmd.enabled ? "on" : "off"} in the background.`,
+            };
+          }
+          case "set_noise_suppression": {
+            handleUpdateVoiceSettings({ ...voiceSettingsRef.current, noiseSuppression: cmd.enabled });
+            return {
+              ok: true,
+              status: "executed",
+              verified: true,
+              actionLabel: `Noise Suppress ${cmd.enabled ? "ON" : "OFF"}`,
+              message: `Noise suppression turned ${cmd.enabled ? "on" : "off"} in the background.`,
+            };
+          }
+          case "set_voice_emotion": {
+            const cur = voiceSettingsRef.current;
+            handleUpdateVoiceSettings({
+              ...cur,
+              profiles: {
+                ...cur.profiles,
+                aeris: { ...cur.profiles.aeris, emotion: cmd.emotion },
+                aether: { ...cur.profiles.aether, emotion: cmd.emotion },
+              },
+            });
+            return {
+              ok: true,
+              status: "executed",
+              verified: true,
+              actionLabel: `Voice Tone: ${cmd.emotion}`,
+              message: `Voice emotion tone set to **${cmd.emotion}** in the background.`,
+            };
+          }
+          case "set_auto_adapt_mobile": {
+            handleUpdateAnimationSettings({ ...animationSettings, autoAdaptMobile: cmd.enabled });
+            return {
+              ok: true,
+              status: "executed",
+              verified: true,
+              actionLabel: `Mobile Auto-Adapt ${cmd.enabled ? "ON" : "OFF"}`,
+              message: `Mobile auto-adapt turned ${cmd.enabled ? "on" : "off"}.`,
+            };
+          }
+          case "open_download_center": {
+            navigateTo("chatbot", "hub");
+            return {
+              ok: true,
+              status: "executed",
+              verified: true,
+              actionLabel: "Download Center",
+              message: msg(
+                "Opened Workspace Hub with the Download Center.",
+                "Download Center ke liye Workspace Hub khol diya.",
+                "डाउनलोड सेंटर के लिए वर्कस्पेस हब खोल दिया गया है।"
+              ),
+            };
+          }
+          case "list_capabilities": {
+            const ds = displaySettingsRef.current;
+            const vs = voiceSettingsRef.current;
+            const prof = getActiveVoiceProfile(vs);
+            const curSize = loadChatbotDisplayLevel();
+            const curOpacity = loadChatbotOpacity();
+            return {
+              ok: true,
+              status: "executed",
+              verified: true,
+              actionLabel: "App Capabilities",
+              message: [
+                "You can control all of these right here without leaving the chat:",
+                `- **Theme & Display**: ${ds.theme} mode, scale ${Math.round(ds.displayScale * 100)}%, hologram ${ds.hologramVisible ? "visible" : "hidden"} (${Math.round(ds.hologramBrightness * 100)}%)`,
+                `- **Chatbot Visibility**: size ${curSize}%, opacity ${curOpacity}% (try "Make this chatbot fully visible" / "compact")`,
+                `- **API Keys & Permissions**: create (copy format), list, grant/remove permissions, toggle, rate limit, rotate, revoke`,
+                `- **Voice & Sulafat**: ${prof.language}, ${vs.muted ? "muted" : "unmuted"}, speed ${prof.speed}x, volume ${Math.round(prof.volume * 100)}%`,
+                `- **AI & Memory**: mode ${modelRouterPrefRef.current.mode}${modelRouterPrefRef.current.provider ? ` (${modelRouterPrefRef.current.provider})` : ""}, memory ${memoryPrefsRef.current.enabled ? "on" : "off"}`,
+                `- **Notifications & Downloads**: check/toggle/clear notifications, Download Center links, platform status`,
+                `- **Navigation & 3D**: Core, Hologram, IDE, Image/3D Studio, Settings, animations & effects`,
+              ].join("\n"),
+            };
+          }
           case "external_action_blocked": {
             navigateTo("chatbot", cmd.actionLabel.includes("Delete") ? "library" : "integrations");
             return {
@@ -2517,6 +2762,17 @@ export default function App() {
                 cmd.actionLabel.includes("Delete")
                   ? "लाइब्रेरी खोल दी गई है — वहाँ से सुरक्षित रूप से चुनकर हटाएँ।"
                   : "इंटीग्रेशन खोल दिया गया है — बाहरी संदेश सीधे यहाँ से नहीं भेजे जा सकते।"
+              ),
+            };
+          }
+          default: {
+            return {
+              ok: false,
+              status: "unsupported",
+              message: msg(
+                "This action runs asynchronously in the background.",
+                "Ye action background mein run hota hai.",
+                "यह क्रिया पृष्ठभूमि में चलती है।"
               ),
             };
           }
@@ -2547,6 +2803,8 @@ export default function App() {
       handleUpdateAnimationSettings,
       handleUpdateDisplaySettings,
       handleUpdateInteractionSettings,
+      handleUpdateMemoryPrefs,
+      handleUpdateModelRouterPref,
       handleUpdateUserProfile,
       handleUpdateVoiceSettings,
       isFullScreen,
@@ -2554,6 +2812,46 @@ export default function App() {
       openVoiceStudioInSettings,
     ]
   );
+
+  const handleExecuteAppCommandAsync = useCallback(
+    async (
+      cmd: AppCommand,
+      lang: CommandLang,
+      localHandlers?: {
+        setDeepThinking?: (next: boolean) => void;
+      }
+    ): Promise<AppCommandExecutionResult> => {
+      if (isAsyncBackgroundCommand(cmd)) {
+        const res = await executeBackgroundCommand(cmd, lang, appControlContextRef.current);
+        if (res) {
+          if (res.contextUpdate) {
+            appControlContextRef.current = {
+              ...appControlContextRef.current,
+              ...res.contextUpdate,
+            };
+          }
+          return res;
+        }
+      }
+      const syncRes = handleExecuteAppCommand(cmd, lang, localHandlers);
+      if (syncRes.contextUpdate) {
+        appControlContextRef.current = {
+          ...appControlContextRef.current,
+          ...syncRes.contextUpdate,
+        };
+      }
+      return syncRes;
+    },
+    [handleExecuteAppCommand]
+  );
+
+  const handleGetAppControlContext = useCallback((): AppControlContext => {
+    return {
+      ...appControlContextRef.current,
+      activePage: activePageRef.current,
+      activeTab: workspaceTabRef.current,
+    };
+  }, []);
 
   const handleSaveLibraryItem = useCallback((item: LibraryItem) => {
     setLibraryItems((prev) => [item, ...prev.filter((p) => p.id !== item.id)]);
@@ -3616,8 +3914,18 @@ export default function App() {
 
   const handleNewConversation = (projectId?: string) => {
     userInteractedConvRef.current = true;
+    const existingDraft = conversations.find(
+      (c) => c.messages.length === 0 && !c.archived && (c.projectId ?? undefined) === (projectId ?? undefined)
+    );
+    if (existingDraft) {
+      setConversations((prev) =>
+        prev.filter((c) => c.messages.length > 0 || c.id === existingDraft.id)
+      );
+      setActiveConversationId(existingDraft.id);
+      return;
+    }
     const fresh = createEmptyConversation("New Conversation", projectId);
-    setConversations((prev) => [fresh, ...prev]);
+    setConversations((prev) => [fresh, ...prev.filter((c) => c.messages.length > 0)]);
     setActiveConversationId(fresh.id);
   };
 
@@ -3846,7 +4154,7 @@ export default function App() {
       }
 
       // Unified natural-language app control across Core, Hologram & Floating Widget
-      const routed = routeAppCommand(clean);
+      const routed = routeAppCommand(clean, handleGetAppControlContext());
       if (routed.kind === "clarify") {
         handleAppendCommandMessage(clean, routed.question);
         inFlightConvsRef.current.delete(conv.id);
@@ -3858,7 +4166,7 @@ export default function App() {
           inFlightConvsRef.current.delete(conv.id);
           return routed.confirmPrompt;
         }
-        const res = handleExecuteAppCommand(routed.command, routed.lang);
+        const res = await handleExecuteAppCommandAsync(routed.command, routed.lang);
         if (routed.command.type !== "close_chatbot") {
           handleAppendCommandMessage(clean, res.message);
         }
@@ -4052,7 +4360,8 @@ export default function App() {
     [
       handleAppendCommandMessage,
       handleChangeCompanion,
-      handleExecuteAppCommand,
+      handleExecuteAppCommandAsync,
+      handleGetAppControlContext,
       handleUpdateInteractionSettings,
       handleUpdateMemoryPrefs,
       handleUpdateVoiceSettings,
@@ -4316,7 +4625,8 @@ export default function App() {
           onSpeechAmplitude={setSpeechAmplitude}
           onAerisVoiceCommand={handleAerisVoiceCommand}
           onAppVoiceCommand={handleAppVoiceCommand}
-          onExecuteAppCommand={handleExecuteAppCommand}
+          onExecuteAppCommand={handleExecuteAppCommandAsync}
+          getAppControlContext={handleGetAppControlContext}
           onAppendCommandMessage={handleAppendCommandMessage}
           onUpdateMemoryPrefs={handleUpdateMemoryPrefs}
           onSelectConversation={(id) => {
@@ -4493,6 +4803,7 @@ export default function App() {
             : undefined;
         })()}
       />
+      <OfflineIndicator />
     </div>
   );
 }

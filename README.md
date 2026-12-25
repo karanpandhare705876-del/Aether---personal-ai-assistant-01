@@ -43,6 +43,23 @@ See [PORTABILITY.md](./PORTABILITY.md) and [THIRD_PARTY_NOTICES.md](./THIRD_PART
 - Permanent Firebase Auth / Firestore / Storage hybrid sync (`firebase-applet-config.json` & `firestore.rules`)
 - Permanent SQLite v2 Knowledge Learning & RAG (`knowledge_entries`, `knowledge_chunks`, `learning_jobs`)
 
-## Android APK & Companion
+## Universal Cross-Platform Ecosystem & Download Center
 
-See `android-companion/README.md` for both standalone Capacitor APK setup (`VITE_API_BASE_URL`) and the native Kotlin system overlay service.
+All platforms share the **exact same AETHER Central Brain & unified HTTPS backend** (no duplicate AI engines, no API keys embedded inside client builds).
+
+| Platform | Package | Build / Status | Workflow |
+| --- | --- | --- | --- |
+| **Web App (PWA)** | Installable HTTPS Web App (`manifest.webmanifest`, offline `sw.js`) | **Live** | Deployed HTTPS backend + browser install |
+| **Android** | Signed `.apk` (Quick Settings tile, launcher shortcuts, share intake, floating overlays, Accessibility automation) | **Build via CI / Android Studio** | `.github/workflows/build-android-apk.yml` |
+| **Windows** | NSIS `.exe` (tray, global shortcuts, notifications, file/folder dialogs) | **Build via CI** | `.github/workflows/build-desktop-apps.yml` |
+| **macOS** | `.dmg` (arm64 / x64, menu bar tray, shortcuts, notifications) | **Build via CI** | `.github/workflows/build-desktop-apps.yml` |
+| **Linux** | `.AppImage` & `.deb` (x64, tray, shortcuts, notifications) | **Build via CI** | `.github/workflows/build-desktop-apps.yml` |
+
+### Publish Verified Native Builds to GitHub Releases
+1. Push this repository to GitHub (`karanpandhare705876-del/Aether---personal-ai-assistant-01`).
+2. (Optional for signed release APK) Add repository secrets: `AETHER_KEYSTORE_BASE64`, `AETHER_KEYSTORE_PASSWORD`, `AETHER_KEY_ALIAS`, `AETHER_KEY_PASSWORD`.
+3. (Optional) Set repository variable `AETHER_ANDROID_HOST_URL` / `AETHER_SERVER_URL` to your deployed HTTPS backend URL.
+4. Push a version tag (`git tag v1.0.0 && git push origin v1.0.0`) or manually run **Build & Publish AETHER & AERIS Android APK** and **Build & Publish AETHER & AERIS Desktop Apps** in GitHub Actions to generate verified binaries with SHA-256 checksums and attach them to [GitHub Releases](https://github.com/karanpandhare705876-del/Aether---personal-ai-assistant-01/releases).
+
+See `android-companion/README.md` and `desktop/README.md` for local build instructions.
+

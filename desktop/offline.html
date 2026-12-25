@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>AETHER Desktop — Offline Recovery</title>
+  <style>
+    body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:#060913; color:#e2e8f0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:24px; }
+    .card { width:100%; max-width:460px; border:1px solid rgba(56,189,248,0.35); border-radius:20px; padding:24px; background:#0a0f1d; box-shadow:0 20px 60px rgba(0,0,0,0.6); }
+    h1 { margin:0 0 8px; font-size:1.3rem; color:#7dd3fc; }
+    p { font-size:0.88rem; line-height:1.5; color:#cbd5e1; margin:0 0 12px; }
+    input { width:100%; box-sizing:border-box; padding:10px 12px; border-radius:10px; border:1px solid #334155; background:#000; color:#fff; margin-bottom:12px; font-size:0.88rem; }
+    .row { display:flex; gap:8px; flex-wrap:wrap; }
+    button { padding:10px 16px; border:0; border-radius:10px; background:#0284c7; color:#fff; font-weight:600; cursor:pointer; font-size:0.85rem; }
+    button.secondary { background:#1e293b; color:#e2e8f0; }
+    #status { margin-top:10px; font-size:0.8rem; color:#94a3b8; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>AETHER &amp; AERIS — Reconnecting</h1>
+    <p>Unable to reach your unified HTTPS AETHER backend. Check your internet connection or update the server URL below.</p>
+    <input id="url" type="url" placeholder="https://your-aether-server.example.com" />
+    <div class="row">
+      <button onclick="saveAndConnect()">Connect Server</button>
+      <button class="secondary" onclick="retry()">Retry</button>
+      <button class="secondary" onclick="resetDefault()">Use Default</button>
+    </div>
+    <p id="status"></p>
+  </div>
+  <script>
+    const input = document.getElementById("url");
+    const status = document.getElementById("status");
+    if (window.aetherDesktop) {
+      window.aetherDesktop.getServerUrl().then((u) => { input.value = u || ""; });
+    }
+    async function saveAndConnect() {
+      if (!window.aetherDesktop) return;
+      const res = await window.aetherDesktop.setServerUrl(input.value.trim());
+      status.textContent = res.ok ? "Connecting to " + res.serverUrl + "…" : (res.error || "Invalid URL.");
+    }
+    async function retry() {
+      if (!window.aetherDesktop) return;
+      status.textContent = "Retrying connection…";
+      await window.aetherDesktop.reconnect();
+    }
+    async function resetDefault() {
+      if (!window.aetherDesktop) return;
+      const def = await window.aetherDesktop.getDefaultServerUrl();
+      input.value = def;
+      await saveAndConnect();
+    }
+    window.addEventListener("online", () => retry());
+  </script>
+</body>
+</html>

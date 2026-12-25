@@ -1181,20 +1181,22 @@ export const ImagesStudio: React.FC<ImagesStudioProps> = ({
                 Generated and edited images appear here and persist across restarts.
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                 {combinedGallery.map((item) => (
                   <div
                     key={item.id}
                     className="overflow-hidden rounded-2xl border border-slate-800 bg-[#0b1120] flex flex-col"
                   >
                     <div
-                      className="relative aspect-square bg-[#050811] overflow-hidden cursor-pointer group"
+                      className="relative aspect-[4/3] min-h-[240px] sm:min-h-[280px] bg-[#050811] p-2 overflow-hidden cursor-pointer group"
                       onClick={() => setLightboxItem(item)}
                     >
                       <img
                         src={item.dataUrl}
                         alt={item.prompt}
-                        className="h-full w-full object-contain"
+                        loading="lazy"
+                        decoding="async"
+                        className="h-full w-full object-contain rounded-lg"
                       />
                       <button
                         type="button"

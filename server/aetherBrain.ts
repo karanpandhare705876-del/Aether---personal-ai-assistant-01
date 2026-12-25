@@ -5,6 +5,11 @@ import {
   analyzeHumanCommunication,
   type HumanCommunicationAnalysis,
 } from "./communicationEngine.ts";
+import {
+  buildLearnedPreferencesDirective,
+  containsSensitiveData,
+  recordContextSignal,
+} from "./conversationContext.ts";
 import { type DeviceAutomationCommand } from "./deviceAutomation.ts";
 import { detectCreativeIntent, type CreativeIntentResult } from "./creativeIntent.ts";
 import { generateStudioProject } from "./creationStudio.ts";
@@ -410,10 +415,14 @@ function sanitizeConversation(raw: unknown): PersistedConversation | null {
   if (!id) return null;
   const title = typeof c.title === "string" && c.title.trim() ? c.title.trim().slice(0, 160) : "New Chat";
   const rawMessages = Array.isArray(c.messages) ? c.messages : [];
-  const messages = rawMessages
-    .slice(-MAX_MESSAGES_PER_CONVERSATION)
-    .map((m, idx) => sanitizeMessage(m, idx))
-    .filter((m): m is PersistedChatMessage => Boolean(m));
+  const seenMsgIds = new Set<string>();
+  const messages: PersistedChatMessage[] = [];
+  for (let idx = Math.max(0, rawMessages.length - MAX_MESSAGES_PER_CONVERSATION); idx < rawMessages.length; idx++) {
+    const cleanMsg = sanitizeMessage(rawMessages[idx], idx);
+    if (!cleanMsg || seenMsgIds.has(cleanMsg.id)) continue;
+    seenMsgIds.add(cleanMsg.id);
+    messages.push(cleanMsg);
+  }
   const updatedAt =
     typeof c.updatedAt === "number" && Number.isFinite(c.updatedAt) ? c.updatedAt : Date.now();
   return {
@@ -434,7 +443,7 @@ function safeReadConversations(): PersistedConversation[] {
       if (Array.isArray(parsed)) {
         return parsed
           .map((c) => sanitizeConversation(c))
-          .filter((c): c is PersistedConversation => Boolean(c))
+          .filter((c): c is PersistedConversation => Boolean(c && c.messages.length > 0))
           .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.updatedAt - a.updatedAt)
           .slice(0, MAX_CONVERSATIONS);
       }
@@ -485,7 +494,7 @@ export function savePersistedConversations(
 ): PersistedConversation[] {
   const sanitizedIncoming = incoming
     .map((c) => sanitizeConversation(c))
-    .filter((c): c is PersistedConversation => Boolean(c));
+    .filter((c): c is PersistedConversation => Boolean(c && c.messages.length > 0));
 
   let merged: PersistedConversation[];
   if (options?.replace) {
@@ -520,7 +529,7 @@ export function savePersistedConversations(
 
 export function upsertPersistedConversation(raw: unknown): PersistedConversation | null {
   const clean = sanitizeConversation(raw);
-  if (!clean) return null;
+  if (!clean || clean.messages.length === 0) return null;
   const all = safeReadConversations().filter((c) => c.id !== clean.id);
   const next = [clean, ...all]
     .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.updatedAt - a.updatedAt)
@@ -737,6 +746,8 @@ export function buildBrainMemoryPromptContext(query: string): string {
 function extractBrainMemoriesFromTurn(prompt: string): number {
   const trimmed = prompt.trim();
   if (!trimmed || trimmed.length < 4) return 0;
+  // Never store API keys, tokens, passwords, OTPs, emails, phone numbers, or card numbers
+  if (containsSensitiveData(trimmed)) return 0;
   let stored = 0;
 
   const rememberMatch = trimmed.match(/^(?:please\s+)?(?:remember\s+that|yaad\s+rakhna|note\s+that)[:\s]+(.+)$/i);
@@ -901,11 +912,17 @@ export async function prepareAetherBrainTurn(
   });
 
   extractBrainMemoriesFromTurn(lastUserMsg);
+  recordContextSignal(lastUserMsg);
 
   const brainMemContext = buildBrainMemoryPromptContext(
     preComm.resolvedTopic || preComm.normalizedPrompt
   );
-  const combinedMemoryContext = [brainMemContext, params.memoryContext || ""]
+  const learnedPrefsContext = buildLearnedPreferencesDirective();
+  const combinedMemoryContext = [
+    brainMemContext,
+    learnedPrefsContext,
+    params.memoryContext || "",
+  ]
     .filter(Boolean)
     .join("\n\n");
 
@@ -1007,11 +1024,17 @@ export async function executeAetherBrainTurn(
 
   // Extract explicit personal facts/projects into central persistent Brain Memory
   extractBrainMemoriesFromTurn(lastUserMsg);
+  recordContextSignal(lastUserMsg);
 
   const brainMemContext = buildBrainMemoryPromptContext(
     preComm.resolvedTopic || preComm.normalizedPrompt
   );
-  const combinedMemoryContext = [brainMemContext, params.memoryContext || ""]
+  const learnedPrefsContext = buildLearnedPreferencesDirective();
+  const combinedMemoryContext = [
+    brainMemContext,
+    learnedPrefsContext,
+    params.memoryContext || "",
+  ]
     .filter(Boolean)
     .join("\n\n");
 

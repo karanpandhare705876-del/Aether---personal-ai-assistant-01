@@ -1,0 +1,50 @@
+{
+  "id": "/",
+  "name": "AETHER – Personal AI Assistant",
+  "short_name": "AETHER",
+  "description": "Universal Personal AI Operating System with unified AETHER & AERIS intelligence, web-grounded chat, hands-free voice, and cross-platform sync.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone", "minimal-ui"],
+  "orientation": "any",
+  "theme_color": "#060913",
+  "background_color": "#060913",
+  "categories": ["productivity", "utilities", "lifestyle"],
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Chat with AERIS",
+      "short_name": "AERIS Chat",
+      "description": "Open the unified AETHER & AERIS conversation workspace",
+      "url": "/#chatbot",
+      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Voice Settings",
+      "short_name": "Voice",
+      "description": "Configure multilingual voice and speech preferences",
+      "url": "/#voice",
+      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}

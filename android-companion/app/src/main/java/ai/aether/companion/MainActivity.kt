@@ -11,7 +11,6 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.speech.tts.TextToSpeech
 import android.view.Gravity
 import android.view.View
 import android.webkit.JavascriptInterface
@@ -30,12 +29,13 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import java.util.Locale
 
-class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
+class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private lateinit var splashOverlay: FrameLayout
-    private var tts: TextToSpeech? = null
-    private var ttsReady = false
+    private lateinit var audioManager: AetherAudioManager
+    private var pendingWebPermissionRequest: PermissionRequest? = null
+    private var pendingSttLangTag: String? = null
 
     private val prefs by lazy {
         getSharedPreferences("aether_android_prefs", Context.MODE_PRIVATE)
@@ -43,13 +43,60 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { /* Permissions applied dynamically to WebChromeClient sessions */ }
+    ) { results ->
+        // Fulfill any pending WebView getUserMedia() request immediately after the user approves
+        val pending = pendingWebPermissionRequest
+        pendingWebPermissionRequest = null
+        if (pending != null) {
+            val allowed = pending.resources.filter { res ->
+                when (res) {
+                    PermissionRequest.RESOURCE_AUDIO_CAPTURE ->
+                        results[Manifest.permission.RECORD_AUDIO] == true ||
+                            ContextCompat.checkSelfPermission(
+                                this,
+                                Manifest.permission.RECORD_AUDIO
+                            ) == PackageManager.PERMISSION_GRANTED
+                    PermissionRequest.RESOURCE_VIDEO_CAPTURE ->
+                        results[Manifest.permission.CAMERA] == true ||
+                            ContextCompat.checkSelfPermission(
+                                this,
+                                Manifest.permission.CAMERA
+                            ) == PackageManager.PERMISSION_GRANTED
+                    else -> true
+                }
+            }.toTypedArray()
+            if (allowed.isNotEmpty()) pending.grant(allowed) else pending.deny()
+        }
+
+        // If native STT was waiting for RECORD_AUDIO, start it immediately once granted
+        val waitingLang = pendingSttLangTag
+        pendingSttLangTag = null
+        if (waitingLang != null) {
+            if (results[Manifest.permission.RECORD_AUDIO] == true || audioManager.isMicPermissionGranted()) {
+                audioManager.startListening(waitingLang)
+            } else {
+                dispatchNativeVoiceEvent(
+                    org.json.JSONObject()
+                        .put("type", "stt_error")
+                        .put("error", "permission_denied")
+                )
+            }
+        }
+    }
+
+    private fun dispatchNativeVoiceEvent(payload: org.json.JSONObject) {
+        if (!::webView.isInitialized) return
+        val js = "window.__aetherNativeVoiceEvent && window.__aetherNativeVoiceEvent(${payload});"
+        webView.post { webView.evaluateJavascript(js, null) }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        tts = TextToSpeech(this, this)
+        audioManager = AetherAudioManager(this) { payload ->
+            dispatchNativeVoiceEvent(payload)
+        }
         requestOptionalRuntimePermissions()
 
         val root = FrameLayout(this).apply {
@@ -72,23 +119,41 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 override fun onPermissionRequest(request: PermissionRequest?) {
                     request ?: return
                     runOnUiThread {
-                        val allowed = request.resources.filter { res ->
+                        val missingAndroidPerms = mutableListOf<String>()
+                        val allowed = mutableListOf<String>()
+                        for (res in request.resources) {
                             when (res) {
-                                PermissionRequest.RESOURCE_AUDIO_CAPTURE ->
-                                    ContextCompat.checkSelfPermission(
-                                        this@MainActivity,
-                                        Manifest.permission.RECORD_AUDIO
-                                    ) == PackageManager.PERMISSION_GRANTED
-                                PermissionRequest.RESOURCE_VIDEO_CAPTURE ->
-                                    ContextCompat.checkSelfPermission(
-                                        this@MainActivity,
-                                        Manifest.permission.CAMERA
-                                    ) == PackageManager.PERMISSION_GRANTED
-                                else -> true
+                                PermissionRequest.RESOURCE_AUDIO_CAPTURE -> {
+                                    if (ContextCompat.checkSelfPermission(
+                                            this@MainActivity,
+                                            Manifest.permission.RECORD_AUDIO
+                                        ) == PackageManager.PERMISSION_GRANTED
+                                    ) {
+                                        allowed.add(res)
+                                    } else {
+                                        missingAndroidPerms.add(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                }
+                                PermissionRequest.RESOURCE_VIDEO_CAPTURE -> {
+                                    if (ContextCompat.checkSelfPermission(
+                                            this@MainActivity,
+                                            Manifest.permission.CAMERA
+                                        ) == PackageManager.PERMISSION_GRANTED
+                                    ) {
+                                        allowed.add(res)
+                                    } else {
+                                        missingAndroidPerms.add(Manifest.permission.CAMERA)
+                                    }
+                                }
+                                else -> allowed.add(res)
                             }
-                        }.toTypedArray()
-                        if (allowed.isNotEmpty()) {
-                            request.grant(allowed)
+                        }
+                        if (missingAndroidPerms.isNotEmpty()) {
+                            pendingWebPermissionRequest?.deny()
+                            pendingWebPermissionRequest = request
+                            permissionLauncher.launch(missingAndroidPerms.distinct().toTypedArray())
+                        } else if (allowed.isNotEmpty()) {
+                            request.grant(allowed.toTypedArray())
                         } else {
                             request.deny()
                         }
@@ -159,13 +224,38 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
         })
 
-        val targetUrl = getSafeHostUrl()
+        val targetUrl = resolveInitialLaunchUrl(intent)
         if (isNetworkAvailable()) {
             webView.loadUrl(targetUrl)
         } else {
             webView.loadUrl("file:///android_asset/offline.html")
             hideSplash()
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val routeUrl = resolveInitialLaunchUrl(intent)
+        if (isNetworkAvailable()) {
+            webView.loadUrl(routeUrl)
+        }
+    }
+
+    private fun resolveInitialLaunchUrl(launchIntent: Intent?): String {
+        val baseUrl = getSafeHostUrl().trimEnd('/')
+        if (launchIntent == null) return baseUrl
+        val route = launchIntent.getStringExtra("aether_launch_route")?.trim()?.lowercase(Locale.US)
+        if (route == "chatbot" || route == "voice" || route == "settings" || route == "ide") {
+            return "$baseUrl/#$route"
+        }
+        if (launchIntent.action == Intent.ACTION_SEND && launchIntent.type == "text/plain") {
+            val sharedText = launchIntent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+            if (sharedText.isNotEmpty()) {
+                return "$baseUrl/?shared=${Uri.encode(sharedText.take(2000))}#chatbot"
+            }
+        }
+        return baseUrl
     }
 
     private fun hideSplash() {
@@ -220,16 +310,15 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) {
-            tts?.language = Locale.US
-            ttsReady = true
-        }
+    override fun onPause() {
+        audioManager.onPause()
+        super.onPause()
     }
 
     override fun onDestroy() {
-        tts?.stop()
-        tts?.shutdown()
+        pendingWebPermissionRequest?.deny()
+        pendingWebPermissionRequest = null
+        audioManager.release()
         super.onDestroy()
     }
 
@@ -238,14 +327,84 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     inner class AetherAndroidBridge {
         @JavascriptInterface
         fun speak(text: String) {
-            if (ttsReady && text.isNotBlank()) {
-                tts?.speak(text.take(800), TextToSpeech.QUEUE_FLUSH, null, "aether_tts")
-            }
+            audioManager.speak(text, "en-IN", 1.0f, 1.0f, 1.0f)
+        }
+
+        @JavascriptInterface
+        fun speakWithOptions(
+            text: String,
+            langTag: String,
+            rate: Float,
+            pitch: Float,
+            volume: Float
+        ): Boolean {
+            return audioManager.speak(text, langTag, rate, pitch, volume)
+        }
+
+        @JavascriptInterface
+        fun pauseSpeaking() {
+            audioManager.pauseSpeaking()
+        }
+
+        @JavascriptInterface
+        fun resumeSpeaking(): Boolean {
+            return audioManager.resumeSpeaking()
         }
 
         @JavascriptInterface
         fun stopSpeaking() {
-            tts?.stop()
+            audioManager.stopSpeaking()
+        }
+
+        @JavascriptInterface
+        fun setMediaVolumePercent(percent: Int): Boolean {
+            return audioManager.setMediaVolumePercent(percent)
+        }
+
+        @JavascriptInterface
+        fun getMediaVolumePercent(): Int {
+            return audioManager.getMediaVolumePercent()
+        }
+
+        @JavascriptInterface
+        fun startListening(langTag: String): Boolean {
+            if (!audioManager.isMicPermissionGranted()) {
+                pendingSttLangTag = langTag
+                runOnUiThread {
+                    permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                }
+                return true
+            }
+            return audioManager.startListening(langTag)
+        }
+
+        @JavascriptInterface
+        fun stopListening() {
+            audioManager.stopListening()
+        }
+
+        @JavascriptInterface
+        fun cancelListening() {
+            audioManager.cancelListening()
+        }
+
+        @JavascriptInterface
+        fun isSpeechRecognitionAvailable(): Boolean {
+            return audioManager.isSpeechRecognitionAvailable()
+        }
+
+        @JavascriptInterface
+        fun getAudioDiagnostics(): String {
+            return audioManager.getAudioDiagnosticsJson()
+        }
+
+        @JavascriptInterface
+        fun requestMicPermission(): Boolean {
+            if (audioManager.isMicPermissionGranted()) return true
+            runOnUiThread {
+                permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+            }
+            return false
         }
 
         @JavascriptInterface
@@ -401,5 +560,20 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         @JavascriptInterface
         fun getVersionName(): String = BuildConfig.VERSION_NAME
+
+        @JavascriptInterface
+        fun getDefaultHostUrl(): String = BuildConfig.DEFAULT_HOST_URL
+
+        @JavascriptInterface
+        fun isOnline(): Boolean = isNetworkAvailable()
+
+        @JavascriptInterface
+        fun reconnect() {
+            runOnUiThread {
+                if (isNetworkAvailable()) {
+                    webView.loadUrl(getSafeHostUrl())
+                }
+            }
+        }
     }
 }

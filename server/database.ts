@@ -916,6 +916,9 @@ export function getAetherDatabase(): DatabaseSync {
   db.exec("PRAGMA synchronous = NORMAL;");
   db.exec("PRAGMA foreign_keys = ON;");
   db.exec("PRAGMA busy_timeout = 5000;");
+  db.exec("PRAGMA temp_store = MEMORY;");
+  db.exec("PRAGMA cache_size = -16000;");
+  db.exec("PRAGMA mmap_size = 67108864;");
   runMigrations(db);
   dbInstance = db;
   lastDbError = null;
@@ -1859,17 +1862,19 @@ export function syncDbConversations(
     db.exec("BEGIN");
     try {
       for (const conv of conversations) {
+        if (!Array.isArray(conv.messages) || conv.messages.length === 0) continue;
         stmt.run(
           conv.id,
           conv.title,
           conv.projectId ?? null,
           conv.pinned ? 1 : 0,
           conv.archived ? 1 : 0,
-          Array.isArray(conv.messages) ? conv.messages.length : 0,
-          JSON.stringify(conv.messages ?? []),
+          conv.messages.length,
+          JSON.stringify(conv.messages),
           conv.updatedAt
         );
       }
+      db.exec("DELETE FROM conversations WHERE message_count = 0");
       db.exec("COMMIT");
     } catch (inner) {
       try {
@@ -1905,17 +1910,37 @@ export function listDbConversationsRaw(): Array<{
   try {
     const db = getAetherDatabase();
     const rows = db
-      .prepare("SELECT * FROM conversations ORDER BY pinned DESC, updated_at DESC LIMIT 100")
+      .prepare("SELECT * FROM conversations WHERE message_count > 0 ORDER BY pinned DESC, updated_at DESC LIMIT 100")
       .all() as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
-      id: String(r.id),
-      title: String(r.title),
-      projectId: r.project_id != null ? String(r.project_id) : undefined,
-      pinned: Boolean(r.pinned),
-      archived: Boolean(r.archived),
-      messages: JSON.parse(String(r.messages_json || "[]")) as unknown[],
-      updatedAt: Number(r.updated_at ?? Date.now()),
-    }));
+    const out: Array<{
+      id: string;
+      title: string;
+      projectId?: string;
+      pinned: boolean;
+      archived: boolean;
+      messages: unknown[];
+      updatedAt: number;
+    }> = [];
+    for (const r of rows) {
+      let messages: unknown[] = [];
+      try {
+        const parsed = JSON.parse(String(r.messages_json || "[]"));
+        messages = Array.isArray(parsed) ? parsed : [];
+      } catch {
+        messages = [];
+      }
+      if (messages.length === 0) continue;
+      out.push({
+        id: String(r.id),
+        title: String(r.title),
+        projectId: r.project_id != null ? String(r.project_id) : undefined,
+        pinned: Boolean(r.pinned),
+        archived: Boolean(r.archived),
+        messages,
+        updatedAt: Number(r.updated_at ?? Date.now()),
+      });
+    }
+    return out;
   } catch (err) {
     lastDbError = err instanceof Error ? err.message : String(err);
     return [];

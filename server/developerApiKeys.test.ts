@@ -13,6 +13,7 @@ import {
   regenerateDeveloperApiKey,
   revokeDeveloperApiKey,
   toggleDeveloperApiKey,
+  updateDeveloperApiKeyPermissions,
 } from "./developerApiKeys.ts";
 
 const DATA_DIR = path.resolve(process.cwd(), ".aether-data");
@@ -197,6 +198,55 @@ test("manual permissions parse Allow/Deny rules strictly with deny-by-default", 
     assert.equal(hasDeveloperPermission(custom.credential, "web_search"), true);
     assert.equal(hasDeveloperPermission(custom.credential, "voice_tts"), false);
     assert.equal(hasDeveloperPermission(custom.credential, "reasoning"), false);
+  } finally {
+    restoreFile(KEYS_FILE, prevKeys);
+    restoreFile(AUDIT_FILE, prevAudit);
+  }
+});
+
+test("updateDeveloperApiKeyPermissions modifies only requested scopes and blocks revoked keys", () => {
+  const prevKeys = snapshotFile(KEYS_FILE);
+  const prevAudit = snapshotFile(AUDIT_FILE);
+
+  try {
+    const created = createDeveloperApiKey({
+      name: "Scoped Chat Key",
+      permissions: ["chat"],
+    });
+    const addedImg = updateDeveloperApiKeyPermissions({
+      id: created.credential.id,
+      mode: "add",
+      permissions: ["image_generate"],
+    });
+    assert.deepEqual(addedImg.added, ["image_generate"]);
+    assert.deepEqual(addedImg.removed, []);
+    assert.deepEqual(addedImg.credential.permissions.sort(), ["chat", "image_generate"]);
+
+    const removedImg = updateDeveloperApiKeyPermissions({
+      id: created.credential.id,
+      mode: "remove",
+      permissions: ["image_generate"],
+    });
+    assert.deepEqual(removedImg.removed, ["image_generate"]);
+    assert.deepEqual(removedImg.credential.permissions, ["chat"]);
+
+    const updatedRpm = updateDeveloperApiKeyPermissions({
+      id: created.credential.id,
+      mode: "add",
+      permissions: [],
+      rateLimitPerMinute: 120,
+    });
+    assert.equal(updatedRpm.credential.rateLimitPerMinute, 120);
+    assert.deepEqual(updatedRpm.credential.permissions, ["chat"]);
+
+    revokeDeveloperApiKey(created.credential.id);
+    assert.throws(() => {
+      updateDeveloperApiKeyPermissions({
+        id: created.credential.id,
+        mode: "add",
+        permissions: ["voice_tts"],
+      });
+    }, /Revoked API keys cannot be modified/);
   } finally {
     restoreFile(KEYS_FILE, prevKeys);
     restoreFile(AUDIT_FILE, prevAudit);
