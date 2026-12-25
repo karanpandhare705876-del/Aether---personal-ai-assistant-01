@@ -44,7 +44,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onDeleteItem,
   onAttachToChat,
 }) => {
-  const [filter, setFilter] = useState<"all" | "image" | "document" | "graph">("all");
+  const [filter, setFilter] = useState<"all" | "image" | "generated" | "document" | "graph">("all");
   const [query, setQuery] = useState("");
   const [previewItem, setPreviewItem] = useState<LibraryItem | null>(null);
   const [dataReport, setDataReport] = useState<DataSummaryReport | null>(null);
@@ -56,6 +56,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     const q = query.trim().toLowerCase();
     return items.filter((item) => {
       if (filter === "image" && item.kind !== "image") return false;
+      if (filter === "generated" && item.source !== "generated-image") return false;
       if (filter === "document" && item.kind !== "document") return false;
       if (!q) return true;
       return (
@@ -252,10 +253,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </>
             )}
 
-            <div className="inline-flex items-center rounded-xl border border-neutral-800 bg-[#0d0d0f] p-1">
+            <div className="inline-flex flex-wrap items-center rounded-xl border border-neutral-800 bg-[#0d0d0f] p-1">
               {(
                 [
                   { id: "all", label: "All" },
+                  { id: "generated", label: "Generated" },
                   { id: "image", label: "Images" },
                   { id: "document", label: "Docs & Data" },
                   { id: "graph", label: `Graph (${knowledgeGraph.length})` },

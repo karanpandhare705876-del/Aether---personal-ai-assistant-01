@@ -10,8 +10,14 @@
 
   html {
     font-family: var(--font-sans);
-    scroll-behavior: smooth;
     color-scheme: dark;
+    overscroll-behavior-y: none;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    overflow-x: hidden;
+    overscroll-behavior-y: none;
   }
 
   h1, h2, h3, .font-display {
@@ -229,6 +235,54 @@ html.light-theme [data-preserve-color="true"] {
 .aether-menu-enter {
   transform-origin: bottom left;
   animation: aetherMenuPopIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Hardware-accelerated independent touch scrolling (no scroll-behavior:smooth fighting momentum) */
+.aether-scroll-panel {
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+}
+
+/* Responsive auto-fitting grid so newly added assets/items never clip or overlap */
+.aether-auto-fit-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 0.75rem;
+  align-items: stretch;
+}
+
+/* Aspect-ratio safe containment for newly added images, models & media */
+.aether-media-fit {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+
+/* Futuristic logo orbital animations (GPU-composited transform only) */
+@keyframes aetherOrbitSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.aether-logo-spin-slow {
+  animation: aetherOrbitSpin 16s linear infinite;
+}
+
+.aether-logo-spin-rev {
+  animation: aetherOrbitSpin 11s linear infinite reverse;
+}
+
+html.reduced-motion *,
+html.reduced-motion *::before,
+html.reduced-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -9,6 +9,8 @@ import React, {
   useState,
 } from "react";
 import type { CreativePendingIntent } from "./ThreeAssetStudio";
+import type { CreationStudioCategory } from "./CreationStudioView";
+import { AgentCoreIcon } from "./AgentCoreIcon";
 import {
   CameraMenuIcon,
   ExploreGridMenuIcon,
@@ -143,6 +145,15 @@ import { ChatMessageRow } from "./ChatMessageRow";
 const ImagesStudio = lazy(() =>
   import("./ImagesStudio").then((m) => ({ default: m.ImagesStudio }))
 );
+const ThreeDCreationView = lazy(() =>
+  import("./ThreeDCreationView").then((m) => ({ default: m.ThreeDCreationView }))
+);
+const CreationStudioView = lazy(() =>
+  import("./CreationStudioView").then((m) => ({ default: m.CreationStudioView }))
+);
+const CreativeProvidersView = lazy(() =>
+  import("./CreativeProvidersView").then((m) => ({ default: m.CreativeProvidersView }))
+);
 const LibraryView = lazy(() =>
   import("./LibraryView").then((m) => ({ default: m.LibraryView }))
 );
@@ -168,6 +179,9 @@ const IntelligenceLabView = lazy(() =>
 );
 const MasterIdeView = lazy(() =>
   import("./MasterIdeView").then((m) => ({ default: m.MasterIdeView }))
+);
+const AutonomousAgentView = lazy(() =>
+  import("./AutonomousAgentView").then((m) => ({ default: m.AutonomousAgentView }))
 );
 const CognitiveOsView = lazy(() =>
   import("./CognitiveOsView").then((m) => ({ default: m.CognitiveOsView }))
@@ -581,6 +595,9 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [plusOpen, setPlusOpen] = useState(false);
+  const [plusSubmenu, setPlusSubmenu] = useState<"root" | "creation-studio">("root");
+  const [studioInitialCategory, setStudioInitialCategory] = useState<CreationStudioCategory>("images");
+  const [imageFor3D, setImageFor3D] = useState<string | null>(null);
   const [deepThinking, setDeepThinking] = useState(false);
   const [imageGenMode, setImageGenMode] = useState(false);
   const [pendingAppCommand, setPendingAppCommand] = useState<{
@@ -628,7 +645,6 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
   const voiceBannerTimerRef = useRef<number | null>(null);
   const commandInFlightRef = useRef(false);
   const scrollRafRef = useRef<number>(0);
-  const resizeRafRef = useRef<number>(0);
 
   // Dislike picker target message ID
   const [dislikeTargetId, setDislikeTargetId] = useState<string | null>(null);
@@ -765,33 +781,46 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
         cancelAnimationFrame(scrollRafRef.current);
         scrollRafRef.current = 0;
       }
-      if (resizeRafRef.current) {
-        cancelAnimationFrame(resizeRafRef.current);
-        resizeRafRef.current = 0;
-      }
     };
   }, []);
 
-  // Auto-resize composer height cleanly via rAF to avoid synchronous layout thrashing on Android typing
-  useEffect(() => {
-    if (resizeRafRef.current) cancelAnimationFrame(resizeRafRef.current);
-    resizeRafRef.current = requestAnimationFrame(() => {
-      resizeRafRef.current = 0;
-      const el = composerRef.current;
-      if (!el) return;
-      if (!input) {
-        el.style.height = "44px";
-        setIsComposerMultiline(false);
-        setComposerScrolledTop(false);
-        return;
+  // Auto-resize composer synchronously inside useLayoutEffect with width-change hysteresis
+  // so Android typing never flashes to 1 line or oscillates between inline & stacked modes.
+  useLayoutEffect(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    if (!input) {
+      el.style.height = "44px";
+      setIsComposerMultiline(false);
+      setComposerScrolledTop(false);
+      return;
+    }
+
+    const hasNewline = input.includes("\n");
+    const prevHeight = el.style.height;
+    el.style.height = "0px";
+    const measured = el.scrollHeight;
+    const nextH = Math.min(220, Math.max(44, measured));
+    el.style.height = `${nextH}px`;
+
+    if (
+      prevHeight !== el.style.height &&
+      measured > 220 &&
+      el.selectionStart === input.length
+    ) {
+      el.scrollTop = el.scrollHeight;
+    }
+
+    if (!isComposerMultiline) {
+      if (hasNewline || measured > 50) {
+        setIsComposerMultiline(true);
       }
-      el.style.height = "auto";
-      const nextH = Math.min(220, Math.max(44, el.scrollHeight));
-      el.style.height = `${nextH}px`;
-      setIsComposerMultiline(el.scrollHeight > 54);
-      setComposerScrolledTop(el.scrollTop > 4);
-    });
-  }, [input]);
+    } else if (!hasNewline && input.length <= 16 && measured <= 48) {
+      setIsComposerMultiline(false);
+    }
+
+    setComposerScrolledTop(el.scrollTop > 4);
+  }, [input, deepThinking, effectiveWebSearch, imageGenMode, isComposerMultiline]);
 
   // Preserve exact visual scroll position synchronously when earlier history prepends
   useLayoutEffect(() => {
@@ -2361,7 +2390,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
       <aside
         className={`${
           sidebarOpen
-            ? "fixed top-[56px] bottom-0 left-0 z-40 flex w-72 md:static md:top-auto md:bottom-auto md:flex"
+            ? "fixed top-[56px] bottom-0 left-0 z-40 flex w-[min(292px,84vw)] md:static md:top-auto md:bottom-auto md:flex md:w-72"
             : "hidden"
         } flex-col border-r border-neutral-800 bg-[#09090b] shrink-0`}
       >
@@ -2407,13 +2436,13 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                   setWorkspaceTab(item.id);
                   setSidebarOpen(false);
                 }}
-                className={`flex min-h-[50px] items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-[14px] font-medium transition-colors cursor-pointer touch-manipulation ${
+                className={`flex min-h-[50px] sm:min-h-[52px] items-center gap-2.5 rounded-xl border px-3 py-2.5 text-[14px] font-medium transition-all cursor-pointer touch-manipulation active:scale-[0.98] ${
                   active
-                    ? "border-white/50 bg-white/15 text-white"
-                    : "border-white/10 bg-[#141417] text-white hover:border-white/25 hover:bg-white/[0.08]"
+                    ? "border-white/45 bg-white/[0.15] text-white shadow-[0_3px_12px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.14)]"
+                    : "border-white/12 bg-[#161619] text-white hover:border-white/25 hover:bg-white/[0.09]"
                 }`}
               >
-                <Icon className="h-5 w-5 text-white shrink-0" />
+                <Icon className="h-[22px] w-[22px] text-white shrink-0" />
                 <span className="truncate">{item.label}</span>
               </button>
             );
@@ -2421,7 +2450,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
         </div>
 
         {/* Clean Borderless Conversation List matching reference ChatGPT sidebar storage style */}
-        <div className="flex-1 overflow-y-auto px-2.5 py-2.5 space-y-0.5">
+        <div className="flex-1 min-h-0 aether-scroll-panel px-2.5 py-2.5 space-y-0.5">
           {activeConversationsList.length === 0 && archivedConversationsList.length === 0 ? (
             <p className="px-3.5 py-2.5 text-sm text-neutral-500">No conversations yet.</p>
           ) : (
@@ -2714,7 +2743,9 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                 </svg>
               </button>
               <h1 className="font-display text-sm sm:text-base font-semibold text-white truncate">
-                {workspaceTab === "ide"
+                {workspaceTab === "agent"
+                  ? "Coding Agent"
+                  : workspaceTab === "ide"
                   ? "MASTER IDE 1.0"
                   : workspaceTab === "intelligence"
                   ? "Intelligence Lab"
@@ -2723,7 +2754,13 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                   : workspaceTab === "acquisition"
                   ? "Open AI Acquisition"
                   : workspaceTab === "images"
-                  ? "Images & Creation Studio"
+                  ? "Images"
+                  : workspaceTab === "3d-studio"
+                  ? "3D Creation"
+                  : workspaceTab === "creation-studio"
+                  ? "Creation Studio"
+                  : workspaceTab === "providers"
+                  ? "Providers"
                   : workspaceTab === "library"
                   ? "Library"
                   : workspaceTab === "projects"
@@ -2756,13 +2793,59 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
             <ImagesStudio
               gallery={generatedGallery}
               onImageCreated={onSaveGeneratedImage}
+              onDeleteGalleryItem={onDeleteLibraryItem}
+              onOpenIntegrations={() => setWorkspaceTab("providers")}
+              onSendTo3D={(imgDataUrl) => {
+                setImageFor3D(imgDataUrl);
+                setWorkspaceTab("3d-studio");
+              }}
+              pendingIntent={pendingCreativeIntent}
+              onIntentConsumed={onConsumeCreativeIntent}
+            />
+          </Suspense>
+        )}
+
+        {workspaceTab === "3d-studio" && (
+          <Suspense fallback={<TabLoader />}>
+            <ThreeDCreationView
+              initialImageDataUrl={imageFor3D}
+              pendingIntent={pendingCreativeIntent}
+              onIntentConsumed={onConsumeCreativeIntent}
+              onOpenProviders={() => setWorkspaceTab("providers")}
+            />
+          </Suspense>
+        )}
+
+        {workspaceTab === "creation-studio" && (
+          <Suspense fallback={<TabLoader />}>
+            <CreationStudioView
+              initialCategory={studioInitialCategory}
+              gallery={generatedGallery}
+              onImageCreated={onSaveGeneratedImage}
+              onDeleteGalleryItem={onDeleteLibraryItem}
               onOpenIntegrations={() => setWorkspaceTab("integrations")}
+              onOpenProviders={() => setWorkspaceTab("providers")}
+              onOpenVoiceStudio={onOpenVoiceSettings}
               onOpenInIde={(projectId) => {
                 setIdeInitialProjectId(projectId);
                 setWorkspaceTab("ide");
               }}
+              onSendTo3D={(imgDataUrl) => {
+                setImageFor3D(imgDataUrl);
+                setWorkspaceTab("3d-studio");
+              }}
               pendingIntent={pendingCreativeIntent}
               onIntentConsumed={onConsumeCreativeIntent}
+            />
+          </Suspense>
+        )}
+
+        {workspaceTab === "providers" && (
+          <Suspense fallback={<TabLoader />}>
+            <CreativeProvidersView
+              onStatusChanged={() => {
+                onIntegrationsChanged();
+              }}
             />
           </Suspense>
         )}
@@ -2937,6 +3020,17 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
           </Suspense>
         )}
 
+        {workspaceTab === "agent" && (
+          <Suspense fallback={<TabLoader />}>
+            <AutonomousAgentView
+              onOpenInIde={(projectId) => {
+                setIdeInitialProjectId(projectId);
+                setWorkspaceTab("ide");
+              }}
+            />
+          </Suspense>
+        )}
+
         {workspaceTab === "cognitive" && (
           <Suspense fallback={<TabLoader />}>
             <CognitiveOsView
@@ -2963,22 +3057,35 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
         {workspaceTab === "more" && (
           <div
             data-testid="more-options-view"
-            className="flex flex-1 flex-col overflow-y-auto bg-black p-4 sm:p-8 text-neutral-100"
+            className="flex flex-1 min-h-0 flex-col aether-scroll-panel bg-black p-4 sm:p-8 text-neutral-100"
           >
-            <div className="mx-auto w-full max-w-3xl space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="mx-auto w-full max-w-3xl">
+              <div className="aether-auto-fit-grid">
                 {(
                   [
                     {
+                      id: "3d-studio" as const,
+                      label: "3D Creation",
+                      icon: Boxes,
+                    },
+                    {
+                      id: "creation-studio" as const,
+                      label: "Creation Studio",
+                      icon: Sparkles,
+                    },
+                    {
+                      id: "providers" as const,
+                      label: "Providers",
+                      icon: Cpu,
+                    },
+                    {
                       id: "integrations" as const,
                       label: "Plugins & APIs",
-                      desc: "Connect AI providers, developer tools, and read-only exchange APIs.",
                       icon: PluginsMenuIcon,
                     },
                     {
                       id: "models" as const,
                       label: "AI Models & Router",
-                      desc: "Switch routed providers, speed bias, and active model locks.",
                       icon: SlidersNodeMenuIcon,
                     },
                   ] as const
@@ -2988,19 +3095,20 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                     <button
                       key={opt.id}
                       type="button"
-                      onClick={() => setWorkspaceTab(opt.id)}
-                      className="flex items-start gap-3 rounded-2xl border border-neutral-800 bg-[#09090b] p-4 text-left hover:border-sky-500/50 hover:bg-[#0d111b] transition-colors cursor-pointer"
+                      data-testid={`more-card-${opt.id}`}
+                      onClick={() => {
+                        if (opt.id === "creation-studio") {
+                          setStudioInitialCategory("images");
+                        }
+                        setWorkspaceTab(opt.id);
+                      }}
+                      className="flex items-center gap-3.5 rounded-2xl border border-white/12 bg-[#0b0e14] p-4 text-left hover:border-sky-400/50 hover:bg-[#0e1420] transition-colors cursor-pointer"
                     >
                       <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-sky-500/30 bg-sky-500/10 text-sky-300 shrink-0">
                         <Icon className="h-5 w-5" />
                       </span>
-                      <div className="min-w-0">
-                        <div className="font-display text-sm font-semibold text-white">
-                          {opt.label}
-                        </div>
-                        <p className="mt-1 text-xs text-neutral-400 leading-relaxed">
-                          {opt.desc}
-                        </p>
+                      <div className="min-w-0 font-display text-sm sm:text-[15px] font-semibold text-white truncate">
+                        {opt.label}
                       </div>
                     </button>
                   );
@@ -3103,7 +3211,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                   });
                 }}
                 style={{ WebkitOverflowScrolling: "touch", overflowAnchor: "auto" }}
-                className={`h-full w-full min-w-0 overflow-y-auto overflow-x-hidden overscroll-contain touch-pan-y px-3.5 py-5 space-y-6 bg-black ${
+                className={`h-full w-full min-w-0 aether-scroll-panel px-3.5 py-5 space-y-6 bg-black ${
                   isFullScreen ? "sm:px-10" : "sm:px-8"
                 }`}
               >
@@ -3507,404 +3615,551 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                 )}
 
                 <div className="flex w-full items-end">
-                  <div
-                    className={`relative flex flex-1 min-w-0 flex-wrap items-end rounded-[26px] border border-white/10 bg-[#212124] px-3 py-2 focus-within:border-white/25 transition-[border-color,box-shadow] duration-150 shadow-[0_8px_28px_rgba(0,0,0,0.65)] ${
-                      isComposerMultiline || deepThinking || effectiveWebSearch || imageGenMode
-                        ? "gap-x-0 gap-y-1.5 pt-2.5 pb-2"
-                        : "gap-x-1.5 gap-y-0"
-                    }`}
-                  >
-                    {/* Active Selected Tool Chips inside the chat input area (no duplicates) */}
-                    {(deepThinking || effectiveWebSearch || imageGenMode) && (
+                  {(() => {
+                    const hasActiveTool =
+                      deepThinking || effectiveWebSearch || imageGenMode;
+                    const useStacked = isComposerMultiline || hasActiveTool;
+                    return (
                       <div
-                        data-testid="active-tools-bar"
-                        className="order-0 basis-full flex flex-wrap items-center gap-1.5 px-1 pb-0.5"
-                      >
-                        {deepThinking && (
-                          <span
-                            data-testid="active-tool-thinking"
-                            className="inline-flex items-center gap-1.5 rounded-full border border-[#2b5ea8]/70 bg-[#163a70] px-2.5 py-1 text-[12.5px] font-medium text-white shadow-sm whitespace-nowrap shrink-0 transition-colors"
-                          >
-                            <ThinkGaugeMenuIcon className="h-3.5 w-3.5 text-white shrink-0" />
-                            <span>@ Thinking</span>
-                            <button
-                              type="button"
-                              onClick={() => setDeepThinking(false)}
-                              aria-label="Turn off Deep Thinking"
-                              className="ml-0.5 flex h-4 w-4 items-center justify-center rounded-full text-white/80 hover:bg-white/15 hover:text-white transition-colors cursor-pointer touch-manipulation"
-                            >
-                              <X className="h-3 w-3" />
-                            </button>
-                          </span>
-                        )}
-                        {effectiveWebSearch && (
-                          <span
-                            data-testid="active-tool-web-search"
-                            className="inline-flex items-center gap-1.5 rounded-full border border-[#2b5ea8]/70 bg-[#163a70] px-2.5 py-1 text-[12.5px] font-medium text-white shadow-sm whitespace-nowrap shrink-0 transition-colors"
-                          >
-                            <GlobeMenuIcon className="h-3.5 w-3.5 text-white shrink-0" />
-                            <span>@ Web Search</span>
-                            <button
-                              type="button"
-                              onClick={() => onToggleWebSearch?.(false)}
-                              aria-label="Turn off Web Search"
-                              className="ml-0.5 flex h-4 w-4 items-center justify-center rounded-full text-white/80 hover:bg-white/15 hover:text-white transition-colors cursor-pointer touch-manipulation"
-                            >
-                              <X className="h-3 w-3" />
-                            </button>
-                          </span>
-                        )}
-                        {imageGenMode && (
-                          <span
-                            data-testid="active-tool-image"
-                            className="inline-flex items-center gap-1.5 rounded-full border border-[#2b5ea8]/70 bg-[#163a70] px-2.5 py-1 text-[12.5px] font-medium text-white shadow-sm whitespace-nowrap shrink-0 transition-colors"
-                          >
-                            <GenerateImageMenuIcon className="h-3.5 w-3.5 text-white shrink-0" />
-                            <span>@ Image</span>
-                            <button
-                              type="button"
-                              onClick={() => setImageGenMode(false)}
-                              aria-label="Turn off Image Generation mode"
-                              className="ml-0.5 flex h-4 w-4 items-center justify-center rounded-full text-white/80 hover:bg-white/15 hover:text-white transition-colors cursor-pointer touch-manipulation"
-                            >
-                              <X className="h-3 w-3" />
-                            </button>
-                          </span>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Subtle top fade mask when scrolling inside a long message */}
-                    {composerScrolledTop && isComposerMultiline && (
-                      <div
-                        aria-hidden="true"
-                        className="pointer-events-none absolute left-3 right-3 top-2.5 z-10 h-6 rounded-t-[20px] bg-gradient-to-b from-[#212124] via-[#212124]/80 to-transparent"
-                      />
-                    )}
-
-                    {/* Single persistent Message Input (never unmounts, so Android keyboard & caret stay intact) */}
-                    <textarea
-                      ref={composerRef}
-                      rows={1}
-                      value={input}
-                      onChange={(e) => setInput(e.target.value)}
-                      onScroll={(e) => {
-                        const scrolled = e.currentTarget.scrollTop > 4;
-                        setComposerScrolledTop((prev) => (prev === scrolled ? prev : scrolled));
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && !e.shiftKey) {
-                          e.preventDefault();
-                          submitMessage();
-                        }
-                      }}
-                      placeholder={
-                        imageGenMode ? "Describe the image to generate..." : "Ask Anything"
-                      }
-                      aria-label={
-                        imageGenMode ? "Describe the image to generate" : "Ask Anything"
-                      }
-                      className={`min-w-0 resize-none overflow-y-auto overscroll-contain break-words whitespace-pre-wrap bg-transparent text-[15px] leading-6 text-white placeholder:text-neutral-400 focus:outline-none ${
-                        isComposerMultiline
-                          ? "order-1 basis-full w-full px-1.5 py-1.5 min-h-[54px] max-h-[220px]"
-                          : "order-2 flex-1 px-1 py-2.5 min-h-[44px] max-h-[220px]"
-                      }`}
-                    />
-
-                  {/* Plus (+) Menu */}
-                  <div
-                    ref={plusMenuRef}
-                    className={`relative shrink-0 ${
-                      isComposerMultiline ? "order-2 flex-1 pt-1" : "order-1"
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setPlusOpen((v) => !v)}
-                      aria-label="Open attachments and tools menu"
-                      aria-expanded={plusOpen}
-                      className={`flex h-10 w-10 items-center justify-center rounded-full text-white active:scale-[0.96] transition-all cursor-pointer touch-manipulation ${
-                        plusOpen
-                          ? "bg-[#3a3a40]"
-                          : "bg-[#2e2e33] hover:bg-[#3a3a40]"
-                      }`}
-                    >
-                      <Plus
-                        className={`h-5 w-5 transition-transform duration-150 ${
-                          plusOpen ? "rotate-45" : ""
+                        className={`relative flex flex-1 min-w-0 flex-wrap items-end rounded-[26px] border border-white/12 bg-[#212124] px-2.5 focus-within:border-white/28 transition-[border-color,box-shadow] duration-150 shadow-[0_8px_28px_rgba(0,0,0,0.65)] ${
+                          useStacked
+                            ? "gap-x-0 gap-y-1.5 pt-2.5 pb-2 px-3"
+                            : "gap-x-1 gap-y-0 py-1.5"
                         }`}
-                      />
-                    </button>
-
-                    {plusOpen && (
-                      <div
-                        data-testid="plus-menu-popover"
-                        style={{ WebkitOverflowScrolling: "touch" }}
-                        className="aether-menu-enter no-scrollbar absolute bottom-14 left-0 z-30 w-[268px] sm:w-[280px] max-h-[324px] sm:max-h-[344px] overflow-y-auto overscroll-contain touch-pan-y scroll-smooth rounded-[26px] border border-white/10 bg-[#242428] p-2 shadow-[0_18px_50px_rgba(0,0,0,0.75)]"
                       >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPlusOpen(false);
-                            requestExplicitPermission("camera", () =>
-                              setCameraOpen(true)
+                        {/* Active Selected Tool Chips inside the chat input area (clean white/monochrome) */}
+                        {hasActiveTool && (
+                          <div
+                            data-testid="active-tools-bar"
+                            className="order-0 basis-full flex flex-wrap items-center gap-1.5 px-1 pb-0.5"
+                          >
+                            {deepThinking && (
+                              <span
+                                data-testid="active-tool-thinking"
+                                className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-white/[0.13] pl-2.5 pr-1.5 py-1 text-[13px] font-medium text-white shadow-[0_2px_10px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.16)] whitespace-nowrap shrink-0 transition-colors hover:bg-white/[0.17]"
+                              >
+                                <ThinkGaugeMenuIcon className="h-4 w-4 text-white shrink-0" />
+                                <span>Thinking</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setDeepThinking(false)}
+                                  aria-label="Turn off Deep Thinking"
+                                  className="ml-0.5 flex h-[18px] w-[18px] items-center justify-center rounded-full bg-white/10 text-white/90 hover:bg-white/25 hover:text-white transition-colors cursor-pointer touch-manipulation"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              </span>
+                            )}
+                            {effectiveWebSearch && (
+                              <span
+                                data-testid="active-tool-web-search"
+                                className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-white/[0.13] pl-2.5 pr-1.5 py-1 text-[13px] font-medium text-white shadow-[0_2px_10px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.16)] whitespace-nowrap shrink-0 transition-colors hover:bg-white/[0.17]"
+                              >
+                                <GlobeMenuIcon className="h-4 w-4 text-white shrink-0" />
+                                <span>Web Search</span>
+                                <button
+                                  type="button"
+                                  onClick={() => onToggleWebSearch?.(false)}
+                                  aria-label="Turn off Web Search"
+                                  className="ml-0.5 flex h-[18px] w-[18px] items-center justify-center rounded-full bg-white/10 text-white/90 hover:bg-white/25 hover:text-white transition-colors cursor-pointer touch-manipulation"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              </span>
+                            )}
+                            {imageGenMode && (
+                              <span
+                                data-testid="active-tool-image"
+                                className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-white/[0.13] pl-2.5 pr-1.5 py-1 text-[13px] font-medium text-white shadow-[0_2px_10px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.16)] whitespace-nowrap shrink-0 transition-colors hover:bg-white/[0.17]"
+                              >
+                                <GenerateImageMenuIcon className="h-4 w-4 text-white shrink-0" />
+                                <span>Image</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setImageGenMode(false)}
+                                  aria-label="Turn off Image Generation mode"
+                                  className="ml-0.5 flex h-[18px] w-[18px] items-center justify-center rounded-full bg-white/10 text-white/90 hover:bg-white/25 hover:text-white transition-colors cursor-pointer touch-manipulation"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Subtle top fade mask when scrolling inside a long message */}
+                        {composerScrolledTop && useStacked && (
+                          <div
+                            aria-hidden="true"
+                            className="pointer-events-none absolute left-3 right-3 top-2.5 z-10 h-6 rounded-t-[20px] bg-gradient-to-b from-[#212124] via-[#212124]/80 to-transparent"
+                          />
+                        )}
+
+                        {/* Single persistent Message Input (never unmounts, so Android keyboard & caret stay intact) */}
+                        <textarea
+                          ref={composerRef}
+                          rows={1}
+                          value={input}
+                          onChange={(e) => setInput(e.target.value)}
+                          onScroll={(e) => {
+                            const scrolled = e.currentTarget.scrollTop > 4;
+                            setComposerScrolledTop((prev) =>
+                              prev === scrolled ? prev : scrolled
                             );
                           }}
-                          className="flex w-full min-h-[58px] items-center gap-3.5 rounded-[18px] px-2.5 py-2 text-[15.5px] font-medium text-white hover:bg-white/10 active:bg-white/15 transition-colors cursor-pointer touch-manipulation"
-                        >
-                          <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#35353a]">
-                            <CameraMenuIcon className="h-[26px] w-[26px] text-white" />
-                          </span>
-                          <span className="truncate">Camera</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPlusOpen(false);
-                            requestExplicitPermission("files", () =>
-                              photoInputRef.current?.click()
-                            );
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && !e.shiftKey) {
+                              e.preventDefault();
+                              submitMessage();
+                            }
                           }}
-                          className="flex w-full min-h-[58px] items-center gap-3.5 rounded-[18px] px-2.5 py-2 text-[15.5px] font-medium text-white hover:bg-white/10 active:bg-white/15 transition-colors cursor-pointer touch-manipulation"
-                        >
-                          <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#35353a]">
-                            <PhotosMenuIcon className="h-[26px] w-[26px] text-white" />
-                          </span>
-                          <span className="truncate">Photo Gallery</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPlusOpen(false);
-                            requestExplicitPermission("files", () =>
-                              fileInputRef.current?.click()
-                            );
-                          }}
-                          className="flex w-full min-h-[58px] items-center gap-3.5 rounded-[18px] px-2.5 py-2 text-[15.5px] font-medium text-white hover:bg-white/10 active:bg-white/15 transition-colors cursor-pointer touch-manipulation"
-                        >
-                          <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#35353a]">
-                            <FilesMenuIcon className="h-[26px] w-[26px] text-white" />
-                          </span>
-                          <span className="truncate">File / Media Upload</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPlusOpen(false);
-                            requestExplicitPermission("screen", () => {
-                              void handleCaptureScreen();
-                            });
-                          }}
-                          className="flex w-full min-h-[58px] items-center gap-3.5 rounded-[18px] px-2.5 py-2 text-[15.5px] font-medium text-white hover:bg-white/10 active:bg-white/15 transition-colors cursor-pointer touch-manipulation"
-                        >
-                          <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#35353a]">
-                            <ScreenNodeMenuIcon className="h-[26px] w-[26px] text-white" />
-                          </span>
-                          <span className="truncate">Screen Capture</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setImageGenMode((prev) => {
-                              const next = !prev;
-                              if (next) setDeepThinking(false);
-                              return next;
-                            });
-                            setPlusOpen(false);
-                            composerRef.current?.focus();
-                          }}
-                          aria-pressed={imageGenMode}
-                          className={`flex w-full min-h-[58px] items-center justify-between gap-2 rounded-[18px] px-2.5 py-2 text-[15.5px] font-medium transition-colors cursor-pointer touch-manipulation ${
+                          placeholder={
                             imageGenMode
-                              ? "border border-[#2b5ea8]/70 bg-[#163a70] text-white hover:bg-[#1b4687]"
-                              : "border border-transparent text-white hover:bg-white/10 active:bg-white/15"
+                              ? "Describe the image to generate..."
+                              : "Ask Anything"
+                          }
+                          aria-label={
+                            imageGenMode
+                              ? "Describe the image to generate"
+                              : "Ask Anything"
+                          }
+                          className={`min-w-0 resize-none overflow-y-auto overscroll-contain break-words whitespace-pre-wrap bg-transparent text-[15px] leading-6 text-white placeholder:text-neutral-400 focus:outline-none ${
+                            useStacked
+                              ? "order-1 basis-full w-full px-1.5 py-1.5 min-h-[44px] max-h-[220px]"
+                              : "order-2 flex-1 pl-1.5 pr-0 py-2.5 min-h-[44px] max-h-[220px]"
+                          }`}
+                        />
+
+                        {/* Plus (+) Menu */}
+                        <div
+                          ref={plusMenuRef}
+                          className={`relative shrink-0 ${
+                            useStacked ? "order-2 flex-1 pt-1" : "order-1 pb-0.5"
                           }`}
                         >
-                          <span className="flex min-w-0 items-center gap-3.5">
-                            <span
-                              className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full transition-colors ${
-                                imageGenMode ? "bg-[#1e4d91]" : "bg-[#35353a]"
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPlusOpen((v) => {
+                                const next = !v;
+                                if (!next) setPlusSubmenu("root");
+                                return next;
+                              })
+                            }
+                            aria-label="Open attachments and tools menu"
+                            aria-expanded={plusOpen}
+                            className={`flex h-10 w-10 items-center justify-center rounded-full text-white active:scale-[0.96] transition-all cursor-pointer touch-manipulation ${
+                              plusOpen
+                                ? "bg-[#3a3a40]"
+                                : "bg-[#2e2e33] hover:bg-[#3a3a40]"
+                            }`}
+                          >
+                            <Plus
+                              className={`h-5 w-5 transition-transform duration-150 ${
+                                plusOpen ? "rotate-45" : ""
                               }`}
+                            />
+                          </button>
+
+                          {plusOpen && (
+                            <div
+                              data-testid="plus-menu-popover"
+                              className="aether-menu-enter no-scrollbar aether-scroll-panel absolute bottom-14 left-0 z-30 w-[264px] sm:w-[276px] max-h-[min(60dvh,420px)] rounded-[22px] border border-white/12 bg-[#16181f]/98 backdrop-blur-xl p-1.5 shadow-[0_18px_50px_rgba(0,0,0,0.82)] space-y-0.5"
                             >
-                              <GenerateImageMenuIcon className="h-[26px] w-[26px] text-white" />
-                            </span>
-                            <span className="truncate">Generate Image</span>
-                          </span>
-                          {imageGenMode && (
-                            <span className="shrink-0 pr-1 text-[12px] font-semibold text-white">
-                              ON
-                            </span>
+                              {plusSubmenu === "creation-studio" ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => setPlusSubmenu("root")}
+                                    className="flex w-full min-h-[42px] items-center gap-2.5 rounded-[14px] px-2.5 py-1.5 text-[13px] font-medium text-sky-200/90 hover:bg-white/10 hover:text-white transition-colors cursor-pointer touch-manipulation"
+                                  >
+                                    <ArrowLeft className="h-4 w-4 shrink-0" />
+                                    <span>Back</span>
+                                  </button>
+                                  {(
+                                    [
+                                      { id: "images", label: "Images", icon: ImageIcon },
+                                      { id: "3d", label: "3D Models", icon: Boxes },
+                                      { id: "audio", label: "Audio & Voice", icon: Music },
+                                      { id: "apps", label: "Apps & Websites", icon: Globe },
+                                      { id: "games", label: "Games", icon: Sparkles },
+                                      { id: "designs", label: "Designs & Graphics", icon: Code2 },
+                                    ] as const
+                                  ).map((cat) => {
+                                    const CatIcon = cat.icon;
+                                    return (
+                                      <button
+                                        key={cat.id}
+                                        type="button"
+                                        data-testid={`plus-studio-${cat.id}`}
+                                        onClick={() => {
+                                          setStudioInitialCategory(cat.id);
+                                          setWorkspaceTab("creation-studio");
+                                          setPlusSubmenu("root");
+                                          setPlusOpen(false);
+                                        }}
+                                        className="flex w-full min-h-[46px] items-center gap-3 rounded-[15px] px-2.5 py-1.5 text-[14px] font-medium text-white hover:bg-white/10 active:bg-white/15 transition-colors cursor-pointer touch-manipulation"
+                                      >
+                                        <span className="flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-full bg-[#35353a]">
+                                          <CatIcon className="h-[19px] w-[19px] text-white" />
+                                        </span>
+                                        <span className="truncate">{cat.label}</span>
+                                      </button>
+                                    );
+                                  })}
+                                </>
+                              ) : (
+                              <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPlusOpen(false);
+                                  requestExplicitPermission("camera", () =>
+                                    setCameraOpen(true)
+                                  );
+                                }}
+                                className="flex w-full min-h-[48px] sm:min-h-[50px] items-center gap-3 rounded-[15px] px-2.5 py-1.5 text-[14.5px] font-medium text-white hover:bg-white/10 active:bg-white/15 transition-colors cursor-pointer touch-manipulation"
+                              >
+                                <span className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full bg-[#35353a]">
+                                  <CameraMenuIcon className="h-[21px] w-[21px] text-white" />
+                                </span>
+                                <span className="truncate">Camera</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPlusOpen(false);
+                                  requestExplicitPermission("files", () =>
+                                    photoInputRef.current?.click()
+                                  );
+                                }}
+                                className="flex w-full min-h-[48px] sm:min-h-[50px] items-center gap-3 rounded-[15px] px-2.5 py-1.5 text-[14.5px] font-medium text-white hover:bg-white/10 active:bg-white/15 transition-colors cursor-pointer touch-manipulation"
+                              >
+                                <span className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full bg-[#35353a]">
+                                  <PhotosMenuIcon className="h-[21px] w-[21px] text-white" />
+                                </span>
+                                <span className="truncate">Photo Gallery</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPlusOpen(false);
+                                  requestExplicitPermission("files", () =>
+                                    fileInputRef.current?.click()
+                                  );
+                                }}
+                                className="flex w-full min-h-[48px] sm:min-h-[50px] items-center gap-3 rounded-[15px] px-2.5 py-1.5 text-[14.5px] font-medium text-white hover:bg-white/10 active:bg-white/15 transition-colors cursor-pointer touch-manipulation"
+                              >
+                                <span className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full bg-[#35353a]">
+                                  <FilesMenuIcon className="h-[21px] w-[21px] text-white" />
+                                </span>
+                                <span className="truncate">
+                                  File / Media Upload
+                                </span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPlusOpen(false);
+                                  requestExplicitPermission("screen", () => {
+                                    void handleCaptureScreen();
+                                  });
+                                }}
+                                className="flex w-full min-h-[48px] sm:min-h-[50px] items-center gap-3 rounded-[15px] px-2.5 py-1.5 text-[14.5px] font-medium text-white hover:bg-white/10 active:bg-white/15 transition-colors cursor-pointer touch-manipulation"
+                              >
+                                <span className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full bg-[#35353a]">
+                                  <ScreenNodeMenuIcon className="h-[21px] w-[21px] text-white" />
+                                </span>
+                                <span className="truncate">Screen Capture</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setImageGenMode((prev) => {
+                                    const next = !prev;
+                                    if (next) setDeepThinking(false);
+                                    return next;
+                                  });
+                                  setPlusOpen(false);
+                                  composerRef.current?.focus();
+                                }}
+                                aria-pressed={imageGenMode}
+                                className={`flex w-full min-h-[48px] sm:min-h-[50px] items-center justify-between gap-2 rounded-[15px] px-2.5 py-1.5 text-[14.5px] font-medium transition-colors cursor-pointer touch-manipulation ${
+                                  imageGenMode
+                                    ? "border border-white/25 bg-white/[0.12] text-white hover:bg-white/[0.17]"
+                                    : "border border-transparent text-white hover:bg-white/10 active:bg-white/15"
+                                }`}
+                              >
+                                <span className="flex min-w-0 items-center gap-3">
+                                  <span
+                                    className={`flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full transition-colors ${
+                                      imageGenMode
+                                        ? "bg-white text-black shadow-[0_2px_10px_rgba(255,255,255,0.2)]"
+                                        : "bg-[#35353a] text-white"
+                                    }`}
+                                  >
+                                    <GenerateImageMenuIcon
+                                      className={`h-[21px] w-[21px] ${
+                                        imageGenMode
+                                          ? "text-black"
+                                          : "text-white"
+                                      }`}
+                                    />
+                                  </span>
+                                  <span className="truncate">
+                                    Generate Image
+                                  </span>
+                                </span>
+                                {imageGenMode && (
+                                  <span className="shrink-0 pr-1 text-[11.5px] font-semibold text-white">
+                                    ON
+                                  </span>
+                                )}
+                              </button>
+
+                              <button
+                                type="button"
+                                data-testid="plus-creation-studio-btn"
+                                onClick={() => setPlusSubmenu("creation-studio")}
+                                className="flex w-full min-h-[48px] sm:min-h-[50px] items-center justify-between gap-2 rounded-[15px] px-2.5 py-1.5 text-[14.5px] font-medium text-white hover:bg-white/10 active:bg-white/15 transition-colors cursor-pointer touch-manipulation"
+                              >
+                                <span className="flex min-w-0 items-center gap-3">
+                                  <span className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full bg-[#242a38]">
+                                    <Sparkles className="h-[19px] w-[19px] text-sky-300" />
+                                  </span>
+                                  <span className="truncate">Creation Studio</span>
+                                </span>
+                                <ChevronRight className="h-4 w-4 text-neutral-400 shrink-0 mr-1" />
+                              </button>
+
+                              <button
+                                type="button"
+                                data-testid="plus-3d-creation-btn"
+                                onClick={() => {
+                                  setPlusSubmenu("root");
+                                  setPlusOpen(false);
+                                  setWorkspaceTab("3d-studio");
+                                }}
+                                className="flex w-full min-h-[48px] sm:min-h-[50px] items-center gap-3 rounded-[15px] px-2.5 py-1.5 text-[14.5px] font-medium text-white hover:bg-white/10 active:bg-white/15 transition-colors cursor-pointer touch-manipulation"
+                              >
+                                <span className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full bg-[#242a38]">
+                                  <Boxes className="h-[19px] w-[19px] text-sky-300" />
+                                </span>
+                                <span className="truncate">3D Creation</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                data-testid="plus-agent-btn"
+                                onClick={() => {
+                                  setPlusSubmenu("root");
+                                  setPlusOpen(false);
+                                  setWorkspaceTab("agent");
+                                }}
+                                className="flex w-full min-h-[48px] sm:min-h-[50px] items-center justify-between gap-2 rounded-[15px] px-2.5 py-1.5 text-[14.5px] font-medium text-sky-50 hover:bg-sky-500/15 active:bg-sky-500/20 transition-colors cursor-pointer touch-manipulation"
+                              >
+                                <span className="flex min-w-0 items-center gap-3">
+                                  <span className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full bg-[#061d3a] ring-1 ring-sky-400/35">
+                                    <AgentCoreIcon className="h-[24px] w-[24px]" animated={false} />
+                                  </span>
+                                  <span className="truncate">Coding Agent</span>
+                                </span>
+                                <span className="shrink-0 pr-1 text-[10.5px] font-medium text-sky-300/90">
+                                  Agent
+                                </span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDeepThinking((prev) => {
+                                    const next = !prev;
+                                    if (next) setImageGenMode(false);
+                                    return next;
+                                  });
+                                  setPlusOpen(false);
+                                  composerRef.current?.focus();
+                                }}
+                                aria-pressed={deepThinking}
+                                className={`flex w-full min-h-[48px] sm:min-h-[50px] items-center justify-between gap-2 rounded-[15px] px-2.5 py-1.5 text-[14.5px] font-medium transition-colors cursor-pointer touch-manipulation ${
+                                  deepThinking
+                                    ? "border border-white/25 bg-white/[0.12] text-white hover:bg-white/[0.17]"
+                                    : "border border-transparent text-white hover:bg-white/10 active:bg-white/15"
+                                }`}
+                              >
+                                <span className="flex min-w-0 items-center gap-3">
+                                  <span
+                                    className={`flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full transition-colors ${
+                                      deepThinking
+                                        ? "bg-white text-black shadow-[0_2px_10px_rgba(255,255,255,0.2)]"
+                                        : "bg-[#35353a] text-white"
+                                    }`}
+                                  >
+                                    <ThinkGaugeMenuIcon
+                                      className={`h-[21px] w-[21px] ${
+                                        deepThinking
+                                          ? "text-black"
+                                          : "text-white"
+                                      }`}
+                                    />
+                                  </span>
+                                  <span className="truncate">
+                                    Deep Thinking
+                                  </span>
+                                </span>
+                                <span
+                                  className={`shrink-0 pr-1 text-[11.5px] font-semibold ${
+                                    deepThinking
+                                      ? "text-white"
+                                      : "text-neutral-400"
+                                  }`}
+                                >
+                                  {deepThinking ? "ON" : "OFF"}
+                                </span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (isOfflineMode) return;
+                                  const next = !webSearchEnabled;
+                                  if (next) setImageGenMode(false);
+                                  onToggleWebSearch?.(next);
+                                  setPlusOpen(false);
+                                  composerRef.current?.focus();
+                                }}
+                                disabled={isOfflineMode}
+                                aria-label="Toggle Web Search"
+                                aria-pressed={effectiveWebSearch}
+                                className={`mt-1 flex w-full min-h-[48px] sm:min-h-[50px] items-center justify-between gap-2 rounded-[15px] px-2.5 py-1.5 text-[14.5px] font-medium disabled:opacity-60 transition-colors cursor-pointer touch-manipulation ${
+                                  effectiveWebSearch
+                                    ? "border border-white/25 bg-white/[0.12] text-white hover:bg-white/[0.17]"
+                                    : "border border-transparent text-white hover:bg-white/10 active:bg-white/15"
+                                }`}
+                              >
+                                <span className="flex min-w-0 items-center gap-3">
+                                  <span
+                                    className={`flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full transition-colors ${
+                                      effectiveWebSearch
+                                        ? "bg-white text-black shadow-[0_2px_10px_rgba(255,255,255,0.2)]"
+                                        : "bg-[#35353a] text-white"
+                                    }`}
+                                  >
+                                    <GlobeMenuIcon
+                                      className={`h-[21px] w-[21px] ${
+                                        effectiveWebSearch
+                                          ? "text-black"
+                                          : "text-white"
+                                      }`}
+                                    />
+                                  </span>
+                                  <span className="truncate">Web Search</span>
+                                </span>
+                                <span
+                                  className={`shrink-0 pr-1 text-[11.5px] font-semibold ${
+                                    isOfflineMode
+                                      ? "text-amber-400"
+                                      : effectiveWebSearch
+                                      ? "text-white"
+                                      : "text-neutral-400"
+                                  }`}
+                                >
+                                  {isOfflineMode
+                                    ? "OFF (Offline)"
+                                    : effectiveWebSearch
+                                    ? "ON"
+                                    : "OFF"}
+                                </span>
+                              </button>
+                              </>
+                              )}
+                            </div>
                           )}
-                        </button>
+                        </div>
 
-                        <div className="my-2 border-t border-white/10" />
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDeepThinking((prev) => {
-                              const next = !prev;
-                              if (next) setImageGenMode(false);
-                              return next;
-                            });
-                            setPlusOpen(false);
-                            composerRef.current?.focus();
-                          }}
-                          aria-pressed={deepThinking}
-                          className={`flex w-full min-h-[58px] items-center justify-between gap-2 rounded-[18px] px-2.5 py-2 text-[15.5px] font-medium transition-colors cursor-pointer touch-manipulation ${
-                            deepThinking
-                              ? "border border-[#2b5ea8]/70 bg-[#163a70] text-white hover:bg-[#1b4687]"
-                              : "border border-transparent text-white hover:bg-white/10 active:bg-white/15"
+                        {/* Right Action Buttons: Mic, Send/Voice */}
+                        <div
+                          className={`order-3 flex items-center gap-1 shrink-0 ${
+                            useStacked ? "pt-1" : "pb-0.5"
                           }`}
                         >
-                          <span className="flex min-w-0 items-center gap-3.5">
-                            <span
-                              className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full transition-colors ${
-                                deepThinking ? "bg-[#1e4d91]" : "bg-[#35353a]"
-                              }`}
-                            >
-                              <ThinkGaugeMenuIcon className="h-[26px] w-[26px] text-white" />
-                            </span>
-                            <span className="truncate">Deep Thinking</span>
-                          </span>
-                          <span
-                            className={`shrink-0 pr-1 text-[12px] font-semibold ${
-                              deepThinking ? "text-white" : "text-neutral-400"
+                          {/* Microphone Inside Input Box */}
+                          <button
+                            type="button"
+                            onClick={toggleMicrophone}
+                            aria-label={
+                              recording ? "Stop voice input" : "Microphone input"
+                            }
+                            title={recording ? "Stop listening" : "Voice input"}
+                            className={`flex h-9 w-9 items-center justify-center rounded-full transition-all active:scale-[0.95] shrink-0 cursor-pointer touch-manipulation ${
+                              recording
+                                ? "bg-white text-black animate-pulse"
+                                : "text-white hover:bg-white/10"
                             }`}
                           >
-                            {deepThinking ? "ON" : "OFF"}
-                          </span>
-                        </button>
+                            {recording ? (
+                              <MicOff className="h-[19px] w-[19px]" />
+                            ) : (
+                              <Mic className="h-[19px] w-[19px]" />
+                            )}
+                          </button>
 
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (isOfflineMode) return;
-                            const next = !webSearchEnabled;
-                            if (next) setImageGenMode(false);
-                            onToggleWebSearch?.(next);
-                            setPlusOpen(false);
-                            composerRef.current?.focus();
-                          }}
-                          disabled={isOfflineMode}
-                          aria-label="Toggle Web Search"
-                          aria-pressed={effectiveWebSearch}
-                          className={`mt-1 flex w-full min-h-[58px] items-center justify-between gap-2 rounded-[18px] px-2.5 py-2 text-[15.5px] font-medium disabled:opacity-60 transition-colors cursor-pointer touch-manipulation ${
-                            effectiveWebSearch
-                              ? "border border-[#2b5ea8]/70 bg-[#163a70] text-white hover:bg-[#1b4687]"
-                              : "border border-transparent text-white hover:bg-white/10 active:bg-white/15"
-                          }`}
-                        >
-                          <span className="flex min-w-0 items-center gap-3.5">
-                            <span
-                              className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full transition-colors ${
-                                effectiveWebSearch
-                                  ? "bg-[#1e4d91]"
-                                  : "bg-[#35353a]"
+                          {/* Primary Action Circle: Stop when streaming, White Send when ready, Clean White AudioLines Voice Mode when idle */}
+                          {isStreaming ? (
+                            <button
+                              type="button"
+                              onClick={onStopStreaming}
+                              aria-label="Stop response"
+                              className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-black hover:bg-neutral-200 active:scale-[0.95] transition-all shrink-0 cursor-pointer touch-manipulation"
+                            >
+                              <Square className="h-4 w-4 fill-current" />
+                            </button>
+                          ) : input.trim() ||
+                            attachments.some(
+                              (a) => a.uploadStatus !== "error"
+                            ) ? (
+                            <button
+                              type="button"
+                              onClick={submitMessage}
+                              disabled={attachments.some(
+                                (a) => a.uploadStatus === "reading"
+                              )}
+                              aria-label="Send message"
+                              className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-black hover:bg-neutral-200 active:scale-[0.95] disabled:opacity-40 disabled:cursor-not-allowed transition-all shrink-0 cursor-pointer touch-manipulation"
+                            >
+                              <ArrowUp className="h-[19px] w-[19px] stroke-[2.5]" />
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={toggleVoiceConversation}
+                              aria-label={
+                                voiceConversationMode
+                                  ? "Stop voice conversation"
+                                  : "Start voice conversation"
+                              }
+                              title={
+                                voiceConversationMode
+                                  ? "Stop voice conversation"
+                                  : "Voice conversation mode"
+                              }
+                              className={`flex h-10 w-10 items-center justify-center rounded-full transition-all active:scale-[0.95] shrink-0 cursor-pointer touch-manipulation ${
+                                voiceConversationMode
+                                  ? "bg-white text-black ring-2 ring-white/50 animate-pulse"
+                                  : "bg-white text-black hover:bg-neutral-200"
                               }`}
                             >
-                              <GlobeMenuIcon className="h-[26px] w-[26px] text-white" />
-                            </span>
-                            <span className="truncate">Web Search</span>
-                          </span>
-                          <span
-                            className={`shrink-0 pr-1 text-[12px] font-semibold ${
-                              isOfflineMode
-                                ? "text-amber-400"
-                                : effectiveWebSearch
-                                ? "text-white"
-                                : "text-neutral-400"
-                            }`}
-                          >
-                            {isOfflineMode
-                              ? "OFF (Offline)"
-                              : effectiveWebSearch
-                              ? "ON"
-                              : "OFF"}
-                          </span>
-                        </button>
+                              <AudioLines className="h-[19px] w-[19px] stroke-[2.2]" />
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    )}
-                  </div>
-
-                  {/* Right Action Buttons: Mic, Send/Voice */}
-                  <div
-                    className={`order-3 flex items-center gap-1.5 shrink-0 ${
-                      isComposerMultiline ? "pt-1" : ""
-                    }`}
-                  >
-
-                  {/* Microphone Inside Input Box */}
-                  <button
-                    type="button"
-                    onClick={toggleMicrophone}
-                    aria-label={recording ? "Stop voice input" : "Microphone input"}
-                    title={recording ? "Stop listening" : "Voice input"}
-                    className={`flex h-10 w-10 items-center justify-center rounded-full transition-all active:scale-[0.95] shrink-0 cursor-pointer touch-manipulation ${
-                      recording
-                        ? "bg-white text-black animate-pulse"
-                        : "text-white hover:bg-white/10"
-                    }`}
-                  >
-                    {recording ? (
-                      <MicOff className="h-[19px] w-[19px]" />
-                    ) : (
-                      <Mic className="h-[19px] w-[19px]" />
-                    )}
-                  </button>
-
-                  {/* Primary Action Circle: Stop when streaming, White Send when ready, Clean White AudioLines Voice Mode when idle */}
-                  {isStreaming ? (
-                    <button
-                      type="button"
-                      onClick={onStopStreaming}
-                      aria-label="Stop response"
-                      className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-black hover:bg-neutral-200 active:scale-[0.95] transition-all shrink-0 cursor-pointer touch-manipulation"
-                    >
-                      <Square className="h-4 w-4 fill-current" />
-                    </button>
-                  ) : input.trim() ||
-                    attachments.some((a) => a.uploadStatus !== "error") ? (
-                    <button
-                      type="button"
-                      onClick={submitMessage}
-                      disabled={attachments.some(
-                        (a) => a.uploadStatus === "reading"
-                      )}
-                      aria-label="Send message"
-                      className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-black hover:bg-neutral-200 active:scale-[0.95] disabled:opacity-40 disabled:cursor-not-allowed transition-all shrink-0 cursor-pointer touch-manipulation"
-                    >
-                      <ArrowUp className="h-[19px] w-[19px] stroke-[2.5]" />
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={toggleVoiceConversation}
-                      aria-label={
-                        voiceConversationMode
-                          ? "Stop voice conversation"
-                          : "Start voice conversation"
-                      }
-                      title={
-                        voiceConversationMode
-                          ? "Stop voice conversation"
-                          : "Voice conversation mode"
-                      }
-                      className={`flex h-10 w-10 items-center justify-center rounded-full transition-all active:scale-[0.95] shrink-0 cursor-pointer touch-manipulation ${
-                        voiceConversationMode
-                          ? "bg-white text-black ring-2 ring-white/50 animate-pulse"
-                          : "bg-white text-black hover:bg-neutral-200"
-                      }`}
-                    >
-                      <AudioLines className="h-[19px] w-[19px] stroke-[2.2]" />
-                    </button>
-                  )}
-                  </div>
-                  </div>
+                    );
+                  })()}
                 </div>
               </div>
 

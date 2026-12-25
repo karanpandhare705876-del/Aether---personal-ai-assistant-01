@@ -3353,6 +3353,7 @@ export default function App() {
                 setPendingCreativeIntent({
                   id: `ci-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
                   action: ca.action,
+                  studioCategory: ca.studioCategory,
                   prompt: ca.prompt,
                   stylePreset: ca.stylePreset,
                   aspectRatio: ca.aspectRatio,
@@ -3361,7 +3362,13 @@ export default function App() {
                   colorHex: ca.colorHex,
                   exportFormat: ca.exportFormat,
                 });
-                setWorkspaceTab("images");
+                const routedTab =
+                  ca.targetTab === "3d"
+                    ? "3d-studio"
+                    : ca.targetTab === "creation-studio"
+                    ? "creation-studio"
+                    : "images";
+                setWorkspaceTab(routedTab);
                 setActivePage("chatbot");
               }
             }

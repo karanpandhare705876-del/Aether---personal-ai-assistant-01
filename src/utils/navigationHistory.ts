@@ -2,6 +2,7 @@ import { ActivePage, ChatbotWorkspaceTab } from "../types/aether";
 
 export const VALID_CHATBOT_TABS: readonly ChatbotWorkspaceTab[] = [
   "chat",
+  "agent",
   "ide",
   "intelligence",
   "cognitive",

@@ -59,7 +59,12 @@ export interface CreativePendingIntent {
     | "generate_3d_text"
     | "generate_3d_image"
     | "modify_3d_material"
-    | "export_3d";
+    | "export_3d"
+    | "open_creation_studio"
+    | "open_video_studio"
+    | "open_audio_studio"
+    | "open_game_studio";
+  studioCategory?: "images" | "3d" | "video" | "audio" | "apps" | "games" | "designs";
   prompt?: string;
   stylePreset?: string;
   aspectRatio?: string;
@@ -70,7 +75,7 @@ export interface CreativePendingIntent {
   sourceImageDataUrl?: string;
 }
 
-interface Saved3DAsset {
+export interface Saved3DAsset {
   id: string;
   title: string;
   prompt: string;
@@ -88,6 +93,18 @@ interface ThreeAssetStudioProps {
   pendingIntent?: CreativePendingIntent | null;
   onIntentConsumed?: () => void;
   onOpenProviders?: () => void;
+  externalPreset?: {
+    id: string;
+    archetype: ThreeArchetypeId;
+    prompt: string;
+    mode?: "text" | "angel" | "image-prompt";
+  } | null;
+  externalOpenAsset?: {
+    id: string;
+    asset: Saved3DAsset;
+  } | null;
+  onLibraryChanged?: () => void;
+  hideInternalLibraryTab?: boolean;
 }
 
 type LightingPreset = "studio" | "sunset" | "neon" | "daylight";
@@ -125,6 +142,10 @@ export const ThreeAssetStudio: React.FC<ThreeAssetStudioProps> = ({
   pendingIntent,
   onIntentConsumed,
   onOpenProviders,
+  externalPreset,
+  externalOpenAsset,
+  onLibraryChanged,
+  hideInternalLibraryTab = false,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
@@ -158,7 +179,7 @@ export const ThreeAssetStudio: React.FC<ThreeAssetStudioProps> = ({
     restoreAngelPreset,
   } = useAerisHologramAttachment();
   const [imageAnalysis, setImageAnalysis] = useState<ImageTo3DAnalysis | null>(null);
-  const [providerChoice, setProviderChoice] = useState<"auto" | "local" | "meshy" | "tripo">("local");
+  const [providerChoice, setProviderChoice] = useState<"auto" | "local" | "self-hosted-3d" | "meshy" | "tripo">("local");
   const [lightingPreset, setLightingPreset] = useState<LightingPreset>("studio");
   const [bgPreset, setBgPreset] = useState<BackgroundPreset>("obsidian");
   const [wireframe, setWireframe] = useState(false);
@@ -189,6 +210,8 @@ export const ThreeAssetStudio: React.FC<ThreeAssetStudioProps> = ({
   const texInputRef = useRef<HTMLInputElement | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const lastConsumedIntentRef = useRef<string | null>(null);
+  const lastExternalPresetIdRef = useRef<string | null>(null);
+  const lastExternalAssetIdRef = useRef<string | null>(null);
 
   const renderFrame = useCallback(() => {
     const renderer = rendererRef.current;
@@ -773,6 +796,7 @@ export const ThreeAssetStudio: React.FC<ThreeAssetStudioProps> = ({
               : `Saved .${format.toUpperCase()}`
           );
           await loadSavedLibrary();
+          onLibraryChanged?.();
         } else {
           triggerBlobDownload(res.blob, filename);
           setStatusMsg(`Exported genuine .${format.toUpperCase()} (${formatBytes(res.sizeBytes)})`);
@@ -783,7 +807,7 @@ export const ThreeAssetStudio: React.FC<ThreeAssetStudioProps> = ({
         setExportBusy(null);
       }
     },
-    [activeProviderInfo, exportBusy, loadSavedLibrary, params, stats]
+    [activeProviderInfo, exportBusy, loadSavedLibrary, onLibraryChanged, params, stats]
   );
 
   // Consume natural-language creative intents routed from AETHER Brain / AERIS
@@ -927,7 +951,43 @@ export const ThreeAssetStudio: React.FC<ThreeAssetStudioProps> = ({
       headers: getAuthHeaders(),
     }).catch(() => {});
     void loadSavedLibrary();
+    onLibraryChanged?.();
   };
+
+  useEffect(() => {
+    if (!webglReady || !externalPreset || externalPreset.id === lastExternalPresetIdRef.current) return;
+    lastExternalPresetIdRef.current = externalPreset.id;
+    setDockOpen(true);
+    setDockTab("generate");
+    if (externalPreset.mode === "angel") {
+      void handleLoadAngelPreset();
+    } else if (externalPreset.mode === "image-prompt") {
+      imageInputRef.current?.click();
+    } else {
+      void handleGenerate({
+        archetype: externalPreset.archetype,
+        prompt: externalPreset.prompt,
+      });
+    }
+  }, [externalPreset, handleGenerate, handleLoadAngelPreset, webglReady]);
+
+  useEffect(() => {
+    if (!webglReady || !externalOpenAsset || externalOpenAsset.id === lastExternalAssetIdRef.current) return;
+    lastExternalAssetIdRef.current = externalOpenAsset.id;
+    const asset = externalOpenAsset.asset;
+    if (asset.format === "glb" || asset.format === "gltf") {
+      void loadGlbFromUrl(
+        asset.fileUrl,
+        asset.title,
+        asset.providerUsed,
+        asset.modelUsed,
+        asset.isProceduralFallback
+      );
+    } else {
+      setParams((p) => ({ ...p, prompt: asset.prompt }));
+      setStatusMsg(`Loaded prompt for "${asset.title}" (.${asset.format.toUpperCase()}).`);
+    }
+  }, [externalOpenAsset, loadGlbFromUrl, webglReady]);
 
   return (
     <div className="flex flex-col rounded-2xl border border-slate-800 bg-[#070b15] overflow-hidden">
@@ -1054,7 +1114,9 @@ export const ThreeAssetStudio: React.FC<ThreeAssetStudioProps> = ({
                 { id: "edit", label: "Edit & PBR", icon: Sliders },
                 { id: "lighting", label: "Lighting", icon: Sun },
                 { id: "export", label: "Export", icon: Download },
-                { id: "library", label: `Library (${savedAssets.length})`, icon: FolderOpen },
+                ...(!hideInternalLibraryTab
+                  ? [{ id: "library" as const, label: `Library (${savedAssets.length})`, icon: FolderOpen }]
+                  : []),
               ] as const
             ).map((t) => {
               const Icon = t.icon;
@@ -1092,7 +1154,8 @@ export const ThreeAssetStudio: React.FC<ThreeAssetStudioProps> = ({
                   className="rounded-xl border border-slate-700 bg-[#060913] px-3 py-2 text-xs text-slate-200 cursor-pointer"
                 >
                   <option value="local">Local Parametric PBR (Default)</option>
-                  <option value="auto">Auto (Cloud → Local PBR)</option>
+                  <option value="self-hosted-3d">Self-Hosted TripoSR / Hunyuan3D (0 API Key)</option>
+                  <option value="auto">Auto (Self-Hosted → Cloud → Local PBR)</option>
                   <option value="meshy">Meshy Text/Image-to-3D</option>
                   <option value="tripo">Tripo3D Text/Image-to-3D</option>
                 </select>
@@ -1393,6 +1456,51 @@ export const ThreeAssetStudio: React.FC<ThreeAssetStudioProps> = ({
                     }`}
                   >
                     {params.haloRing ? "− Halo Ring" : "+ Halo Ring"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleApplyEdits({ modularWings: !params.modularWings })}
+                    className={`rounded-lg border px-2.5 py-1.5 text-[11px] cursor-pointer ${
+                      params.modularWings ? "border-sky-500 bg-sky-600/20 text-sky-200" : "border-slate-700 bg-[#060913] text-slate-300"
+                    }`}
+                  >
+                    {params.modularWings ? "− Wings" : "+ Wings"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleApplyEdits({ modularArmor: !params.modularArmor })}
+                    className={`rounded-lg border px-2.5 py-1.5 text-[11px] cursor-pointer ${
+                      params.modularArmor ? "border-sky-500 bg-sky-600/20 text-sky-200" : "border-slate-700 bg-[#060913] text-slate-300"
+                    }`}
+                  >
+                    {params.modularArmor ? "− Armor" : "+ Armor"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleApplyEdits({ modularCore: !params.modularCore })}
+                    className={`rounded-lg border px-2.5 py-1.5 text-[11px] cursor-pointer ${
+                      params.modularCore ? "border-sky-500 bg-sky-600/20 text-sky-200" : "border-slate-700 bg-[#060913] text-slate-300"
+                    }`}
+                  >
+                    {params.modularCore ? "− Energy Core" : "+ Energy Core"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleApplyEdits({ modularBlades: !params.modularBlades })}
+                    className={`rounded-lg border px-2.5 py-1.5 text-[11px] cursor-pointer ${
+                      params.modularBlades ? "border-sky-500 bg-sky-600/20 text-sky-200" : "border-slate-700 bg-[#060913] text-slate-300"
+                    }`}
+                  >
+                    {params.modularBlades ? "− Energy Blades" : "+ Energy Blades"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleApplyEdits({ modularPod: !params.modularPod })}
+                    className={`rounded-lg border px-2.5 py-1.5 text-[11px] cursor-pointer ${
+                      params.modularPod ? "border-sky-500 bg-sky-600/20 text-sky-200" : "border-slate-700 bg-[#060913] text-slate-300"
+                    }`}
+                  >
+                    {params.modularPod ? "− Companion Pod" : "+ Companion Pod"}
                   </button>
                   <input
                     ref={texInputRef}

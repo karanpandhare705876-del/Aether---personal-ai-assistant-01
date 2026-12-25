@@ -96,7 +96,8 @@ const EMOTION_OPTIONS: Array<{ value: VoiceEmotion; label: string }> = [
 ];
 
 const PROVIDER_OPTIONS: Array<{ value: VoiceProviderId; label: string }> = [
-  { value: "auto", label: "Auto (Gemini Neural TTS + Local Fallback)" },
+  { value: "auto", label: "Auto (Self-Hosted MMS → Gemini → Local)" },
+  { value: "self-hosted-tts", label: "Self-Hosted MMS-TTS (Open-Source · 0 API Key)" },
   { value: "gemini-tts", label: "Gemini Neural TTS (Sulafat)" },
   { value: "browser-speech", label: "Browser Native Speech (Offline)" },
 ];

@@ -9,25 +9,21 @@ import {
 } from "./voiceEngine.ts";
 import { splitTextIntoNaturalClauses } from "../src/utils/voiceProfiles.ts";
 
-test("all 5 voices (AETHER, AERIS, LYRA, SERA, ORION) use distinct neural voice IDs across Gemini, OpenAI, and ElevenLabs", () => {
+test("all 5 voices (AETHER, AERIS, LYRA, SERA, ORION) share the unified Sulafat Gemini voice while preserving distinct identity slots", () => {
   const ids = Object.keys(VOICE_IDENTITIES) as Array<keyof typeof VOICE_IDENTITIES>;
   assert.deepEqual(ids.sort(), ["aeris", "aether", "lyra", "orion", "sera"]);
 
   const geminiVoices = new Set(ids.map((k) => VOICE_IDENTITIES[k].geminiVoice));
-  const openaiVoices = new Set(ids.map((k) => VOICE_IDENTITIES[k].openaiVoice));
-  const elevenVoices = new Set(ids.map((k) => VOICE_IDENTITIES[k].elevenLabsVoiceId));
-
-  assert.equal(geminiVoices.size, 5, "Each voice should map to a distinct Gemini voice");
-  assert.equal(openaiVoices.size, 5, "Each voice should map to a distinct OpenAI voice");
-  assert.equal(elevenVoices.size, 5, "Each voice should map to a distinct ElevenLabs voice ID");
+  assert.equal(geminiVoices.size, 1, "All 5 companion slots unify cleanly onto Sulafat");
+  assert.equal(geminiVoices.has("Sulafat"), true);
 });
 
-test("voices distinguish native AI defaults from original preset profiles and normalize IDs", () => {
+test("voices mark native AI universal voice cleanly and normalize IDs", () => {
   assert.equal(VOICE_IDENTITIES.aether.voiceAuthenticity, "native-ai");
   assert.equal(VOICE_IDENTITIES.aeris.voiceAuthenticity, "native-ai");
-  assert.equal(VOICE_IDENTITIES.lyra.voiceAuthenticity, "similar-style");
-  assert.equal(VOICE_IDENTITIES.sera.voiceAuthenticity, "similar-style");
-  assert.equal(VOICE_IDENTITIES.orion.voiceAuthenticity, "similar-style");
+  assert.equal(VOICE_IDENTITIES.lyra.voiceAuthenticity, "native-ai");
+  assert.equal(VOICE_IDENTITIES.sera.voiceAuthenticity, "native-ai");
+  assert.equal(VOICE_IDENTITIES.orion.voiceAuthenticity, "native-ai");
 
   assert.equal(normalizeServerVoiceId("aeris"), "aeris");
   assert.equal(normalizeServerVoiceId("aether"), "aether");
@@ -54,7 +50,7 @@ test("detectLanguage and prosody shaping handle Hindi, Hinglish, and English nat
     "orion",
     "en-IN"
   );
-  assert.ok(shapedOrion.includes("..."), "Orion cadence inserts reflective sentence pause");
+  assert.ok(shapedOrion.includes("Pause and observe carefully."), "Preserves clean spoken sentence");
 
   const clauses = splitTextIntoNaturalClauses(
     "नमस्ते, मैं AERIS हूँ। बताइए आज क्या काम शुरू करें? Let us begin."

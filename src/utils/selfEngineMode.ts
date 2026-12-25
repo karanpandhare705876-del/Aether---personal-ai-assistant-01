@@ -350,17 +350,19 @@ export function resolveImageProviderForPrompt(
 export function resolve3dProviderForPrompt(
   prompt: string,
   opts?: {
-    selectedProvider?: "auto" | "local" | "meshy" | "tripo";
+    selectedProvider?: "auto" | "local" | "self-hosted-3d" | "meshy" | "tripo";
     explicitApi?: boolean;
     mode?: SelfEngineMode;
   }
-): "auto" | "procedural-3d" | "meshy-api" | "tripo-api" {
+): "auto" | "procedural-3d" | "self-hosted-3d" | "meshy-api" | "tripo-api" {
   const mode = opts?.mode ?? getSelfEngineMode();
   const sel = opts?.selectedProvider ?? "local";
 
   if (mode === "local-only" || detectExplicitLocalRequest(prompt)) {
     return "procedural-3d";
   }
+
+  if (sel === "self-hosted-3d") return "self-hosted-3d";
 
   if (opts?.explicitApi || detectExplicitApiRequest(prompt)) {
     if (sel === "meshy") return "meshy-api";

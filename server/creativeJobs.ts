@@ -289,3 +289,41 @@ export function getCreativeJob(id: string): CreativeJobRecord | null {
   const job = jobs.find((j) => j.id === id);
   return job ? { ...job } : null;
 }
+
+export function findActiveDuplicateJob(
+  kind: CreativeTaskKind,
+  prompt: string,
+  windowMs = 15_000
+): CreativeJobRecord | null {
+  const normalized = prompt.trim().toLowerCase();
+  if (!normalized) return null;
+  const cutoff = Date.now() - windowMs;
+  const dup = jobs.find(
+    (j) =>
+      (j.status === "queued" || j.status === "running") &&
+      j.kind === kind &&
+      j.createdAt >= cutoff &&
+      j.prompt.trim().toLowerCase() === normalized
+  );
+  return dup ? { ...dup } : null;
+}
+
+export function cleanupOrphanedCreativeFiles(): { removed: number } {
+  let removed = 0;
+  try {
+    ensureDirs();
+    const keep = new Set(assets.map((a) => path.basename(a.fileName)));
+    for (const entry of fs.readdirSync(FILES_DIR)) {
+      if (keep.has(entry)) continue;
+      const fullPath = safeFilePath(entry);
+      const stat = fs.statSync(fullPath);
+      if (stat.isFile() && Date.now() - stat.mtimeMs > 60_000) {
+        fs.unlinkSync(fullPath);
+        removed += 1;
+      }
+    }
+  } catch {
+    // non-fatal
+  }
+  return { removed };
+}

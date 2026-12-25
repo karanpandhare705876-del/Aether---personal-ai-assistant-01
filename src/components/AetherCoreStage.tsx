@@ -3,7 +3,10 @@ import {
   ArrowLeft,
   Boxes,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
+  Cpu,
+  Gauge,
   KeyRound,
   Loader2,
   Maximize2,
@@ -11,8 +14,10 @@ import {
   Mic,
   MicOff,
   Minimize2,
+  Plug,
   Search,
   Send,
+  Settings2,
   Sliders,
   Sparkles,
   Square,
@@ -20,8 +25,10 @@ import {
   Volume2,
   VolumeX,
   X,
+  Zap,
 } from "lucide-react";
 import { SourceExportMenu } from "./SourceExportMenu";
+import { AgentCoreIcon } from "./AgentCoreIcon";
 import {
   AetherActivityState,
   AnimationSettingsState,
@@ -1337,7 +1344,7 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                       <button
                         type="button"
                         onClick={() => removeHoloAttachment()}
-                        className="rounded-lg border border-rose-800/70 bg-rose-950/50 px-2 py-1 text-[10px] text-rose-200 hover:bg-rose-900/60 cursor-pointer"
+                        className="rounded-lg border border-neutral-700 bg-neutral-900 px-2 py-1 text-[10px] text-neutral-300 hover:border-neutral-500 hover:text-white cursor-pointer"
                       >
                         Remove
                       </button>
@@ -1636,65 +1643,103 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
       {/* Stage Settings Panel (opened via TopBar Settings icon) */}
       {settingsOpen && (() => {
         const q = settingsQuery.trim().toLowerCase();
-        const showHologramCard =
-          !q ||
-          "upload or change hologram".includes(q) ||
-          "aeris hologram".includes(q) ||
-          "aether hologram".includes(q);
-        const showDisplayAppearanceCard =
-          !q ||
-          "display".includes(q) ||
-          "appearance".includes(q) ||
-          "visibility".includes(q) ||
-          "opacity".includes(q) ||
-          "transparent".includes(q) ||
-          "transparency".includes(q) ||
-          "dark".includes(q) ||
-          "size".includes(q) ||
-          "chatbot".includes(q) ||
-          "preview".includes(q);
-        const showCreateApiBtn =
-          !q ||
-          "create api".includes(q) ||
-          "api".includes(q) ||
-          "key".includes(q) ||
-          "token".includes(q) ||
-          "external".includes(q) ||
-          "developer".includes(q);
-        const showVoiceStudioBtn =
-          !q ||
-          "voice & character studio".includes(q) ||
-          "orion".includes(q) ||
-          "lyra".includes(q) ||
-          "sera".includes(q) ||
-          "itachi".includes(q) ||
-          "mikasa".includes(q) ||
-          "hinata".includes(q);
-        const showExportBtn =
-          !q ||
-          "export".includes(q) ||
-          "apk".includes(q) ||
-          "zip".includes(q) ||
-          "source".includes(q) ||
-          "android".includes(q) ||
-          "download".includes(q);
-        const showCharMic = !q || "character mic".includes(q) || "microphone".includes(q);
-        const showChatbot = !q || "switch to chatbot".includes(q) || "chat".includes(q);
+        const matchesAny = (terms: string[]) => !q || terms.some((t) => t.includes(q));
+
         const switchModeLabel = `Switch to ${isHologram ? "AETHER Core" : "AERIS Hologram"}`;
-        const showSwitchMode = !q || switchModeLabel.toLowerCase().includes(q);
+        const showChatbot = matchesAny(["switch to chatbot", "chat", "chatbot"]);
+        const showSwitchMode = matchesAny([switchModeLabel.toLowerCase(), "core", "hologram", "aeris", "aether"]);
+        const showCodingAgent =
+          Boolean(onOpenWorkspaceTab) &&
+          matchesAny(["coding agent", "autonomous", "agent", "coder", "build", "game", "code", "ide", "auto"]);
+        const showCoreSection = showChatbot || showSwitchMode || showCodingAgent;
+
+        const showToolsSection =
+          matchesAny(["chatbot & tools", "3d creation", "creation studio", "character mic", "microphone", "studio", "images", "audio", "games", "tools"]);
+        const showHologramCard = matchesAny([
+          "core hologram",
+          "upload or change hologram",
+          "aeris hologram",
+          "aether core visual",
+          "customize",
+        ]);
+        const showAnimationSection =
+          Boolean(onUpdateAnimationSettings || onUpdateDisplaySettings) &&
+          matchesAny(["animation", "motion", "particles", "rings", "lightning", "scan", "reduced motion", "quality", "fps"]);
+        const showDisplayAppearanceCard = matchesAny([
+          "appearance",
+          "display",
+          "visibility",
+          "opacity",
+          "transparent",
+          "dark",
+          "light",
+          "theme",
+          "size",
+          "chatbot",
+          "brightness",
+        ]);
+        const showProvidersSection = matchesAny([
+          "ai providers",
+          "providers",
+          "plugins",
+          "apis",
+          "models",
+          "router",
+          "create api",
+          "key",
+          "token",
+          "external",
+          "developer",
+        ]);
+        const showGpuSection =
+          Boolean(onOpenWorkspaceTab) &&
+          matchesAny(["gpu", "connections", "kaggle", "colab", "free gpu", "self-hosted", "sdxl", "triposr"]);
+        const showVoiceSection = matchesAny([
+          "voice",
+          "audio",
+          "character studio",
+          "orion",
+          "lyra",
+          "sera",
+          "itachi",
+          "mikasa",
+          "hinata",
+        ]);
+        const showPerformanceSection =
+          Boolean(onUpdateAnimationSettings) &&
+          matchesAny(["performance", "optimization", "sleep", "timeout", "mobile", "battery", "auto-adapt"]);
+        const showAdvancedSection = matchesAny([
+          "advanced",
+          "export",
+          "apk",
+          "zip",
+          "source",
+          "android",
+          "download",
+        ]);
+
         const noMatches =
+          !showCoreSection &&
+          !showToolsSection &&
           !showHologramCard &&
+          !showAnimationSection &&
           !showDisplayAppearanceCard &&
-          !showCreateApiBtn &&
-          !showVoiceStudioBtn &&
-          !showExportBtn &&
-          !showCharMic &&
-          !showChatbot &&
-          !showSwitchMode;
+          !showProvidersSection &&
+          !showGpuSection &&
+          !showVoiceSection &&
+          !showPerformanceSection &&
+          !showAdvancedSection;
+
+        const openTab = (tab: ChatbotWorkspaceTab) => {
+          setSettingsOpen(false);
+          onOpenWorkspaceTab?.(tab);
+        };
+
+        const animFx = animationSettings.effects;
 
         return (
           <div
-            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-3 sm:p-4"
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/78 backdrop-blur-sm p-2.5 sm:p-4"
             onClick={() => setSettingsOpen(false)}
           >
             <div
@@ -1705,11 +1750,11 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                   ? "max-w-4xl"
                   : settingsView === "voice"
                   ? "max-w-3xl"
-                  : "max-w-md"
-              } max-h-[min(88dvh,calc(100dvh-1.5rem))] flex-col overflow-hidden rounded-2xl border border-purple-500/40 bg-[#090714] shadow-[0_0_50px_rgba(168,85,247,0.22)] aether-fade-in`}
+                  : "max-w-lg"
+              } max-h-[min(90dvh,calc(100dvh-1.25rem))] flex-col overflow-hidden rounded-2xl border border-sky-500/30 bg-[#050811] shadow-[0_24px_80px_rgba(2,6,23,0.92)] aether-fade-in`}
             >
               {/* Fixed Top Header */}
-              <div className="shrink-0 space-y-2.5 border-b border-purple-500/25 p-4 sm:px-5 sm:pt-4 sm:pb-3.5">
+              <div className="shrink-0 space-y-2.5 border-b border-white/10 bg-[#060b16] p-4 sm:px-5 sm:pt-4 sm:pb-3.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     {(settingsView === "voice" || settingsView === "create-api") && (
@@ -1718,48 +1763,62 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                         data-testid="settings-back-to-main"
                         onClick={() => setSettingsView("main")}
                         aria-label="Back to Settings"
-                        className="flex h-8 w-8 items-center justify-center rounded-lg border border-purple-500/30 bg-black text-neutral-300 hover:text-white cursor-pointer shrink-0"
+                        className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-black/70 text-neutral-300 hover:border-sky-400/60 hover:text-white cursor-pointer shrink-0"
                       >
                         <ArrowLeft className="h-4 w-4" />
                       </button>
                     )}
-                    <h2 className="font-display text-base font-semibold text-white truncate">
-                      {settingsView === "voice"
-                        ? "Voice & Character Studio"
-                        : settingsView === "create-api"
-                        ? "Create API"
-                        : "Settings"}
-                    </h2>
+                    <div className="min-w-0">
+                      <h2 className="font-display text-base font-semibold text-white truncate">
+                        {settingsView === "voice"
+                          ? "Voice & Character Studio"
+                          : settingsView === "create-api"
+                          ? "Create API"
+                          : "Settings"}
+                      </h2>
+                      {settingsView === "main" && (
+                        <p className="text-[11px] text-neutral-400 truncate">
+                          Control core, agent, visuals, models &amp; performance
+                        </p>
+                      )}
+                    </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => setSettingsOpen(false)}
                     aria-label="Close settings"
-                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-purple-500/30 bg-black text-neutral-300 hover:text-white cursor-pointer shrink-0"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-black/70 text-neutral-300 hover:border-sky-400/60 hover:text-white cursor-pointer shrink-0"
                   >
                     <X className="h-4 w-4" />
                   </button>
                 </div>
 
                 {settingsView === "main" && (
-                  <div className="flex items-center gap-2 rounded-xl border border-neutral-800 bg-black px-3 py-2 focus-within:border-purple-400/60 transition-colors">
+                  <div className="flex items-center gap-2 rounded-xl border border-white/10 bg-black/80 px-3 py-2 focus-within:border-sky-400/60 transition-colors">
                     <Search className="h-3.5 w-3.5 text-neutral-500 shrink-0" />
                     <input
                       type="text"
                       value={settingsQuery}
                       onChange={(e) => setSettingsQuery(e.target.value)}
-                      placeholder="Search..."
-                      aria-label="Search..."
+                      placeholder="Search settings, tools, models..."
+                      aria-label="Search settings"
                       className="w-full bg-transparent text-xs text-white placeholder:text-neutral-500 focus:outline-none"
                     />
+                    {settingsQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSettingsQuery("")}
+                        className="text-neutral-500 hover:text-white cursor-pointer"
+                        aria-label="Clear search"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
 
-              <div
-                style={{ WebkitOverflowScrolling: "touch" }}
-                className="min-h-0 flex-1 overflow-y-auto overscroll-contain touch-pan-y scroll-smooth p-4 sm:p-5 pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom))] space-y-3"
-              >
+              <div className="min-h-0 flex-1 aether-scroll-panel p-4 sm:p-5 pt-3.5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] space-y-4">
                 {settingsView === "create-api" ? (
                   <Suspense
                     fallback={
@@ -1783,89 +1842,14 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                 ) : (
                   <>
                     {noMatches && (
-                      <div className="rounded-xl border border-neutral-800 bg-black/60 p-4 text-center text-xs text-neutral-400">
-                        No matching settings.
+                      <div className="rounded-xl border border-white/10 bg-black/60 p-5 text-center text-xs text-neutral-400">
+                        No matching settings found.
                       </div>
                     )}
 
-                    {/* Quick Actions */}
-                    {(showCreateApiBtn || showVoiceStudioBtn || showExportBtn || showCharMic || showChatbot || showSwitchMode) && (
-                      <div data-testid="settings-quick-actions" className="space-y-2">
-                        {showCreateApiBtn && (
-                          <button
-                            type="button"
-                            data-testid="settings-open-create-api-btn"
-                            onClick={() => setSettingsView("create-api")}
-                            className="w-full inline-flex items-center justify-between gap-2 rounded-xl border border-emerald-400/50 bg-[#071e17] px-4 py-2.5 text-xs font-semibold text-white hover:border-emerald-300 hover:bg-[#0b2a20] cursor-pointer transition-colors"
-                          >
-                            <span className="inline-flex items-center gap-2 min-w-0">
-                              <KeyRound className="h-4 w-4 text-emerald-300 shrink-0" />
-                              <span className="truncate">Create API</span>
-                            </span>
-                            <span className="rounded-md bg-emerald-500/20 px-2 py-0.5 text-[10px] font-medium text-emerald-200 shrink-0">
-                              External Access
-                            </span>
-                          </button>
-                        )}
-                        {showVoiceStudioBtn && (
-                          <button
-                            type="button"
-                            data-testid="settings-open-voice-studio-btn"
-                            onClick={() => setSettingsView("voice")}
-                            className="w-full inline-flex items-center justify-between gap-2 rounded-xl border border-sky-400/55 bg-[#07142b] px-4 py-2.5 text-xs font-semibold text-white hover:border-sky-300 hover:bg-[#0d1f3f] cursor-pointer transition-colors"
-                          >
-                            <span className="inline-flex items-center gap-2 min-w-0">
-                              <Sliders className="h-4 w-4 text-sky-300 shrink-0" />
-                              <span className="truncate">Voice &amp; Character Studio</span>
-                            </span>
-                            <span className="rounded-md bg-sky-500/20 px-2 py-0.5 text-[10px] font-medium text-sky-200 shrink-0">
-                              Universal AI Voice
-                            </span>
-                          </button>
-                        )}
-                        {showExportBtn && (
-                          <SourceExportMenu
-                            label="Export Source (APK / ZIP)"
-                            className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-indigo-400/60 bg-[#0d102b] px-4 py-2.5 text-xs font-semibold text-indigo-100 hover:border-indigo-300 hover:bg-[#161a40] cursor-pointer transition-colors"
-                          />
-                        )}
-                        {showCharMic && (
-                          <button
-                            type="button"
-                            onClick={() => void handleToggleMicrophone()}
-                            data-testid="stage-mic-toggle-btn"
-                            aria-pressed={micActive}
-                            aria-label={
-                              micActive
-                                ? "Character Mic ON, tap to turn OFF"
-                                : "Character Mic OFF, tap to turn ON"
-                            }
-                            className={`w-full inline-flex items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-xs font-semibold cursor-pointer transition-colors ${
-                              micActive
-                                ? "border-emerald-400/70 bg-emerald-600/25 text-emerald-100 hover:bg-emerald-600/35 shadow-[0_0_18px_rgba(16,185,129,0.2)]"
-                                : "border-neutral-700 bg-[#0d1222] text-neutral-200 hover:border-sky-400 hover:text-white"
-                            }`}
-                          >
-                            <span className="inline-flex items-center gap-2">
-                              {micActive ? (
-                                <Mic className="h-4 w-4 text-emerald-300" />
-                              ) : (
-                                <MicOff className="h-4 w-4 text-neutral-400" />
-                              )}
-                              <span>Character Mic</span>
-                            </span>
-                            <span
-                              className={`rounded-md px-2 py-0.5 text-[11px] font-bold tracking-wide ${
-                                micActive
-                                  ? "bg-emerald-500/30 text-emerald-200"
-                                  : "bg-neutral-800 text-neutral-400"
-                              }`}
-                            >
-                              {micActive ? "ON" : "OFF"}
-                            </span>
-                          </button>
-                        )}
-
+                    {/* 1. Core & Mode + Redesigned Autonomous Coding Agent Card */}
+                    {showCoreSection && (
+                      <section data-testid="settings-quick-actions" className="space-y-2">
                         {showChatbot && (
                           <button
                             type="button"
@@ -1874,7 +1858,7 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                               onOpenChatbot?.();
                             }}
                             data-testid="settings-switch-chatbot-btn"
-                            className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-sky-400/60 bg-sky-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-sky-500 cursor-pointer transition-colors shadow-[0_0_20px_rgba(56,189,248,0.22)]"
+                            className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-sky-400/60 bg-sky-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-sky-500 cursor-pointer transition-colors shadow-[0_0_20px_rgba(56,189,248,0.2)]"
                           >
                             <MessageSquare className="h-4 w-4" />
                             <span>Switch to Chatbot</span>
@@ -1894,16 +1878,111 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                             {switchModeLabel}
                           </button>
                         )}
-                      </div>
+
+                        {showCodingAgent && onOpenWorkspaceTab && (
+                          <button
+                            type="button"
+                            onClick={() => openTab("agent")}
+                            data-testid="settings-open-coding-agent-btn"
+                            className="group relative w-full overflow-hidden rounded-2xl border border-sky-400/40 bg-gradient-to-br from-[#041226] via-[#071d38] to-[#041022] p-3 text-left hover:border-sky-300/80 hover:from-[#061830] hover:to-[#05142a] transition-all cursor-pointer shadow-[0_8px_32px_rgba(14,165,233,0.16)]"
+                          >
+                            <div
+                              aria-hidden="true"
+                              className="pointer-events-none absolute -right-10 -top-10 h-28 w-28 rounded-full bg-sky-400/15 blur-2xl transition-opacity group-hover:opacity-100 opacity-75"
+                            />
+                            <div className="relative flex items-center gap-3.5">
+                              <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-sky-300/35 bg-[#030b18]/90 shadow-[inset_0_1px_0_rgba(186,230,253,0.28),0_0_18px_rgba(56,189,248,0.22)]">
+                                <AgentCoreIcon className="h-9 w-9" animated={!displaySettings?.reducedMotion} />
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <div className="font-display text-[13.5px] font-semibold tracking-tight text-white truncate">
+                                  Autonomous Coding Agent
+                                </div>
+                                <div className="mt-0.5 text-[11px] leading-snug text-sky-200/80 truncate">
+                                  Plan, build, test &amp; auto-fix inside sandbox
+                                </div>
+                              </div>
+                              <ChevronRight className="h-4 w-4 text-sky-300/80 group-hover:translate-x-0.5 group-hover:text-white transition-all shrink-0" />
+                            </div>
+                          </button>
+                        )}
+                      </section>
                     )}
 
-                    {/* Upload or Change Visuals (AERIS Hologram / AETHER Core) */}
-                    {showHologramCard && (
-                      <div className="rounded-xl border border-neutral-800 bg-[#05060f] p-3 space-y-2">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-semibold text-white">
-                            Customize Hologram &amp; Core
+                    {/* 2. Chatbot & Tools (includes blue More Options tools cleanly) */}
+                    {showToolsSection && (
+                      <section className="rounded-xl border border-white/10 bg-[#070c18] p-3.5 space-y-2.5">
+                        <div className="flex items-center gap-2">
+                          <Boxes className="h-3.5 w-3.5 text-sky-300 shrink-0" />
+                          <div className="min-w-0">
+                            <h3 className="text-xs font-semibold text-white">Chatbot &amp; Tools</h3>
+                            <p className="text-[10.5px] text-neutral-400">Creative workspaces &amp; live mic controls</p>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {onOpenWorkspaceTab && (
+                            <>
+                              <button
+                                type="button"
+                                data-testid="settings-open-3d-studio-btn"
+                                onClick={() => openTab("3d-studio")}
+                                className="flex items-center gap-2.5 rounded-xl border border-white/10 bg-[#0b1222] px-3 py-2.5 text-left hover:border-sky-400/50 transition-colors cursor-pointer"
+                              >
+                                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-500/12 text-sky-300">
+                                  <Boxes className="h-4 w-4" />
+                                </span>
+                                <span className="text-xs font-medium text-white truncate">3D Creation</span>
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="settings-open-creation-studio-btn"
+                                onClick={() => openTab("creation-studio")}
+                                className="flex items-center gap-2.5 rounded-xl border border-white/10 bg-[#0b1222] px-3 py-2.5 text-left hover:border-sky-400/50 transition-colors cursor-pointer"
+                              >
+                                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-500/12 text-sky-300">
+                                  <Sparkles className="h-4 w-4" />
+                                </span>
+                                <span className="text-xs font-medium text-white truncate">Creation Studio</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleMicrophone()}
+                          data-testid="stage-mic-toggle-btn"
+                          aria-pressed={micActive}
+                          aria-label={micActive ? "Character Mic ON, tap to turn OFF" : "Character Mic OFF, tap to turn ON"}
+                          className={`w-full inline-flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs font-medium cursor-pointer transition-colors ${
+                            micActive
+                              ? "border-emerald-400/60 bg-emerald-600/20 text-emerald-100"
+                              : "border-white/10 bg-[#0b1222] text-neutral-200 hover:border-sky-400/50 hover:text-white"
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            {micActive ? <Mic className="h-4 w-4 text-emerald-300" /> : <MicOff className="h-4 w-4 text-neutral-400" />}
+                            <span>Character Mic</span>
                           </span>
+                          <span className={`text-[11px] font-semibold ${micActive ? "text-emerald-300" : "text-neutral-400"}`}>
+                            {micActive ? "ON" : "OFF"}
+                          </span>
+                        </button>
+                      </section>
+                    )}
+
+                    {/* 3. Core Hologram */}
+                    {showHologramCard && (
+                      <section className="rounded-xl border border-white/10 bg-[#070c18] p-3.5 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Sparkles className="h-3.5 w-3.5 text-sky-300 shrink-0" />
+                            <div className="min-w-0">
+                              <h3 className="text-xs font-semibold text-white">Core Hologram</h3>
+                              <p className="text-[10.5px] text-neutral-400">Upload custom 3D avatar or core visuals</p>
+                            </div>
+                          </div>
                           {(customAerisModel || customCoreVisual) && (
                             <button
                               type="button"
@@ -1911,32 +1990,26 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                                 if (isHologram && customAerisModel) {
                                   await clearCustomHologramModel("aeris");
                                   setCustomAerisModel(null);
-                                  setModelStatus({
-                                    loadedType: "procedural",
-                                    modelName: "AERIS",
-                                  });
+                                  setModelStatus({ loadedType: "procedural", modelName: "AERIS" });
                                 } else if (customCoreVisual) {
                                   await clearCustomCoreVisual();
                                   setCustomCoreVisual(null);
-                                  setModelStatus({
-                                    loadedType: "procedural",
-                                    modelName: "AETHER Core",
-                                  });
+                                  setModelStatus({ loadedType: "procedural", modelName: "AETHER Core" });
                                 }
                               }}
-                              className="text-[11px] text-sky-300 hover:text-white cursor-pointer"
+                              className="text-[11px] text-sky-300 hover:text-white cursor-pointer shrink-0"
                             >
                               Restore Default
                             </button>
                           )}
                         </div>
 
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                           <button
                             type="button"
                             onClick={() => triggerHologramUpload("aeris")}
                             data-testid="upload-aeris-hologram-btn"
-                            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs font-medium text-sky-200 hover:bg-sky-500/20 cursor-pointer"
+                            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-sky-500/35 bg-sky-500/10 px-3 py-2.5 text-xs font-medium text-sky-100 hover:bg-sky-500/20 cursor-pointer"
                           >
                             <Sparkles className="h-3.5 w-3.5" />
                             <span>AERIS Hologram</span>
@@ -1946,25 +2019,314 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                             type="button"
                             onClick={() => triggerHologramUpload("core")}
                             data-testid="upload-core-visual-btn"
-                            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-neutral-700 bg-neutral-900 px-3 py-2 text-xs font-medium text-neutral-200 hover:border-sky-400 cursor-pointer"
+                            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-[#0b1222] px-3 py-2.5 text-xs font-medium text-neutral-100 hover:border-sky-400/60 cursor-pointer"
                           >
                             <Upload className="h-3.5 w-3.5" />
                             <span>AETHER Core Visual</span>
                           </button>
                         </div>
-                      </div>
+                      </section>
                     )}
 
-                    {/* Display & Appearance (Chatbot Visibility & Opacity + Live Preview + Display Size) */}
+                    {/* 4. Animation & Motion */}
+                    {showAnimationSection && (
+                      <section className="rounded-xl border border-white/10 bg-[#070c18] p-3.5 space-y-3">
+                        <div className="flex items-center gap-2">
+                          <Zap className="h-3.5 w-3.5 text-sky-300 shrink-0" />
+                          <div className="min-w-0">
+                            <h3 className="text-xs font-semibold text-white">Animation &amp; Motion</h3>
+                            <p className="text-[10.5px] text-neutral-400">Hologram quality, wave effects &amp; reduced motion</p>
+                          </div>
+                        </div>
+
+                        {onUpdateAnimationSettings && (
+                          <>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs text-neutral-200">Render Quality</span>
+                              <div className="inline-flex rounded-lg border border-white/10 bg-black/70 p-0.5">
+                                {(["low", "medium", "high"] as const).map((tier) => (
+                                  <button
+                                    key={tier}
+                                    type="button"
+                                    onClick={() =>
+                                      onUpdateAnimationSettings({
+                                        ...animationSettings,
+                                        quality: tier,
+                                      })
+                                    }
+                                    className={`rounded-md px-2.5 py-1 text-[11px] font-medium capitalize cursor-pointer transition-colors ${
+                                      animationSettings.quality === tier
+                                        ? "bg-sky-500/25 text-sky-100"
+                                        : "text-neutral-400 hover:text-white"
+                                    }`}
+                                  >
+                                    {tier}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-1.5">
+                              {(
+                                [
+                                  { key: "particles", label: "Particles" },
+                                  { key: "orbitalRings", label: "Orbital Rings" },
+                                  { key: "lightningWaves", label: "Energy Waves" },
+                                  { key: "scanSweep", label: "Scan Sweep" },
+                                ] as const
+                              ).map((fxItem) => {
+                                const on = animFx[fxItem.key];
+                                return (
+                                  <button
+                                    key={fxItem.key}
+                                    type="button"
+                                    aria-pressed={on}
+                                    onClick={() =>
+                                      onUpdateAnimationSettings({
+                                        ...animationSettings,
+                                        effects: { ...animFx, [fxItem.key]: !on },
+                                      })
+                                    }
+                                    className={`flex items-center justify-between rounded-lg border px-2.5 py-2 text-[11px] font-medium cursor-pointer transition-colors ${
+                                      on
+                                        ? "border-sky-400/45 bg-sky-500/12 text-sky-100"
+                                        : "border-white/10 bg-black/50 text-neutral-400 hover:text-white"
+                                    }`}
+                                  >
+                                    <span>{fxItem.label}</span>
+                                    <span className={on ? "text-sky-300" : "text-neutral-500"}>
+                                      {on ? "ON" : "OFF"}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </>
+                        )}
+
+                        {displaySettings && onUpdateDisplaySettings && (
+                          <button
+                            type="button"
+                            data-testid="settings-reduced-motion-btn"
+                            aria-pressed={Boolean(displaySettings.reducedMotion)}
+                            onClick={() =>
+                              onUpdateDisplaySettings({
+                                ...displaySettings,
+                                reducedMotion: !displaySettings.reducedMotion,
+                              })
+                            }
+                            className={`w-full flex items-center justify-between rounded-xl border px-3 py-2 text-xs font-medium cursor-pointer transition-colors ${
+                              displaySettings.reducedMotion
+                                ? "border-sky-400/50 bg-sky-500/15 text-sky-100"
+                                : "border-white/10 bg-[#0b1222] text-neutral-200 hover:border-sky-400/40"
+                            }`}
+                          >
+                            <span>Reduced Motion</span>
+                            <span className={displaySettings.reducedMotion ? "text-sky-300" : "text-neutral-400"}>
+                              {displaySettings.reducedMotion ? "ON" : "OFF"}
+                            </span>
+                          </button>
+                        )}
+                      </section>
+                    )}
+
+                    {/* 5. Appearance & Display */}
                     {showDisplayAppearanceCard && (
-                      <DisplayAppearanceCard
-                        backgroundOpacity={chatbotBgOpacity}
-                        displaySize={chatbotDisplayLevel}
-                        onChangeOpacity={handleChatbotOpacityChange}
-                        onChangeDisplaySize={handleChatbotDisplayLevelChange}
-                        displaySettings={displaySettings}
-                        onUpdateDisplaySettings={onUpdateDisplaySettings}
-                      />
+                      <section className="space-y-2">
+                        <div className="px-0.5">
+                          <h3 className="text-xs font-semibold text-white">Appearance &amp; Display</h3>
+                          <p className="text-[10.5px] text-neutral-400">Theme, scale, hologram brightness &amp; chat opacity</p>
+                        </div>
+                        <DisplayAppearanceCard
+                          backgroundOpacity={chatbotBgOpacity}
+                          displaySize={chatbotDisplayLevel}
+                          onChangeOpacity={handleChatbotOpacityChange}
+                          onChangeDisplaySize={handleChatbotDisplayLevelChange}
+                          displaySettings={displaySettings}
+                          onUpdateDisplaySettings={onUpdateDisplaySettings}
+                        />
+                      </section>
+                    )}
+
+                    {/* 6. AI Providers & APIs (cleanly consolidates blue More Options model/API tools) */}
+                    {showProvidersSection && (
+                      <section className="rounded-xl border border-white/10 bg-[#070c18] p-3.5 space-y-2.5">
+                        <div className="flex items-center gap-2">
+                          <Cpu className="h-3.5 w-3.5 text-sky-300 shrink-0" />
+                          <div className="min-w-0">
+                            <h3 className="text-xs font-semibold text-white">AI Providers &amp; APIs</h3>
+                            <p className="text-[10.5px] text-neutral-400">Models, routing, plugins &amp; external API access</p>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {onOpenWorkspaceTab && (
+                            <>
+                              <button
+                                type="button"
+                                data-testid="settings-open-providers-btn"
+                                onClick={() => openTab("providers")}
+                                className="flex items-center gap-2.5 rounded-xl border border-white/10 bg-[#0b1222] px-3 py-2.5 text-left hover:border-sky-400/50 transition-colors cursor-pointer"
+                              >
+                                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-500/12 text-sky-300">
+                                  <Cpu className="h-4 w-4" />
+                                </span>
+                                <span className="text-xs font-medium text-white truncate">Providers</span>
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="settings-open-plugins-btn"
+                                onClick={() => openTab("integrations")}
+                                className="flex items-center gap-2.5 rounded-xl border border-white/10 bg-[#0b1222] px-3 py-2.5 text-left hover:border-sky-400/50 transition-colors cursor-pointer"
+                              >
+                                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-500/12 text-sky-300">
+                                  <Plug className="h-4 w-4" />
+                                </span>
+                                <span className="text-xs font-medium text-white truncate">Plugins &amp; APIs</span>
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="settings-open-models-btn"
+                                onClick={() => openTab("models")}
+                                className="flex items-center gap-2.5 rounded-xl border border-white/10 bg-[#0b1222] px-3 py-2.5 text-left hover:border-sky-400/50 transition-colors cursor-pointer"
+                              >
+                                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-500/12 text-sky-300">
+                                  <Sliders className="h-4 w-4" />
+                                </span>
+                                <span className="text-xs font-medium text-white truncate">AI Models &amp; Router</span>
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            data-testid="settings-open-create-api-btn"
+                            onClick={() => setSettingsView("create-api")}
+                            className="flex items-center gap-2.5 rounded-xl border border-emerald-400/35 bg-[#061c16] px-3 py-2.5 text-left hover:border-emerald-300/70 transition-colors cursor-pointer"
+                          >
+                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-300">
+                              <KeyRound className="h-4 w-4" />
+                            </span>
+                            <span className="text-xs font-medium text-white truncate">Create API</span>
+                          </button>
+                        </div>
+                      </section>
+                    )}
+
+                    {/* 7. GPU Connections */}
+                    {showGpuSection && onOpenWorkspaceTab && (
+                      <section className="rounded-xl border border-white/10 bg-[#070c18] p-3.5">
+                        <button
+                          type="button"
+                          data-testid="settings-open-gpu-btn"
+                          onClick={() => openTab("images")}
+                          className="w-full flex items-center justify-between gap-3 text-left cursor-pointer group"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-500/12 text-sky-300">
+                              <Zap className="h-4 w-4" />
+                            </span>
+                            <div className="min-w-0">
+                              <h3 className="text-xs font-semibold text-white">GPU Connections</h3>
+                              <p className="text-[10.5px] text-neutral-400 truncate">
+                                Connect Kaggle / remote Free GPU endpoint
+                              </p>
+                            </div>
+                          </div>
+                          <ChevronRight className="h-4 w-4 text-neutral-400 group-hover:text-sky-300 shrink-0" />
+                        </button>
+                      </section>
+                    )}
+
+                    {/* 8. Voice & Audio */}
+                    {showVoiceSection && (
+                      <section className="rounded-xl border border-white/10 bg-[#070c18] p-3.5">
+                        <button
+                          type="button"
+                          data-testid="settings-open-voice-studio-btn"
+                          onClick={() => setSettingsView("voice")}
+                          className="w-full flex items-center justify-between gap-3 text-left cursor-pointer group"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-500/12 text-sky-300">
+                              <Sliders className="h-4 w-4" />
+                            </span>
+                            <div className="min-w-0">
+                              <h3 className="text-xs font-semibold text-white">Voice &amp; Character Studio</h3>
+                              <p className="text-[10.5px] text-neutral-400 truncate">
+                                Manage voices, tones &amp; neural speech
+                              </p>
+                            </div>
+                          </div>
+                          <ChevronRight className="h-4 w-4 text-neutral-400 group-hover:text-sky-300 shrink-0" />
+                        </button>
+                      </section>
+                    )}
+
+                    {/* 9. Performance & Optimization */}
+                    {showPerformanceSection && onUpdateAnimationSettings && (
+                      <section className="rounded-xl border border-white/10 bg-[#070c18] p-3.5 space-y-2.5">
+                        <div className="flex items-center gap-2">
+                          <Gauge className="h-3.5 w-3.5 text-sky-300 shrink-0" />
+                          <div className="min-w-0">
+                            <h3 className="text-xs font-semibold text-white">Performance &amp; Optimization</h3>
+                            <p className="text-[10.5px] text-neutral-400">Adaptive mobile GPU budget &amp; idle sleep</p>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          aria-pressed={animationSettings.autoAdaptMobile}
+                          onClick={() =>
+                            onUpdateAnimationSettings({
+                              ...animationSettings,
+                              autoAdaptMobile: !animationSettings.autoAdaptMobile,
+                            })
+                          }
+                          className="w-full flex items-center justify-between rounded-xl border border-white/10 bg-[#0b1222] px-3 py-2 text-xs text-neutral-200 hover:border-sky-400/50 cursor-pointer"
+                        >
+                          <span>Auto-Adapt for Mobile GPU</span>
+                          <span className={animationSettings.autoAdaptMobile ? "font-semibold text-sky-300" : "text-neutral-500"}>
+                            {animationSettings.autoAdaptMobile ? "ON" : "OFF"}
+                          </span>
+                        </button>
+
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs text-neutral-200">Idle Sleep Timeout</span>
+                          <select
+                            value={animationSettings.sleepTimeoutSec}
+                            onChange={(e) =>
+                              onUpdateAnimationSettings({
+                                ...animationSettings,
+                                sleepTimeoutSec: Number(e.target.value),
+                              })
+                            }
+                            aria-label="Idle sleep timeout"
+                            className="rounded-lg border border-white/15 bg-black px-2.5 py-1.5 text-xs text-neutral-100"
+                          >
+                            <option value={30}>30s</option>
+                            <option value={90}>90s</option>
+                            <option value={300}>5m</option>
+                            <option value={0}>Never</option>
+                          </select>
+                        </div>
+                      </section>
+                    )}
+
+                    {/* 10. Advanced Settings */}
+                    {showAdvancedSection && (
+                      <section className="rounded-xl border border-white/10 bg-[#070c18] p-3.5 space-y-2.5">
+                        <div className="flex items-center gap-2">
+                          <Settings2 className="h-3.5 w-3.5 text-sky-300 shrink-0" />
+                          <div className="min-w-0">
+                            <h3 className="text-xs font-semibold text-white">Advanced Settings</h3>
+                            <p className="text-[10.5px] text-neutral-400">Package &amp; export full application source</p>
+                          </div>
+                        </div>
+                        <SourceExportMenu
+                          label="Export Source (APK / ZIP)"
+                          className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-sky-400/40 bg-[#0b152a] px-4 py-2.5 text-xs font-semibold text-sky-100 hover:border-sky-300 hover:bg-[#102040] cursor-pointer transition-colors"
+                        />
+                      </section>
                     )}
                   </>
                 )}

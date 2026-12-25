@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { getEffectiveSelfHostedConfig } from "./selfHostedConfig.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -16,6 +17,7 @@ import {
 export type VoiceIdentityId = "aether" | "aeris" | "lyra" | "sera" | "orion";
 export type VoiceProviderId =
   | "auto"
+  | "self-hosted-tts"
   | "gemini-tts"
   | "openai-tts"
   | "elevenlabs"
@@ -284,6 +286,7 @@ export function normalizePersistedVoiceSettings(
 ): PersistedVoiceSettings {
   const validProviders: VoiceProviderId[] = [
     "auto",
+    "self-hosted-tts",
     "gemini-tts",
     "openai-tts",
     "elevenlabs",
@@ -691,6 +694,17 @@ export function getVoiceSystemStatus(): {
           "Uses a single unified ElevenLabs Voice ID across all companions when configured.",
       },
       {
+        provider: "self-hosted-tts",
+        label: "Open-Source Meta MMS-TTS (Hi / Mr / En · Non-Commercial CC-BY-NC-4.0)",
+        available: Boolean(getEffectiveSelfHostedConfig().ttsUrl),
+        reason: getEffectiveSelfHostedConfig().ttsUrl
+          ? "Self-hosted MMS-TTS endpoint configured (Kaggle T4 x2 / persistent vault, 0 external API keys)."
+          : "Optional free-tier connector: add your Kaggle T4 x2 URL in Free GPU Settings or SELF_HOSTED_TTS_URL.",
+        profileSupport: "preset-style",
+        compatibilityNote:
+          "License: CC-BY-NC-4.0 (non-commercial research/personal use only). For commercial use, swap in Apache-2.0/MIT alternatives such as Indic-Parler-TTS, Kokoro-82M, or Piper TTS.",
+      },
+      {
         provider: "browser-speech",
         label: "Browser Native Speech",
         available: true,
@@ -864,11 +878,12 @@ export function buildTtsCacheKey(params: {
   pitch: number;
   geminiVoice?: string;
   customElevenLabsVoiceId?: string;
+  separateVoiceCache?: boolean;
 }): string {
   const payload = JSON.stringify({
     v: 5,
     t: params.text.trim(),
-    id: "universal",
+    id: params.separateVoiceCache ? params.voiceIdentity : "universal",
     p: params.provider,
     gv: params.geminiVoice || UNIVERSAL_GEMINI_VOICE,
     l: params.language,
@@ -1160,6 +1175,7 @@ export async function synthesizeVoiceSpeech(params: {
     });
   }
 
+  const hasSelfHostedTtsConfigured = Boolean(getEffectiveSelfHostedConfig().ttsUrl);
   const cacheKey = buildTtsCacheKey({
     text: shapedText,
     voiceIdentity: identity,
@@ -1170,6 +1186,9 @@ export async function synthesizeVoiceSpeech(params: {
     pitch,
     geminiVoice: resolvedGeminiVoice,
     customElevenLabsVoiceId: resolvedCustomElevenId,
+    separateVoiceCache:
+      requestedProvider === "self-hosted-tts" ||
+      (requestedProvider === "auto" && hasSelfHostedTtsConfigured),
   });
 
   if (!params.bypassCache && shapedText.length <= 2400) {
@@ -1191,9 +1210,12 @@ export async function synthesizeVoiceSpeech(params: {
 
   // If user configured a custom ElevenLabs Voice ID for this character and provider is auto,
   // try ElevenLabs first if connected so their custom/licensed character voice speaks immediately.
+  const hasSelfHostedTts = Boolean(getEffectiveSelfHostedConfig().ttsUrl);
   const order: Array<Exclude<VoiceProviderId, "auto" | "browser-speech">> =
     requestedProvider === "auto"
-      ? resolvedCustomElevenId
+      ? hasSelfHostedTts
+        ? ["self-hosted-tts", "gemini-tts", "openai-tts", "elevenlabs"]
+        : resolvedCustomElevenId
         ? ["elevenlabs", "gemini-tts", "openai-tts"]
         : ["gemini-tts", "openai-tts", "elevenlabs"]
       : [requestedProvider];
@@ -1203,6 +1225,71 @@ export async function synthesizeVoiceSpeech(params: {
   let lastRetryAfterMs: number | null = null;
 
   for (const candidate of order) {
+    if (candidate === "self-hosted-tts") {
+      const effTts = getEffectiveSelfHostedConfig();
+      const rawUrl = effTts.ttsUrl;
+      let parsed: URL | null = null;
+      try {
+        const u = new URL(rawUrl);
+        if (u.protocol === "http:" || u.protocol === "https:") parsed = u;
+      } catch {
+        parsed = null;
+      }
+      if (!parsed) {
+        errors.push("SELF_HOSTED_TTS_URL is not configured with a valid http(s) URL.");
+        continue;
+      }
+      const token = effTts.authToken;
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const endpoint = `${rawUrl.replace(/\/+$/, "")}/tts`;
+      try {
+        const resp = await withTimeout(
+          fetch(endpoint, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+              text: shapedText.slice(0, 1200),
+              language: detectedLanguage,
+              voice: identity,
+              speed,
+              pitch,
+              emotion,
+            }),
+          }),
+          25_000,
+          "Self-Hosted MMS-TTS"
+        );
+        if (!resp.ok) {
+          errors.push(`Self-hosted TTS HTTP ${resp.status}`);
+          continue;
+        }
+        const buf = Buffer.from(await resp.arrayBuffer());
+        if (buf.length < 64) {
+          errors.push("Self-hosted TTS returned empty audio.");
+          continue;
+        }
+        const result = {
+          audioBase64: buf.toString("base64"),
+          mimeType: resp.headers.get("content-type")?.includes("mpeg") ? "audio/mpeg" : "audio/wav",
+          providerUsed: "self-hosted-tts" as const,
+          voiceIdentity: identity,
+          voicePreset: `mms-${identity}`,
+          modelUsed: `facebook/mms-tts-${detectedLanguage.startsWith("hi") ? "hin" : detectedLanguage.startsWith("mr") ? "mar" : "eng"}`,
+          cacheHit: false,
+          detectedLanguage,
+          voiceModelTier: "native-ai" as const,
+        };
+        if (shapedText.length <= 2400) {
+          writeTtsDiskCache(cacheKey, result);
+        }
+        return result;
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : "Self-hosted TTS unreachable.");
+        continue;
+      }
+    }
+
     if (candidate === "gemini-tts") {
       if (!getGeminiApiKey()) {
         errors.push("Primary neural TTS key is not configured.");

@@ -2,11 +2,15 @@ export type ActivePage = "dashboard" | "chatbot" | "voice";
 
 export type ChatbotWorkspaceTab =
   | "chat"
+  | "agent"
   | "ide"
   | "intelligence"
   | "cognitive"
   | "acquisition"
   | "images"
+  | "3d-studio"
+  | "creation-studio"
+  | "providers"
   | "library"
   | "projects"
   | "models"
@@ -87,6 +91,7 @@ export type VoiceIdentityId = "aether" | "aeris" | "lyra" | "sera" | "orion";
 
 export type VoiceProviderId =
   | "auto"
+  | "self-hosted-tts"
   | "gemini-tts"
   | "openai-tts"
   | "elevenlabs"
@@ -578,8 +583,13 @@ export interface CreativeActionMeta {
     | "generate_3d_text"
     | "generate_3d_image"
     | "modify_3d_material"
-    | "export_3d";
-  targetTab: "images" | "3d";
+    | "export_3d"
+    | "open_creation_studio"
+    | "open_video_studio"
+    | "open_audio_studio"
+    | "open_game_studio";
+  targetTab: "images" | "3d" | "creation-studio";
+  studioCategory?: "images" | "3d" | "video" | "audio" | "apps" | "games" | "designs";
   prompt?: string;
   stylePreset?: string;
   aspectRatio?: string;

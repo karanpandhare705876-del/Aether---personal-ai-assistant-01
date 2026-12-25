@@ -731,3 +731,45 @@ export function transliterateDevanagariToLatin(text: string): string {
   return out.replace(/\s+/g, " ").trim();
 }
 
+/**
+ * Distinct acoustic tuning presets applied by open-source (Meta MMS-TTS)
+ * and local browser speech synthesis so ORION, LYRA & SERA sound noticeably
+ * distinct while keeping the universal Gemini Sulafat voice default intact.
+ */
+export const VOICE_COMPANION_TUNING: Record<
+  VoiceIdentityId,
+  { speedMul: number; pitchMul: number; toneNote: string; samplePauseMs: number }
+> = {
+  orion: {
+    speedMul: 0.95,
+    pitchMul: 0.86,
+    toneNote: "Grounded, calm, composed male-toned cadence",
+    samplePauseMs: 260,
+  },
+  lyra: {
+    speedMul: 1.02,
+    pitchMul: 1.04,
+    toneNote: "Clear, bright, articulate female cadence",
+    samplePauseMs: 210,
+  },
+  sera: {
+    speedMul: 0.96,
+    pitchMul: 1.12,
+    toneNote: "Soft, gentle, warm expressive female cadence",
+    samplePauseMs: 250,
+  },
+  aether: {
+    speedMul: 0.98,
+    pitchMul: 0.94,
+    toneNote: "Balanced, clear analytical assistant tone",
+    samplePauseMs: 220,
+  },
+  aeris: {
+    speedMul: 1.0,
+    pitchMul: 1.06,
+    toneNote: "Expressive, warm holographic companion cadence",
+    samplePauseMs: 220,
+  },
+};
+
+

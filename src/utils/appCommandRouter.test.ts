@@ -271,7 +271,15 @@ test("routes companion identity, 3D Studio, and bare clarification prompts clean
   assert.equal(studio3d.command.type, "navigate");
   if (studio3d.command.type === "navigate") {
     assert.equal(studio3d.command.target, "chatbot");
-    assert.equal(studio3d.command.tab, "images");
+    assert.equal(studio3d.command.tab, "3d-studio");
+  }
+
+  const creationStudio = routeAppCommand("Open Creation Studio.");
+  assert.equal(creationStudio.kind, "command");
+  assert.equal(creationStudio.command.type, "navigate");
+  if (creationStudio.command.type === "navigate") {
+    assert.equal(creationStudio.command.target, "chatbot");
+    assert.equal(creationStudio.command.tab, "creation-studio");
   }
 
   const clarifyMode = routeAppCommand("Change the AI mode.");

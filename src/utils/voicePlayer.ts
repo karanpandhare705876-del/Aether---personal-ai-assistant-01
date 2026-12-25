@@ -1330,7 +1330,10 @@ class VoiceAudioController {
     const verySlowOrOffline = isVerySlowOrOfflineNetwork();
     const slowLink = isSlowNetwork();
     const explicitNamedCloudProvider =
-      opts.provider === "gemini-tts" || opts.provider === "elevenlabs" || opts.provider === "openai-tts";
+      opts.provider === "self-hosted-tts" ||
+      opts.provider === "gemini-tts" ||
+      opts.provider === "elevenlabs" ||
+      opts.provider === "openai-tts";
     // When user taps explicit Play/Neural API in Voice Studio, don't let an old cooldown silently block them.
     if (opts.explicitApi) {
       this.clearCloudCooldown();

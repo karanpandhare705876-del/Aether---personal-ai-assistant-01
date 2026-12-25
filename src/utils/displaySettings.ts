@@ -8,6 +8,8 @@ export interface AppDisplaySettings {
   hologramBrightness: number;
   /** Whether the 3D AETHER Core / AERIS Hologram stage visual is visible. */
   hologramVisible: boolean;
+  /** Optional user override to minimize UI and hologram motion. */
+  reducedMotion?: boolean;
 }
 
 export const DISPLAY_SETTINGS_STORAGE_KEY = "aether-display-settings-v1";
@@ -24,6 +26,7 @@ export const DEFAULT_DISPLAY_SETTINGS: AppDisplaySettings = {
   displayScale: 1,
   hologramBrightness: 1,
   hologramVisible: true,
+  reducedMotion: false,
 };
 
 function round2(n: number): number {
@@ -62,6 +65,10 @@ export function normalizeDisplaySettings(
       typeof raw?.hologramVisible === "boolean"
         ? raw.hologramVisible
         : DEFAULT_DISPLAY_SETTINGS.hologramVisible,
+    reducedMotion:
+      typeof raw?.reducedMotion === "boolean"
+        ? raw.reducedMotion
+        : DEFAULT_DISPLAY_SETTINGS.reducedMotion,
   };
 }
 
@@ -106,4 +113,5 @@ export function applyAppDisplaySettings(settings: AppDisplaySettings): void {
     "--aether-hologram-brightness",
     String(clampHologramBrightness(settings.hologramBrightness))
   );
+  root.classList.toggle("reduced-motion", Boolean(settings.reducedMotion));
 }

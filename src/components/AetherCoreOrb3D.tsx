@@ -1497,49 +1497,64 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
       controls.update();
 
       // Core plasma, abyssal inner sphere, nucleus, sprite corona, wave disc & dual Fresnel shells
-      const breathing = dampedScaleBias + Math.sin(pulsePhase) * dampedPulseDepth;
+      const prefersReduced =
+        typeof document !== "undefined" &&
+        (document.documentElement.classList.contains("reduced-motion") ||
+          window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
+      const motionScale = prefersReduced ? 0.22 : 1;
+
+      // Golden-ratio multi-harmonic breathing avoids repetitive robotic loops
+      const harmonicWave =
+        Math.sin(pulsePhase) * 0.62 +
+        Math.sin(pulsePhase * 1.61803 + 0.85) * 0.26 +
+        Math.cos(pulsePhase * 0.61803 + 2.15) * 0.12;
+      const breathing = dampedScaleBias + harmonicWave * dampedPulseDepth * motionScale;
       const energyLevel =
         (0.28 + smoothAmp * 0.95 + (act === "thinking" || act === "working" ? 0.55 : 0)) *
         activationLevel;
 
       abyssCoreMesh.scale.setScalar(breathing * 0.96);
-      abyssCoreMesh.rotation.y -= delta * 0.32 * dampedRingSpeed;
-      abyssCoreMat.uniforms.uTime.value = elapsed;
+      abyssCoreMesh.rotation.y -= delta * 0.32 * dampedRingSpeed * motionScale;
+      abyssCoreMat.uniforms.uTime.value = elapsed * motionScale;
       abyssCoreMat.uniforms.uEnergy.value = energyLevel;
       abyssCoreMat.uniforms.uOpacity.value = (isDormant ? 0.85 : 0.98) * activationLevel;
       abyssCoreMat.uniforms.uAbyssColor.value.copy(currentAbyss);
       abyssCoreMat.uniforms.uVeinColor.value.copy(currentPrimary);
 
-      nucleusMesh.scale.setScalar(0.92 + smoothAmp * 0.32 + Math.sin(pulsePhase * 1.4) * 0.06);
+      nucleusMesh.scale.setScalar(
+        0.92 + smoothAmp * 0.32 + (Math.sin(pulsePhase * 1.4) * 0.045 + Math.cos(pulsePhase * 2.23) * 0.02) * motionScale
+      );
       nucleusMat.color.copy(currentSecondary);
-      nucleusMat.opacity = (isDormant ? 0.4 : 0.94) * activationLevel;
+      nucleusMat.opacity = (isDormant ? 0.4 : 0.95) * activationLevel;
 
       plasmaCoreMesh.scale.setScalar(breathing);
-      plasmaCoreMesh.rotation.y += delta * 0.48 * dampedRingSpeed;
-      plasmaMat.uniforms.uTime.value = elapsed;
+      plasmaCoreMesh.rotation.y += delta * 0.48 * dampedRingSpeed * motionScale;
+      plasmaMat.uniforms.uTime.value = elapsed * motionScale;
       plasmaMat.uniforms.uEnergy.value = energyLevel;
       plasmaMat.uniforms.uOpacity.value = dampedCoreOpacity * activationLevel;
       plasmaMat.uniforms.uPrimaryColor.value.copy(currentPrimary);
       plasmaMat.uniforms.uSecondaryColor.value.copy(currentSecondary);
       plasmaMat.uniforms.uAccentColor.value.copy(accentBlend);
 
-      const coronaScale = (1.28 + smoothAmp * 0.3 + Math.sin(pulsePhase * 0.9) * 0.06) * activationLevel;
+      const coronaScale = (1.28 + smoothAmp * 0.3 + harmonicWave * 0.055 * motionScale) * activationLevel;
       coronaSprite.scale.set(coronaScale, coronaScale, 1);
       coronaSpriteMat.color.copy(currentSecondary);
       coronaSpriteMat.opacity = (isDormant ? 0.42 : 0.96) * activationLevel;
 
       godRayPlane.quaternion.copy(camera.quaternion);
-      godRayMat.uniforms.uTime.value = elapsed;
+      godRayPlane.rotateZ(Math.sin(elapsed * 0.14) * 0.09 * motionScale);
+      godRayMat.uniforms.uTime.value = elapsed * motionScale;
       godRayMat.uniforms.uEnergy.value = energyLevel;
       godRayMat.uniforms.uColor.value.copy(currentPrimary);
       godRayMat.uniforms.uCoreWhite.value.copy(currentSecondary);
       godRayMat.uniforms.uOpacity.value =
         (isDormant ? 0.14 : 0.34 + smoothAmp * 0.24) * activationLevel;
 
-      gimbalGroup.rotation.y += delta * 0.22 * dampedRingSpeed;
-      gimbalGroup.rotation.x = Math.sin(elapsed * 0.32) * 0.22;
-      latticeMesh.rotation.y -= delta * 0.36 * dampedRingSpeed;
-      latticeMesh.rotation.z += delta * 0.18 * dampedRingSpeed;
+      gimbalGroup.rotation.y += delta * 0.22 * dampedRingSpeed * motionScale;
+      gimbalGroup.rotation.x =
+        (Math.sin(elapsed * 0.32) * 0.18 + Math.cos(elapsed * 0.197) * 0.07) * motionScale;
+      latticeMesh.rotation.y -= delta * 0.36 * dampedRingSpeed * motionScale;
+      latticeMesh.rotation.z += delta * 0.18 * dampedRingSpeed * motionScale;
       latticeMat.color.copy(currentPrimary);
       latticeMat.opacity = (isDormant ? 0.08 : 0.18 + smoothAmp * 0.18) * activationLevel;
       emitterCoreMat.color.copy(currentSecondary);
@@ -1547,31 +1562,31 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
       titaniumMat.emissiveIntensity = (isDormant ? 0.12 : 0.34 + smoothAmp * 0.35) * activationLevel;
 
       innerFresnelShellMesh.scale.setScalar((breathing * 1.03 + smoothAmp * 0.06) * activationLevel);
-      innerFresnelShellMesh.rotation.y -= delta * 0.28 * dampedRingSpeed;
-      innerFresnelMat.uniforms.uTime.value = elapsed;
+      innerFresnelShellMesh.rotation.y -= delta * 0.28 * dampedRingSpeed * motionScale;
+      innerFresnelMat.uniforms.uTime.value = elapsed * motionScale;
       innerFresnelMat.uniforms.uPower.value = dampedFresnelPower * 1.15;
       innerFresnelMat.uniforms.uColor.value.copy(currentSecondary);
       innerFresnelMat.uniforms.uAccent.value.copy(currentPrimary);
       innerFresnelMat.uniforms.uOpacity.value = (isDormant ? 0.18 : 0.48 + smoothAmp * 0.25) * activationLevel;
 
       fresnelShellMesh.scale.setScalar((breathing * 1.06 + smoothAmp * 0.09) * activationLevel);
-      fresnelMat.uniforms.uTime.value = elapsed;
+      fresnelMat.uniforms.uTime.value = elapsed * motionScale;
       fresnelMat.uniforms.uPower.value = dampedFresnelPower;
       fresnelMat.uniforms.uColor.value.copy(currentPrimary);
       fresnelMat.uniforms.uAccent.value.copy(accentBlend);
       fresnelMat.uniforms.uOpacity.value =
         (isDormant ? 0.3 : 0.74 + smoothAmp * 0.28) * activationLevel;
 
-      waveDiscMat.uniforms.uTime.value = elapsed;
+      waveDiscMat.uniforms.uTime.value = elapsed * motionScale;
       waveDiscMat.uniforms.uEnergy.value = energyLevel;
       waveDiscMat.uniforms.uColor.value.copy(currentPrimary);
       waveDiscMat.uniforms.uOpacity.value =
         (isDormant ? 0.1 : 0.36 + smoothAmp * 0.35) * activationLevel;
-      waveDiscMesh.rotation.z = ringPhase * 0.24;
+      waveDiscMesh.rotation.z = ringPhase * 0.24 * motionScale;
 
       containmentRingGroup.quaternion.copy(camera.quaternion);
-      containmentRingGroup.rotateZ(ringPhase * 0.16);
-      const ringPulse = 1 + smoothAmp * 0.07 + Math.sin(pulsePhase * 0.85) * 0.015;
+      containmentRingGroup.rotateZ(ringPhase * 0.16 * motionScale);
+      const ringPulse = 1 + smoothAmp * 0.07 + harmonicWave * 0.016 * motionScale;
       primaryContainmentRing.scale.setScalar(ringPulse);
       innerContainmentRing.scale.setScalar(ringPulse);
       outerHaloRing.scale.setScalar(ringPulse * 1.015);
@@ -1582,21 +1597,26 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
       outerHaloMat.color.copy(accentBlend);
       outerHaloMat.opacity = (isDormant ? 0.14 : 0.46) * activationLevel;
 
-      customCoreGroup.rotation.y += delta * 0.4 * dampedRingSpeed;
+      customCoreGroup.rotation.y += delta * 0.4 * dampedRingSpeed * motionScale;
       coreLight.color.copy(currentPrimary);
-      coreLight.intensity = (isDormant ? 1.25 : 3.4 + smoothAmp * 2.6) * activationLevel;
+      coreLight.intensity = (isDormant ? 1.25 : 3.4 + smoothAmp * 2.6 + harmonicWave * 0.28 * motionScale) * activationLevel;
 
-      // Multi-layered gyroscopic orbital rings with harmonic precession
+      // Multi-layered gyroscopic orbital rings with organic golden-ratio precession
       if (budget.enableOrbitalRings) {
         for (let i = 0; i < orbitalRings.length; i++) {
           const item = orbitalRings[i];
-          item.group.rotation.z += delta * item.speedZ * dampedRingSpeed;
+          const phiOffset = i * 1.61803;
+          item.group.rotation.z += delta * item.speedZ * dampedRingSpeed * motionScale;
           item.group.rotation.y =
             item.baseRy +
-            ringPhase * item.speedY * 0.35 +
-            Math.sin(elapsed * item.wobbleFreq + i) * item.wobbleAmp;
+            ringPhase * item.speedY * 0.35 * motionScale +
+            Math.sin(elapsed * item.wobbleFreq + phiOffset) * item.wobbleAmp * motionScale;
           item.group.rotation.x =
-            item.baseRx + Math.cos(elapsed * item.wobbleFreq * 0.8 + i * 1.2) * item.wobbleAmp * 0.7;
+            item.baseRx +
+            (Math.cos(elapsed * item.wobbleFreq * 0.8 + phiOffset * 1.2) * 0.72 +
+              Math.sin(elapsed * item.wobbleFreq * 0.43 + phiOffset) * 0.28) *
+              item.wobbleAmp *
+              motionScale;
 
           item.mat.color.copy(i === 0 ? currentSecondary : currentPrimary);
           item.mat.opacity =

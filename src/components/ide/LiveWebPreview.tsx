@@ -26,6 +26,7 @@ export interface LiveWebPreviewProps {
   srcDoc: string;
   entryLabel?: string;
   onReload: () => void;
+  onConsoleErrorsChange?: (errors: string[]) => void;
 }
 
 function escapeScriptTag(code: string): string {
@@ -179,6 +180,7 @@ export const LiveWebPreview: React.FC<LiveWebPreviewProps> = ({
   srcDoc,
   entryLabel,
   onReload,
+  onConsoleErrorsChange,
 }) => {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const msgCounterRef = useRef(0);
@@ -199,6 +201,11 @@ export const LiveWebPreview: React.FC<LiveWebPreviewProps> = ({
   useEffect(() => {
     setLogs([]);
   }, [bridgeToken]);
+
+  useEffect(() => {
+    if (!onConsoleErrorsChange) return;
+    onConsoleErrorsChange(logs.filter((e) => e.level === "error").map((e) => e.text));
+  }, [logs, onConsoleErrorsChange]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -225,7 +232,10 @@ export const LiveWebPreview: React.FC<LiveWebPreviewProps> = ({
         minute: "2-digit",
         second: "2-digit",
       });
-      setLogs((prev) => [...prev.slice(-79), { id: msgCounterRef.current, level, text, ts }]);
+      setLogs((prev) => [
+        ...prev.slice(-79),
+        { id: msgCounterRef.current, level, text, ts },
+      ]);
       if (level === "error") {
         setConsoleOpen(true);
       }

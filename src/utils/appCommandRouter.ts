@@ -1572,7 +1572,19 @@ export function routeAppCommand(
   const tabRoutes: Array<{ rx: RegExp; tab: ChatbotWorkspaceTab }> = [
     { rx: /\b(master\s*ide|ide|code\s*editor|coding\s*workspace)\b/i, tab: "ide" },
     {
-      rx: /\b(image\s*studio|images\s*studio|3d\s*studio|3\s*d\s*studio|photo\s*studio|picture\s*studio|images\s*tab)\b/i,
+      rx: /\b(3d\s*studio|3\s*d\s*studio|3d\s*creation|3d\s*gallery|3d\s*models?|3d\s*creator)\b/i,
+      tab: "3d-studio",
+    },
+    {
+      rx: /\b(creation\s*studio|create\s*studio|creator\s*studio|universal\s*creation)\b/i,
+      tab: "creation-studio",
+    },
+    {
+      rx: /\b(creative\s*providers?|providers?\s*hub|providers?)\b/i,
+      tab: "providers",
+    },
+    {
+      rx: /\b(image\s*studio|images\s*studio|images\s*gallery|photo\s*studio|picture\s*studio|images\s*tab)\b/i,
       tab: "images",
     },
     { rx: /\b(intelligence\s*lab|intel\s*lab)\b/i, tab: "intelligence" },

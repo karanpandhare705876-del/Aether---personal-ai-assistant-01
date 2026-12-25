@@ -6,15 +6,27 @@ import { getAuthHeaders } from "./apiClient";
 
 export type ThreeArchetypeId =
   | "eagle"
+  | "phoenix"
   | "dragon"
+  | "wolf"
   | "character"
   | "robot"
   | "car"
+  | "mech-tank"
   | "spaceship"
+  | "drone"
+  | "helicopter"
   | "chair"
+  | "sofa"
   | "table"
   | "building"
+  | "house"
+  | "castle"
+  | "temple"
   | "sword"
+  | "shield"
+  | "helmet"
+  | "guitar"
   | "tree"
   | "lamp"
   | "crystal"
@@ -26,13 +38,34 @@ export type MaterialPresetId =
   | "metallic-blue"
   | "brushed-gold"
   | "chrome"
+  | "titanium"
   | "carbon"
   | "glass"
   | "obsidian"
   | "wood"
   | "clay"
+  | "matte-ceramic"
   | "cyber-neon"
-  | "bronze";
+  | "bronze"
+  | "emerald-jade"
+  | "crimson-anodized"
+  | "leather-tan"
+  | "holo-wire";
+
+export type TextureKind =
+  | "feather"
+  | "brushed"
+  | "carbon"
+  | "wood"
+  | "stone"
+  | "cyber"
+  | "scale"
+  | "fabric"
+  | "glass-grid"
+  | "bark"
+  | "foliage"
+  | "armor"
+  | "leather";
 
 export type ThreeExportFormat = "glb" | "gltf" | "obj" | "stl";
 
@@ -51,6 +84,11 @@ export interface ThreeAssetParams {
   pedestal: boolean;
   haloRing: boolean;
   emissiveTrim: boolean;
+  modularWings?: boolean;
+  modularArmor?: boolean;
+  modularCore?: boolean;
+  modularBlades?: boolean;
+  modularPod?: boolean;
   sourceImageDataUrl?: string;
   normalMapDataUrl?: string;
   referenceTextureDataUrl?: string;
@@ -77,15 +115,27 @@ export interface BuiltThreeAsset {
 
 export const THREE_ARCHETYPES: Array<{ id: ThreeArchetypeId; label: string; category: string }> = [
   { id: "eagle", label: "Eagle", category: "Creature" },
+  { id: "phoenix", label: "Solar Phoenix", category: "Creature" },
   { id: "dragon", label: "Dragon", category: "Creature" },
+  { id: "wolf", label: "Armored Wolf", category: "Creature" },
   { id: "character", label: "Character", category: "Humanoid" },
   { id: "robot", label: "Cyber Mech", category: "Humanoid" },
   { id: "car", label: "Supercar", category: "Vehicle" },
+  { id: "mech-tank", label: "Mech Tank", category: "Vehicle" },
   { id: "spaceship", label: "Starship", category: "Vehicle" },
+  { id: "drone", label: "Quad Drone", category: "Aircraft" },
+  { id: "helicopter", label: "Helicopter", category: "Aircraft" },
   { id: "chair", label: "Lounge Chair", category: "Furniture" },
+  { id: "sofa", label: "Modern Sofa", category: "Furniture" },
   { id: "table", label: "Modern Table", category: "Furniture" },
   { id: "building", label: "Skyscraper", category: "Architecture" },
-  { id: "sword", label: "Ornate Sword", category: "Prop" },
+  { id: "house", label: "Modern House", category: "Architecture" },
+  { id: "castle", label: "Citadel Castle", category: "Architecture" },
+  { id: "temple", label: "Sanctuary Temple", category: "Architecture" },
+  { id: "sword", label: "Ornate Sword", category: "Weapon" },
+  { id: "shield", label: "Battle Shield", category: "Weapon" },
+  { id: "helmet", label: "Cyber Helmet", category: "Armor" },
+  { id: "guitar", label: "Electric Guitar", category: "Object" },
   { id: "tree", label: "Stylized Tree", category: "Nature" },
   { id: "lamp", label: "Designer Lamp", category: "Product" },
   { id: "crystal", label: "Relic Crystal", category: "Artifact" },
@@ -103,7 +153,7 @@ export const MATERIAL_PRESETS: Array<{
   transmission?: number;
   emissive?: string;
   emissiveIntensity?: number;
-  textureKind?: "feather" | "brushed" | "carbon" | "wood" | "stone" | "cyber";
+  textureKind?: TextureKind;
 }> = [
   { id: "auto", label: "Auto PBR", color: "#64748b", roughness: 0.48, metalness: 0.2 },
   {
@@ -191,6 +241,62 @@ export const MATERIAL_PRESETS: Array<{
     metalness: 0.86,
     textureKind: "brushed",
   },
+  {
+    id: "titanium",
+    label: "Brushed Titanium",
+    color: "#94a3b8",
+    roughness: 0.26,
+    metalness: 0.94,
+    clearcoat: 0.35,
+    textureKind: "armor",
+  },
+  {
+    id: "emerald-jade",
+    label: "Emerald Jade",
+    color: "#10b981",
+    roughness: 0.16,
+    metalness: 0.12,
+    transmission: 0.45,
+    clearcoat: 0.95,
+    textureKind: "scale",
+  },
+  {
+    id: "crimson-anodized",
+    label: "Crimson Alloy",
+    color: "#be123c",
+    roughness: 0.22,
+    metalness: 0.88,
+    clearcoat: 0.8,
+    textureKind: "armor",
+  },
+  {
+    id: "matte-ceramic",
+    label: "Matte Ceramic",
+    color: "#e5e7eb",
+    roughness: 0.72,
+    metalness: 0.02,
+    clearcoat: 0.2,
+    textureKind: "stone",
+  },
+  {
+    id: "leather-tan",
+    label: "Saddle Leather",
+    color: "#854d27",
+    roughness: 0.68,
+    metalness: 0.04,
+    textureKind: "leather",
+  },
+  {
+    id: "holo-wire",
+    label: "Holo Prism",
+    color: "#38bdf8",
+    roughness: 0.12,
+    metalness: 0.4,
+    transmission: 0.6,
+    emissive: "#0284c7",
+    emissiveIntensity: 0.95,
+    textureKind: "cyber",
+  },
 ];
 
 export const DEFAULT_THREE_PARAMS: ThreeAssetParams = {
@@ -208,6 +314,11 @@ export const DEFAULT_THREE_PARAMS: ThreeAssetParams = {
   pedestal: false,
   haloRing: false,
   emissiveTrim: true,
+  modularWings: false,
+  modularArmor: false,
+  modularCore: false,
+  modularBlades: false,
+  modularPod: false,
 };
 
 export function normalizeArchetype(input?: string): ThreeArchetypeId {
@@ -221,12 +332,12 @@ function canUseCanvas(): boolean {
 }
 
 function makeCanvasTexture(
-  kind: "feather" | "brushed" | "carbon" | "wood" | "stone" | "cyber",
+  kind: TextureKind,
   baseHex: string,
   bump = false
 ): THREE.CanvasTexture | null {
   if (!canUseCanvas()) return null;
-  const size = 256;
+  const size = 512;
   const canvas = document.createElement("canvas");
   canvas.width = size;
   canvas.height = size;
@@ -345,6 +456,123 @@ function makeCanvasTexture(
       ctx.lineTo(size, i);
       ctx.stroke();
     }
+  } else if (kind === "scale") {
+    const rScale = 18;
+    for (let row = 0; row < size / 14 + 2; row++) {
+      const y = row * 14;
+      const offset = row % 2 === 0 ? 0 : rScale;
+      for (let x = -rScale; x < size + rScale; x += rScale * 2) {
+        ctx.strokeStyle = bump ? "#ececec" : `rgba(${Math.min(255, r + 35)},${Math.min(255, g + 35)},${Math.min(255, b + 35)},0.45)`;
+        ctx.fillStyle = bump ? "rgba(180,180,180,0.45)" : `rgba(${Math.max(0, r - 28)},${Math.max(0, g - 28)},${Math.max(0, b - 28)},0.32)`;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(x + offset, y, rScale, 0, Math.PI, false);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+  } else if (kind === "fabric") {
+    for (let y = 0; y < size; y += 4) {
+      ctx.fillStyle = bump
+        ? y % 8 === 0
+          ? "rgba(210,210,210,0.35)"
+          : "rgba(95,95,95,0.35)"
+        : y % 8 === 0
+        ? "rgba(255,255,255,0.06)"
+        : "rgba(0,0,0,0.08)";
+      ctx.fillRect(0, y, size, 2);
+    }
+    for (let x = 0; x < size; x += 4) {
+      ctx.fillStyle = bump
+        ? x % 8 === 0
+          ? "rgba(200,200,200,0.28)"
+          : "rgba(85,85,85,0.28)"
+        : x % 8 === 0
+        ? "rgba(255,255,255,0.05)"
+        : "rgba(0,0,0,0.06)";
+      ctx.fillRect(x, 0, 2, size);
+    }
+  } else if (kind === "glass-grid") {
+    const cw = 32;
+    const ch = 24;
+    for (let y = 0; y < size; y += ch) {
+      for (let x = 0; x < size; x += cw) {
+        const lit = ((x * 7 + y * 13) % 5) === 0;
+        ctx.fillStyle = bump
+          ? "#a0a0a0"
+          : lit
+          ? "rgba(186,230,253,0.48)"
+          : "rgba(15,23,42,0.58)";
+        ctx.fillRect(x + 2, y + 2, cw - 4, ch - 4);
+      }
+    }
+  } else if (kind === "bark") {
+    for (let x = 0; x < size; x += 5) {
+      ctx.strokeStyle = bump
+        ? x % 10 === 0
+          ? "#dcdcdc"
+          : "#444444"
+        : `rgba(${Math.max(0, r - 35)},${Math.max(0, g - 28)},${Math.max(0, b - 20)},0.65)`;
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      for (let y = 0; y <= size; y += 16) {
+        ctx.lineTo(x + Math.sin(y * 0.05 + x * 0.15) * 4, y);
+      }
+      ctx.stroke();
+    }
+  } else if (kind === "foliage") {
+    for (let i = 0; i < 240; i++) {
+      const lx = (i * 53) % size;
+      const ly = (i * 97) % size;
+      ctx.fillStyle = bump
+        ? i % 2 === 0
+          ? "rgba(215,215,215,0.4)"
+          : "rgba(70,70,70,0.4)"
+        : i % 3 === 0
+        ? `rgba(${Math.min(255, r + 35)},${Math.min(255, g + 45)},${Math.min(255, b + 15)},0.55)`
+        : `rgba(${Math.max(0, r - 25)},${Math.max(0, g - 25)},${Math.max(0, b - 10)},0.45)`;
+      ctx.beginPath();
+      ctx.ellipse(lx, ly, 8, 5, (i * 0.7) % Math.PI, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (kind === "armor") {
+    ctx.strokeStyle = bump ? "#363636" : "rgba(15,23,42,0.55)";
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(10, 10, size - 20, size - 20);
+    ctx.beginPath();
+    ctx.moveTo(0, size / 2);
+    ctx.lineTo(size, size / 2);
+    ctx.moveTo(size / 2, 0);
+    ctx.lineTo(size / 2, size);
+    ctx.stroke();
+    // Panel rivets
+    const rivets = [
+      [18, 18], [size - 18, 18], [18, size - 18], [size - 18, size - 18],
+      [size / 2 - 14, 18], [size / 2 + 14, 18],
+      [size / 2 - 14, size - 18], [size / 2 + 14, size - 18],
+    ];
+    for (const [rx, ry] of rivets) {
+      ctx.fillStyle = bump ? "#f0f0f0" : "rgba(255,255,255,0.45)";
+      ctx.beginPath();
+      ctx.arc(rx, ry, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (kind === "leather") {
+    for (let i = 0; i < 600; i++) {
+      const px = (i * 67) % size;
+      const py = (i * 113) % size;
+      ctx.fillStyle = bump
+        ? i % 2 === 0
+          ? "rgba(200,200,200,0.22)"
+          : "rgba(65,65,65,0.22)"
+        : i % 2 === 0
+        ? "rgba(255,255,255,0.04)"
+        : "rgba(0,0,0,0.08)";
+      ctx.beginPath();
+      ctx.arc(px, py, 1.8 + (i % 3), 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -363,7 +591,7 @@ function makeMat(opts: {
   transmission?: number;
   emissive?: string;
   emissiveIntensity?: number;
-  textureKind?: "feather" | "brushed" | "carbon" | "wood" | "stone" | "cyber";
+  textureKind?: TextureKind;
   doubleSide?: boolean;
   role?: "primary" | "secondary" | "accent" | "trim" | "glass";
 }): THREE.MeshPhysicalMaterial {
@@ -381,7 +609,7 @@ function makeMat(opts: {
     emissive: opts.emissive ? new THREE.Color(opts.emissive) : new THREE.Color(0x000000),
     emissiveIntensity: opts.emissiveIntensity ?? 0,
     ...(map ? { map } : {}),
-    ...(bumpMap ? { bumpMap, bumpScale: 0.02 } : {}),
+    ...(bumpMap ? { bumpMap, bumpScale: 0.024, roughnessMap: bumpMap } : {}),
     side: opts.doubleSide ? THREE.DoubleSide : THREE.FrontSide,
   });
   mat.userData.role = opts.role ?? "primary";
@@ -976,6 +1204,519 @@ function buildCrystal(): { group: THREE.Group; animations: THREE.AnimationClip[]
     ),
   ]);
   return { group: g, animations: [clip] };
+}
+
+function buildWolf(detail: "standard" | "high"): { group: THREE.Group; animations: THREE.AnimationClip[] } {
+  const g = new THREE.Group();
+  g.name = "Wolf_Root";
+  const fur = makeMat({ color: "#334155", roughness: 0.72, metalness: 0.08, textureKind: "feather", role: "primary" });
+  const underFur = makeMat({ color: "#94a3b8", roughness: 0.78, metalness: 0.04, textureKind: "fabric", role: "secondary" });
+  const armorMat = makeMat({ color: "#1e293b", roughness: 0.28, metalness: 0.85, textureKind: "armor", role: "accent" });
+  const eyeGlow = makeMat({ color: "#38bdf8", emissive: "#0ea5e9", emissiveIntensity: 1.8, roughness: 0.1, role: "trim" });
+
+  // Torso & Chest
+  addMesh(g, new THREE.CapsuleGeometry(0.46, 1.15, detail === "high" ? 10 : 6, 16), fur, "Wolf_Torso", [0, 1.25, 0], [Math.PI / 2, 0, 0]);
+  addMesh(g, new THREE.SphereGeometry(0.52, 16, 12), underFur, "Wolf_Chest", [0, 1.32, 0.65], [0, 0, 0], [0.95, 1.05, 1.0]);
+  // Shoulder armor plate
+  addMesh(g, new THREE.BoxGeometry(1.06, 0.28, 0.62), armorMat, "Wolf_ShoulderArmor", [0, 1.66, 0.45], [-0.15, 0, 0]);
+
+  // Neck & Head
+  addMesh(g, new THREE.CylinderGeometry(0.28, 0.38, 0.6, 12), fur, "Wolf_Neck", [0, 1.7, 0.95], [0.45, 0, 0]);
+  addMesh(g, new THREE.BoxGeometry(0.5, 0.44, 0.56), fur, "Wolf_Head", [0, 2.02, 1.28]);
+  addMesh(g, new THREE.BoxGeometry(0.24, 0.2, 0.46), underFur, "Wolf_Snout", [0, 1.94, 1.68]);
+  addMesh(g, new THREE.SphereGeometry(0.06, 8, 8), armorMat, "Wolf_Nose", [0, 1.99, 1.92]);
+  // Ears
+  addMesh(g, new THREE.ConeGeometry(0.11, 0.32, 4), fur, "Wolf_Ear_L", [-0.18, 2.34, 1.22], [-0.15, 0, 0.18]);
+  addMesh(g, new THREE.ConeGeometry(0.11, 0.32, 4), fur, "Wolf_Ear_R", [0.18, 2.34, 1.22], [-0.15, 0, -0.18]);
+  // Glowing eyes
+  addMesh(g, new THREE.SphereGeometry(0.045, 8, 8), eyeGlow, "Wolf_Eye_L", [-0.16, 2.08, 1.56]);
+  addMesh(g, new THREE.SphereGeometry(0.045, 8, 8), eyeGlow, "Wolf_Eye_R", [0.16, 2.08, 1.56]);
+
+  // Legs
+  const legs: Array<[string, number, number]> = [
+    ["FL", -0.34, 0.62],
+    ["FR", 0.34, 0.62],
+    ["BL", -0.34, -0.62],
+    ["BR", 0.34, -0.62],
+  ];
+  legs.forEach(([id, lx, lz]) => {
+    addMesh(g, new THREE.CylinderGeometry(0.12, 0.085, 1.12, 10), fur, `Wolf_Leg_${id}`, [lx, 0.58, lz]);
+    addMesh(g, new THREE.BoxGeometry(0.18, 0.12, 0.24), armorMat, `Wolf_Paw_${id}`, [lx, 0.06, lz + 0.06]);
+  });
+
+  // Animated bushy tail
+  const tailPivot = new THREE.Group();
+  tailPivot.name = "Wolf_TailPivot";
+  tailPivot.position.set(0, 1.32, -0.85);
+  addMesh(tailPivot, new THREE.CapsuleGeometry(0.14, 0.72, 6, 10), fur, "Wolf_Tail", [0, 0.05, -0.45], [1.15, 0, 0]);
+  g.add(tailPivot);
+
+  const clip = new THREE.AnimationClip("WolfTailWag", 2.4, [
+    new THREE.QuaternionKeyframeTrack(
+      "Wolf_TailPivot.quaternion",
+      [0, 0.6, 1.2, 1.8, 2.4],
+      [
+        ...new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0.25, 0)).toArray(),
+        ...new THREE.Quaternion().setFromEuler(new THREE.Euler(0, -0.25, 0)).toArray(),
+        ...new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0.25, 0)).toArray(),
+        ...new THREE.Quaternion().setFromEuler(new THREE.Euler(0, -0.25, 0)).toArray(),
+        ...new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0.25, 0)).toArray(),
+      ]
+    ),
+  ]);
+  return { group: g, animations: [clip] };
+}
+
+function buildDrone(wingSpanMul: number): { group: THREE.Group; animations: THREE.AnimationClip[] } {
+  const g = new THREE.Group();
+  g.name = "Drone_Root";
+  const body = makeMat({ color: "#1e293b", roughness: 0.3, metalness: 0.7, textureKind: "carbon", role: "primary" });
+  const accent = makeMat({ color: "#64748b", roughness: 0.25, metalness: 0.88, textureKind: "armor", role: "secondary" });
+  const bladeMat = makeMat({ color: "#0f172a", roughness: 0.35, metalness: 0.5, role: "accent" });
+  const ledCyan = makeMat({ color: "#38bdf8", emissive: "#0ea5e9", emissiveIntensity: 1.6, role: "trim" });
+  const ledRed = makeMat({ color: "#f43f5e", emissive: "#e11d48", emissiveIntensity: 1.6, role: "trim" });
+
+  // Central fuselage
+  addMesh(g, new THREE.BoxGeometry(0.95, 0.24, 1.15), body, "Drone_Chassis", [0, 1.1, 0]);
+  addMesh(g, new THREE.BoxGeometry(0.72, 0.14, 0.9), accent, "Drone_TopShell", [0, 1.26, -0.04]);
+  // Camera gimbal
+  addMesh(g, new THREE.SphereGeometry(0.18, 16, 12), accent, "Drone_Gimbal", [0, 0.88, 0.42]);
+  addMesh(g, new THREE.CylinderGeometry(0.08, 0.08, 0.08, 16), ledCyan, "Drone_Lens", [0, 0.88, 0.58], [Math.PI / 2, 0, 0]);
+  // Landing skids
+  [-0.46, 0.46].forEach((sx, i) => {
+    addMesh(g, new THREE.CylinderGeometry(0.025, 0.025, 0.55, 8), body, `Drone_SkidPost_${i}`, [sx, 0.72, 0]);
+    addMesh(g, new THREE.CylinderGeometry(0.028, 0.028, 1.15, 8), accent, `Drone_SkidBar_${i}`, [sx, 0.45, 0], [Math.PI / 2, 0, 0]);
+  });
+
+  const armLen = 1.25 * wingSpanMul;
+  const corners: Array<[string, number, number, boolean]> = [
+    ["FL", -armLen, armLen * 0.85, true],
+    ["FR", armLen, armLen * 0.85, true],
+    ["BL", -armLen, -armLen * 0.85, false],
+    ["BR", armLen, -armLen * 0.85, false],
+  ];
+  const tracks: THREE.KeyframeTrack[] = [];
+  corners.forEach(([id, rx, rz, isFront]) => {
+    const angle = Math.atan2(rx, rz);
+    const len = Math.hypot(rx, rz);
+    addMesh(g, new THREE.BoxGeometry(0.1, 0.08, len), body, `Drone_Arm_${id}`, [rx / 2, 1.12, rz / 2], [0, angle, 0]);
+    addMesh(g, new THREE.CylinderGeometry(0.14, 0.12, 0.2, 14), accent, `Drone_Motor_${id}`, [rx, 1.2, rz]);
+    addMesh(g, new THREE.SphereGeometry(0.045, 8, 8), isFront ? ledCyan : ledRed, `Drone_LED_${id}`, [rx, 1.07, rz]);
+    addMesh(g, new THREE.TorusGeometry(0.56, 0.025, 8, 32), body, `Drone_Guard_${id}`, [rx, 1.32, rz], [Math.PI / 2, 0, 0]);
+
+    const rotor = new THREE.Group();
+    rotor.name = `Drone_Rotor_${id}`;
+    rotor.position.set(rx, 1.33, rz);
+    addMesh(rotor, new THREE.BoxGeometry(1.02, 0.015, 0.09), bladeMat, `Drone_BladeA_${id}`);
+    addMesh(rotor, new THREE.BoxGeometry(0.09, 0.015, 1.02), bladeMat, `Drone_BladeB_${id}`);
+    g.add(rotor);
+
+    tracks.push(
+      new THREE.QuaternionKeyframeTrack(
+        `Drone_Rotor_${id}.quaternion`,
+        [0, 0.25, 0.5],
+        [
+          ...new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, 0)).toArray(),
+          ...new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.PI, 0)).toArray(),
+          ...new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.PI * 2, 0)).toArray(),
+        ]
+      )
+    );
+  });
+
+  return { group: g, animations: [new THREE.AnimationClip("DroneSpin", 0.5, tracks)] };
+}
+
+function buildHelicopter(wingSpanMul: number): { group: THREE.Group; animations: THREE.AnimationClip[] } {
+  const g = new THREE.Group();
+  g.name = "Heli_Root";
+  const hull = makeMat({ color: "#334155", roughness: 0.34, metalness: 0.72, textureKind: "armor", role: "primary" });
+  const glass = makeMat({ color: "#38bdf8", roughness: 0.08, metalness: 0.1, transmission: 0.62, role: "glass" });
+  const dark = makeMat({ color: "#0f172a", roughness: 0.4, metalness: 0.6, textureKind: "carbon", role: "secondary" });
+
+  // Fuselage
+  addMesh(g, new THREE.CapsuleGeometry(0.62, 1.45, 8, 18), hull, "Heli_Body", [0, 1.28, 0.15], [Math.PI / 2, 0, 0]);
+  addMesh(g, new THREE.SphereGeometry(0.56, 18, 14), glass, "Heli_Canopy", [0, 1.32, 0.92], [0, 0, 0], [0.98, 0.85, 1.15]);
+  // Tail boom + fin
+  addMesh(g, new THREE.CylinderGeometry(0.11, 0.24, 2.35, 12), hull, "Heli_TailBoom", [0, 1.44, -1.65], [Math.PI / 2 - 0.06, 0, 0]);
+  addMesh(g, new THREE.BoxGeometry(0.08, 0.78, 0.42), hull, "Heli_TailFin", [0, 1.72, -2.75], [-0.28, 0, 0]);
+  // Landing skids
+  [-0.65, 0.65].forEach((sx, i) => {
+    addMesh(g, new THREE.CylinderGeometry(0.04, 0.04, 2.25, 10), dark, `Heli_Skid_${i}`, [sx, 0.4, 0.2], [Math.PI / 2, 0, 0]);
+    addMesh(g, new THREE.CylinderGeometry(0.035, 0.035, 0.7, 8), dark, `Heli_StrutF_${i}`, [sx * 0.78, 0.72, 0.7], [0, 0, sx > 0 ? 0.32 : -0.32]);
+    addMesh(g, new THREE.CylinderGeometry(0.035, 0.035, 0.7, 8), dark, `Heli_StrutB_${i}`, [sx * 0.78, 0.72, -0.3], [0, 0, sx > 0 ? 0.32 : -0.32]);
+  });
+
+  // Main spinning rotor
+  const mainRotor = new THREE.Group();
+  mainRotor.name = "Heli_MainRotor";
+  mainRotor.position.set(0, 2.08, 0.05);
+  addMesh(mainRotor, new THREE.CylinderGeometry(0.12, 0.14, 0.32, 12), dark, "Heli_Mast", [0, -0.16, 0]);
+  const rLen = 4.1 * wingSpanMul;
+  addMesh(mainRotor, new THREE.BoxGeometry(rLen, 0.03, 0.16), dark, "Heli_Blade_1");
+  addMesh(mainRotor, new THREE.BoxGeometry(0.16, 0.03, rLen), dark, "Heli_Blade_2");
+  g.add(mainRotor);
+
+  // Tail rotor
+  const tailRotor = new THREE.Group();
+  tailRotor.name = "Heli_TailRotor";
+  tailRotor.position.set(0.14, 1.72, -2.75);
+  addMesh(tailRotor, new THREE.BoxGeometry(0.03, 0.92, 0.09), dark, "Heli_TailBlade_1");
+  addMesh(tailRotor, new THREE.BoxGeometry(0.03, 0.09, 0.92), dark, "Heli_TailBlade_2");
+  g.add(tailRotor);
+
+  const clip = new THREE.AnimationClip("HeliRotorSpin", 0.8, [
+    new THREE.QuaternionKeyframeTrack(
+      "Heli_MainRotor.quaternion",
+      [0, 0.4, 0.8],
+      [
+        ...new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, 0)).toArray(),
+        ...new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.PI, 0)).toArray(),
+        ...new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.PI * 2, 0)).toArray(),
+      ]
+    ),
+    new THREE.QuaternionKeyframeTrack(
+      "Heli_TailRotor.quaternion",
+      [0, 0.4, 0.8],
+      [
+        ...new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, 0)).toArray(),
+        ...new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI, 0, 0)).toArray(),
+        ...new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI * 2, 0, 0)).toArray(),
+      ]
+    ),
+  ]);
+  return { group: g, animations: [clip] };
+}
+
+function buildSofa(): { group: THREE.Group; animations: THREE.AnimationClip[] } {
+  const g = new THREE.Group();
+  g.name = "Sofa_Root";
+  const fabric = makeMat({ color: "#475569", roughness: 0.82, metalness: 0.02, textureKind: "fabric", role: "primary" });
+  const cushion = makeMat({ color: "#64748b", roughness: 0.86, metalness: 0.02, textureKind: "fabric", role: "secondary" });
+  const walnut = makeMat({ color: "#6b4226", roughness: 0.62, metalness: 0.05, textureKind: "wood", role: "accent" });
+
+  // Wooden base frame + legs
+  addMesh(g, new THREE.BoxGeometry(3.2, 0.16, 1.2), walnut, "Sofa_Base", [0, 0.36, 0]);
+  [
+    [-1.4, -0.45],
+    [1.4, -0.45],
+    [-1.4, 0.45],
+    [1.4, 0.45],
+  ].forEach(([lx, lz], i) => {
+    addMesh(g, new THREE.CylinderGeometry(0.06, 0.04, 0.3, 10), walnut, `Sofa_Leg_${i}`, [lx, 0.15, lz]);
+  });
+  // Backrest & arms
+  addMesh(g, new THREE.BoxGeometry(3.2, 0.92, 0.28), fabric, "Sofa_Backrest", [0, 0.9, -0.46]);
+  addMesh(g, new THREE.BoxGeometry(0.28, 0.68, 1.18), fabric, "Sofa_Arm_L", [-1.46, 0.72, 0]);
+  addMesh(g, new THREE.BoxGeometry(0.28, 0.68, 1.18), fabric, "Sofa_Arm_R", [1.46, 0.72, 0]);
+  // 3 Seat cushions + 3 Back pillows
+  [-0.9, 0, 0.9].forEach((cx, i) => {
+    addMesh(g, new THREE.BoxGeometry(0.86, 0.24, 0.94), cushion, `Sofa_Seat_${i}`, [cx, 0.56, 0.12]);
+    addMesh(g, new THREE.BoxGeometry(0.84, 0.52, 0.22), cushion, `Sofa_Pillow_${i}`, [cx, 0.92, -0.22], [-0.14, 0, 0]);
+  });
+  return { group: g, animations: [] };
+}
+
+function buildHouse(): { group: THREE.Group; animations: THREE.AnimationClip[] } {
+  const g = new THREE.Group();
+  g.name = "House_Root";
+  const stucco = makeMat({ color: "#e2e8f0", roughness: 0.78, metalness: 0.04, textureKind: "stone", role: "primary" });
+  const timber = makeMat({ color: "#784c30", roughness: 0.62, metalness: 0.04, textureKind: "wood", role: "secondary" });
+  const glass = makeMat({ color: "#7dd3fc", roughness: 0.08, metalness: 0.15, transmission: 0.65, role: "glass" });
+  const darkRoof = makeMat({ color: "#1e293b", roughness: 0.45, metalness: 0.5, textureKind: "armor", role: "accent" });
+
+  // Ground deck & lawn plinth
+  addMesh(g, new THREE.BoxGeometry(4.6, 0.18, 3.6), timber, "House_Deck", [0, 0.09, 0]);
+  // Lower floor box
+  addMesh(g, new THREE.BoxGeometry(3.4, 1.35, 2.2), stucco, "House_Floor1", [-0.2, 0.85, -0.25]);
+  // Large panoramic window front
+  addMesh(g, new THREE.BoxGeometry(1.85, 1.05, 0.08), glass, "House_GlassMain", [0.35, 0.82, 0.86]);
+  // Wood front door
+  addMesh(g, new THREE.BoxGeometry(0.62, 1.12, 0.08), timber, "House_Door", [-1.08, 0.74, 0.86]);
+  // Cantilevered upper floor
+  addMesh(g, new THREE.BoxGeometry(3.8, 1.25, 2.35), stucco, "House_Floor2", [0.22, 2.15, -0.08]);
+  addMesh(g, new THREE.BoxGeometry(2.6, 0.88, 0.08), glass, "House_GlassUpper", [0.55, 2.15, 1.1]);
+  // Overhanging flat roof slabs + recessed warm patio lights
+  addMesh(g, new THREE.BoxGeometry(4.35, 0.16, 2.95), darkRoof, "House_Roof", [0.18, 2.86, 0]);
+  addMesh(g, new THREE.BoxGeometry(0.14, 1.4, 0.14), darkRoof, "House_Pillar", [1.85, 0.88, 0.88]);
+  // Balcony glass rail & entry steps
+  addMesh(g, new THREE.BoxGeometry(1.4, 0.34, 0.06), glass, "House_BalconyRail", [-1.35, 1.72, 1.04]);
+  addMesh(g, new THREE.BoxGeometry(0.92, 0.1, 0.38), stucco, "House_Step1", [-1.08, 0.22, 1.25]);
+  addMesh(g, new THREE.BoxGeometry(0.92, 0.1, 0.28), stucco, "House_Step2", [-1.08, 0.1, 1.56]);
+  // Warm patio lights
+  const warmLight = makeMat({ color: "#fef08a", emissive: "#f59e0b", emissiveIntensity: 1.4, roughness: 0.15, role: "trim" });
+  addMesh(g, new THREE.SphereGeometry(0.08, 12, 10), warmLight, "House_Light_L", [-1.52, 1.08, 0.9]);
+  addMesh(g, new THREE.SphereGeometry(0.08, 12, 10), warmLight, "House_Light_R", [-0.64, 1.08, 0.9]);
+  addMesh(g, new THREE.SphereGeometry(0.09, 12, 10), warmLight, "House_DeckLamp", [1.85, 0.28, 1.2]);
+  return { group: g, animations: [] };
+}
+
+function buildCastle(): { group: THREE.Group; animations: THREE.AnimationClip[] } {
+  const g = new THREE.Group();
+  g.name = "Castle_Root";
+  const stone = makeMat({ color: "#64748b", roughness: 0.86, metalness: 0.06, textureKind: "stone", role: "primary" });
+  const roof = makeMat({ color: "#1e3a8a", roughness: 0.45, metalness: 0.35, textureKind: "scale", role: "secondary" });
+  const wood = makeMat({ color: "#5c3a21", roughness: 0.7, metalness: 0.05, textureKind: "wood", role: "accent" });
+  const banner = makeMat({ color: "#38bdf8", emissive: "#0284c7", emissiveIntensity: 0.55, role: "trim" });
+
+  // Outer stone curtain wall
+  addMesh(g, new THREE.BoxGeometry(3.6, 1.65, 3.0), stone, "Castle_Keep", [0, 0.82, 0]);
+  // Central tall citadel tower
+  addMesh(g, new THREE.BoxGeometry(1.55, 2.95, 1.55), stone, "Castle_Citadel", [0, 1.48, -0.25]);
+  addMesh(g, new THREE.ConeGeometry(1.22, 1.15, 4), roof, "Castle_CitadelRoof", [0, 3.52, -0.25], [0, Math.PI / 4, 0]);
+  // Gatehouse door
+  addMesh(g, new THREE.BoxGeometry(0.95, 1.1, 0.2), wood, "Castle_Gate", [0, 0.55, 1.48]);
+  // Four corner turrets + spires
+  [
+    [-1.8, 1.5],
+    [1.8, 1.5],
+    [-1.8, -1.5],
+    [1.8, -1.5],
+  ].forEach(([tx, tz], i) => {
+    addMesh(g, new THREE.CylinderGeometry(0.46, 0.52, 2.35, 12), stone, `Castle_Tower_${i}`, [tx, 1.18, tz]);
+    addMesh(g, new THREE.ConeGeometry(0.58, 0.95, 12), roof, `Castle_Spire_${i}`, [tx, 2.82, tz]);
+    addMesh(g, new THREE.BoxGeometry(0.24, 0.14, 0.03), banner, `Castle_Flag_${i}`, [tx + 0.14, 3.32, tz]);
+  });
+  return { group: g, animations: [] };
+}
+
+function buildShield(): { group: THREE.Group; animations: THREE.AnimationClip[] } {
+  const g = new THREE.Group();
+  g.name = "Shield_Root";
+  const plate = makeMat({ color: "#1e293b", roughness: 0.28, metalness: 0.86, textureKind: "armor", role: "primary" });
+  const rim = makeMat({ color: "#d4af37", roughness: 0.24, metalness: 0.96, textureKind: "brushed", role: "secondary" });
+  const core = makeMat({ color: "#38bdf8", emissive: "#0284c7", emissiveIntensity: 0.9, roughness: 0.15, role: "trim" });
+
+  // Outer shield shape
+  const shape = new THREE.Shape();
+  shape.moveTo(0, 1.65);
+  shape.lineTo(1.05, 1.25);
+  shape.quadraticCurveTo(1.12, -0.25, 0, -1.65);
+  shape.quadraticCurveTo(-1.12, -0.25, -1.05, 1.25);
+  shape.closePath();
+
+  const bodyGeo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.14,
+    bevelEnabled: true,
+    bevelThickness: 0.06,
+    bevelSize: 0.05,
+    bevelSegments: 3,
+  });
+  bodyGeo.center();
+  addMesh(g, bodyGeo, plate, "Shield_Body", [0, 1.75, 0]);
+  addMesh(g, new THREE.CylinderGeometry(0.32, 0.38, 0.18, 6), rim, "Shield_BossRim", [0, 1.9, 0.14], [Math.PI / 2, 0, 0]);
+  addMesh(g, new THREE.OctahedronGeometry(0.22, 0), core, "Shield_EmblemCore", [0, 1.9, 0.24]);
+  // Cross trim bands
+  addMesh(g, new THREE.BoxGeometry(0.14, 2.55, 0.06), rim, "Shield_TrimV", [0, 1.78, 0.12]);
+  addMesh(g, new THREE.BoxGeometry(1.75, 0.14, 0.06), rim, "Shield_TrimH", [0, 1.9, 0.12]);
+  // Rear handle
+  addMesh(g, new THREE.TorusGeometry(0.22, 0.04, 8, 16, Math.PI), rim, "Shield_Handle", [0, 1.78, -0.14], [0, Math.PI / 2, 0]);
+  return { group: g, animations: [] };
+}
+
+function buildHelmet(): { group: THREE.Group; animations: THREE.AnimationClip[] } {
+  const g = new THREE.Group();
+  g.name = "Helmet_Root";
+  const shell = makeMat({ color: "#334155", roughness: 0.24, metalness: 0.9, textureKind: "armor", role: "primary" });
+  const trim = makeMat({ color: "#94a3b8", roughness: 0.22, metalness: 0.96, textureKind: "brushed", role: "secondary" });
+  const visor = makeMat({ color: "#38bdf8", emissive: "#0ea5e9", emissiveIntensity: 1.1, roughness: 0.08, clearcoat: 1, role: "trim" });
+
+  // Cranium dome
+  addMesh(g, new THREE.SphereGeometry(0.95, 24, 20), shell, "Helmet_Dome", [0, 1.38, 0], [0, 0, 0], [0.95, 1.08, 1.06]);
+  // Central crest
+  addMesh(g, new THREE.BoxGeometry(0.18, 0.42, 1.65), trim, "Helmet_Crest", [0, 2.18, -0.05]);
+  // Glowing visor
+  addMesh(g, new THREE.BoxGeometry(1.22, 0.28, 0.45), visor, "Helmet_Visor", [0, 1.36, 0.78]);
+  // Jaw / chin guard & cheek armor
+  addMesh(g, new THREE.BoxGeometry(0.75, 0.46, 0.65), shell, "Helmet_Jaw", [0, 0.78, 0.56]);
+  addMesh(g, new THREE.BoxGeometry(0.28, 0.72, 0.92), trim, "Helmet_Cheek_L", [-0.82, 1.05, 0.12], [0, 0, 0.12]);
+  addMesh(g, new THREE.BoxGeometry(0.28, 0.72, 0.92), trim, "Helmet_Cheek_R", [0.82, 1.05, 0.12], [0, 0, -0.12]);
+  // Neck collar
+  addMesh(g, new THREE.CylinderGeometry(0.72, 0.85, 0.32, 20), shell, "Helmet_Collar", [0, 0.35, -0.05]);
+  return { group: g, animations: [] };
+}
+
+function buildGuitar(): { group: THREE.Group; animations: THREE.AnimationClip[] } {
+  const g = new THREE.Group();
+  g.name = "Guitar_Root";
+  const body = makeMat({ color: "#be123c", roughness: 0.22, metalness: 0.45, clearcoat: 1, textureKind: "brushed", role: "primary" });
+  const neckWood = makeMat({ color: "#5c3a21", roughness: 0.6, metalness: 0.04, textureKind: "wood", role: "secondary" });
+  const chrome = makeMat({ color: "#e2e8f0", roughness: 0.1, metalness: 1.0, role: "accent" });
+  const dark = makeMat({ color: "#111827", roughness: 0.45, metalness: 0.3, role: "accent" });
+
+  // Double-cutaway electric body
+  const shape = new THREE.Shape();
+  shape.moveTo(0, -1.1);
+  shape.bezierCurveTo(0.85, -1.1, 1.05, -0.25, 0.62, 0.15);
+  shape.bezierCurveTo(0.92, 0.62, 0.55, 1.08, 0.24, 0.72);
+  shape.lineTo(-0.24, 0.72);
+  shape.bezierCurveTo(-0.55, 1.08, -0.92, 0.62, -0.62, 0.15);
+  shape.bezierCurveTo(-1.05, -0.25, -0.85, -1.1, 0, -1.1);
+  const bodyGeo = new THREE.ExtrudeGeometry(shape, { depth: 0.18, bevelEnabled: true, bevelThickness: 0.04, bevelSize: 0.03, bevelSegments: 3 });
+  bodyGeo.center();
+  addMesh(g, bodyGeo, body, "Guitar_Body", [0, 1.12, 0]);
+  // Pickups & bridge
+  addMesh(g, new THREE.BoxGeometry(0.46, 0.14, 0.08), chrome, "Guitar_Bridge", [0, 0.62, 0.14]);
+  addMesh(g, new THREE.BoxGeometry(0.44, 0.12, 0.06), dark, "Guitar_Pickup1", [0, 0.96, 0.14]);
+  addMesh(g, new THREE.BoxGeometry(0.44, 0.12, 0.06), dark, "Guitar_Pickup2", [0, 1.32, 0.14]);
+  // Knobs
+  addMesh(g, new THREE.CylinderGeometry(0.06, 0.06, 0.08, 12), chrome, "Guitar_Knob1", [0.46, 0.54, 0.14], [Math.PI / 2, 0, 0]);
+  addMesh(g, new THREE.CylinderGeometry(0.06, 0.06, 0.08, 12), chrome, "Guitar_Knob2", [0.62, 0.7, 0.14], [Math.PI / 2, 0, 0]);
+  // Neck & Headstock
+  addMesh(g, new THREE.BoxGeometry(0.24, 2.05, 0.1), neckWood, "Guitar_Neck", [0, 2.68, 0.02]);
+  addMesh(g, new THREE.BoxGeometry(0.32, 0.56, 0.09), body, "Guitar_Headstock", [0.02, 3.92, 0.02], [0, 0, -0.06]);
+  // Tuning pegs
+  for (let i = 0; i < 6; i++) {
+    addMesh(g, new THREE.CylinderGeometry(0.028, 0.028, 0.12, 8), chrome, `Guitar_Peg_${i}`, [-0.18, 3.74 + i * 0.08, 0.02], [0, 0, Math.PI / 2]);
+  }
+  return { group: g, animations: [] };
+}
+
+function buildPhoenix(detail: "standard" | "high", wingSpanMul: number): {
+  group: THREE.Group;
+  animations: THREE.AnimationClip[];
+} {
+  const g = new THREE.Group();
+  g.name = "AETHER_Phoenix";
+  const seg = detail === "high" ? 20 : 12;
+  const bodyMat = makeMat({ color: "#b91c1c", roughness: 0.34, metalness: 0.42, textureKind: "feather", clearcoat: 0.4, role: "primary" });
+  const crestMat = makeMat({ color: "#f59e0b", emissive: "#ea580c", emissiveIntensity: 0.85, roughness: 0.25, metalness: 0.35, role: "accent" });
+  const tipMat = makeMat({ color: "#fde047", emissive: "#f97316", emissiveIntensity: 1.15, roughness: 0.2, metalness: 0.2, role: "trim" });
+  const beakMat = makeMat({ color: "#fbbf24", roughness: 0.22, metalness: 0.85, role: "secondary" });
+
+  // Torso, neck, head, beak, crown crest
+  addMesh(g, new THREE.CapsuleGeometry(0.42, 1.1, seg / 2, seg), bodyMat, "Phoenix_Torso", [0, 1.35, 0], [0.42, 0, 0]);
+  addMesh(g, new THREE.CylinderGeometry(0.2, 0.34, 0.85, seg), bodyMat, "Phoenix_Neck", [0, 2.08, 0.38], [0.22, 0, 0]);
+  addMesh(g, new THREE.SphereGeometry(0.3, seg, seg), crestMat, "Phoenix_Head", [0, 2.55, 0.56]);
+  addMesh(g, new THREE.ConeGeometry(0.11, 0.45, 10), beakMat, "Phoenix_Beak", [0, 2.48, 0.94], [Math.PI / 2 + 0.2, 0, 0]);
+  for (let c = 0; c < 3; c++) {
+    addMesh(g, createFeatherGeometry(0.65 - c * 0.1, 0.16, 0.12), tipMat, `Phoenix_Crest_${c}`, [0, 2.75, 0.42 - c * 0.08], [-0.45 - c * 0.22, 0, 0]);
+  }
+
+  // Twin articulated flame-plume wings
+  const wingL = new THREE.Group();
+  wingL.name = "Phoenix_Wing_L";
+  wingL.position.set(-0.32, 1.72, 0.08);
+  const wingR = new THREE.Group();
+  wingR.name = "Phoenix_Wing_R";
+  wingR.position.set(0.32, 1.72, 0.08);
+
+  const count = detail === "high" ? 9 : 6;
+  for (let i = 0; i < count; i++) {
+    const t = i / (count - 1);
+    const len = (1.6 + Math.sin(t * Math.PI) * 0.9) * wingSpanMul;
+    const mat = i % 3 === 0 ? tipMat : i % 2 === 0 ? crestMat : bodyMat;
+    addMesh(wingL, createFeatherGeometry(len, 0.32 - t * 0.08, 0.11), mat, `PhxFeather_L_${i}`, [-0.1 - t * 0.55, 0.1 - t * 0.15, -t * 0.12], [0.1, -0.18, 0.55 + t * 0.88]);
+    addMesh(wingR, createFeatherGeometry(len, 0.32 - t * 0.08, 0.11), mat, `PhxFeather_R_${i}`, [0.1 + t * 0.55, 0.1 - t * 0.15, -t * 0.12], [0.1, 0.18, -0.55 - t * 0.88]);
+  }
+  g.add(wingL);
+  g.add(wingR);
+
+  // Flowing tail ribbons
+  for (let t = -2; t <= 2; t++) {
+    const len = 1.65 - Math.abs(t) * 0.22;
+    addMesh(g, createFeatherGeometry(len, 0.22, 0.14), t === 0 ? tipMat : crestMat, `Phoenix_Tail_${t + 2}`, [t * 0.16, 0.92, -0.55], [-2.15, t * 0.16, 0]);
+  }
+
+  const qL0 = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, 0.05));
+  const qL1 = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.06, 0, 0.42));
+  const qL2 = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.06, 0, -0.24));
+  const qR0 = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, -0.05));
+  const qR1 = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.06, 0, -0.42));
+  const qR2 = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.06, 0, 0.24));
+  const clip = new THREE.AnimationClip("PhoenixFlap", 2.0, [
+    new THREE.QuaternionKeyframeTrack(
+      "Phoenix_Wing_L.quaternion",
+      [0, 0.5, 1.0, 1.5, 2.0],
+      [...qL0.toArray(), ...qL1.toArray(), ...qL0.toArray(), ...qL2.toArray(), ...qL0.toArray()]
+    ),
+    new THREE.QuaternionKeyframeTrack(
+      "Phoenix_Wing_R.quaternion",
+      [0, 0.5, 1.0, 1.5, 2.0],
+      [...qR0.toArray(), ...qR1.toArray(), ...qR0.toArray(), ...qR2.toArray(), ...qR0.toArray()]
+    ),
+  ]);
+  return { group: g, animations: [clip] };
+}
+
+function buildMechTank(detail: "standard" | "high"): {
+  group: THREE.Group;
+  animations: THREE.AnimationClip[];
+} {
+  const g = new THREE.Group();
+  g.name = "AETHER_MechTank";
+  const hull = makeMat({ color: "#334155", roughness: 0.32, metalness: 0.85, textureKind: "armor", role: "primary" });
+  const dark = makeMat({ color: "#0f172a", roughness: 0.52, metalness: 0.65, textureKind: "carbon", role: "secondary" });
+  const accent = makeMat({ color: "#38bdf8", emissive: "#0284c7", emissiveIntensity: 1.1, roughness: 0.18, metalness: 0.5, role: "trim" });
+  const barrelMat = makeMat({ color: "#94a3b8", roughness: 0.22, metalness: 0.96, textureKind: "brushed", role: "accent" });
+
+  // Armored chassis & sloped front glacis
+  addMesh(g, new THREE.BoxGeometry(2.3, 0.62, 3.1), hull, "Tank_Hull", [0, 0.66, 0]);
+  addMesh(g, new THREE.BoxGeometry(2.15, 0.42, 0.95), hull, "Tank_Glacis", [0, 0.6, 1.6], [0.42, 0, 0]);
+  // Twin armored treads + drive wheels
+  ([-1.28, 1.28] as const).forEach((x, s) => {
+    addMesh(g, new THREE.BoxGeometry(0.46, 0.64, 3.45), dark, `Tank_Tread_${s}`, [x, 0.36, 0]);
+    const wheelCount = detail === "high" ? 5 : 3;
+    for (let w = 0; w < wheelCount; w++) {
+      const z = -1.25 + (w / Math.max(1, wheelCount - 1)) * 2.5;
+      addMesh(g, new THREE.CylinderGeometry(0.28, 0.28, 0.52, 16), barrelMat, `Tank_Wheel_${s}_${w}`, [x, 0.32, z], [0, 0, Math.PI / 2]);
+    }
+    addMesh(g, new THREE.BoxGeometry(0.08, 0.14, 2.7), accent, `Tank_GlowStrip_${s}`, [x + (s === 0 ? -0.24 : 0.24), 0.52, 0]);
+  });
+
+  // Rotating turret with dual railgun barrels
+  const turret = new THREE.Group();
+  turret.name = "Tank_Turret";
+  turret.position.set(0, 1.18, -0.15);
+  addMesh(turret, new THREE.BoxGeometry(1.55, 0.58, 1.75), hull, "Turret_Body", [0, 0, 0]);
+  addMesh(turret, new THREE.BoxGeometry(0.7, 0.22, 0.62), dark, "Turret_Hatch", [-0.28, 0.34, -0.15]);
+  addMesh(turret, new THREE.BoxGeometry(0.42, 0.16, 0.24), accent, "Turret_Optics", [0.35, 0.24, 0.85]);
+  ([-0.32, 0.32] as const).forEach((bx, bi) => {
+    addMesh(turret, new THREE.CylinderGeometry(0.09, 0.12, 2.4, 14), barrelMat, `Turret_Barrel_${bi}`, [bx, 0.04, 1.9], [Math.PI / 2, 0, 0]);
+    addMesh(turret, new THREE.CylinderGeometry(0.13, 0.13, 0.3, 12), accent, `Turret_Muzzle_${bi}`, [bx, 0.04, 3.05], [Math.PI / 2, 0, 0]);
+  });
+  g.add(turret);
+
+  const qT0 = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, 0));
+  const qT1 = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0.42, 0));
+  const qT2 = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, -0.42, 0));
+  const clip = new THREE.AnimationClip("TurretSweep", 4.0, [
+    new THREE.QuaternionKeyframeTrack(
+      "Tank_Turret.quaternion",
+      [0, 1.0, 2.0, 3.0, 4.0],
+      [...qT0.toArray(), ...qT1.toArray(), ...qT0.toArray(), ...qT2.toArray(), ...qT0.toArray()]
+    ),
+  ]);
+  return { group: g, animations: [clip] };
+}
+
+function buildTemple(): { group: THREE.Group; animations: THREE.AnimationClip[] } {
+  const g = new THREE.Group();
+  g.name = "AETHER_SanctuaryTemple";
+  const stone = makeMat({ color: "#e2e8f0", roughness: 0.72, metalness: 0.05, textureKind: "stone", role: "primary" });
+  const gold = makeMat({ color: "#d4af37", roughness: 0.24, metalness: 0.94, textureKind: "brushed", role: "accent" });
+  const core = makeMat({ color: "#38bdf8", emissive: "#0ea5e9", emissiveIntensity: 1.4, roughness: 0.12, metalness: 0.3, role: "trim" });
+
+  // Stepped circular plinth
+  addMesh(g, new THREE.CylinderGeometry(2.8, 3.05, 0.28, 32), stone, "Temple_Step1", [0, 0.14, 0]);
+  addMesh(g, new THREE.CylinderGeometry(2.45, 2.6, 0.28, 32), stone, "Temple_Step2", [0, 0.42, 0]);
+  addMesh(g, new THREE.CylinderGeometry(2.15, 2.25, 0.24, 32), gold, "Temple_RimBase", [0, 0.68, 0]);
+
+  // 8 perimeter fluted columns
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const x = Math.cos(a) * 1.85;
+    const z = Math.sin(a) * 1.85;
+    addMesh(g, new THREE.CylinderGeometry(0.16, 0.19, 2.35, 16), stone, `Temple_Col_${i}`, [x, 1.96, z]);
+    addMesh(g, new THREE.CylinderGeometry(0.24, 0.2, 0.16, 16), gold, `Temple_Cap_${i}`, [x, 3.16, z]);
+  }
+
+  // Entablature ring, ribbed golden dome, finial & sanctum crystal
+  addMesh(g, new THREE.CylinderGeometry(2.22, 2.28, 0.34, 32), stone, "Temple_Ring", [0, 3.36, 0]);
+  addMesh(g, new THREE.SphereGeometry(1.75, 28, 18, 0, Math.PI * 2, 0, Math.PI / 2), gold, "Temple_Dome", [0, 3.52, 0]);
+  addMesh(g, new THREE.ConeGeometry(0.16, 0.85, 12), gold, "Temple_Finial", [0, 5.56, 0]);
+  addMesh(g, new THREE.OctahedronGeometry(0.55, 0), core, "Temple_SanctumCore", [0, 1.95, 0]);
+  return { group: g, animations: [] };
 }
 
 async function loadSafeImage(url?: string): Promise<HTMLImageElement | null> {
@@ -1692,8 +2433,8 @@ export function applyMaterialEdit(group: THREE.Group, params: ThreeAssetParams):
   const preset = MATERIAL_PRESETS.find((p) => p.id === params.materialPreset);
   const hasCustomColor = params.materialPreset !== "auto";
 
-  // Remove old optional accents
-  ["Accent_Pedestal", "Accent_HaloRing"].forEach((name) => {
+  // Remove old optional accents & modular attachments
+  ["Accent_Pedestal", "Accent_HaloRing", "Modular_Wings", "Modular_Armor", "Modular_EnergyCore", "Modular_EnergyBlades", "Modular_CompanionPod"].forEach((name) => {
     const existing = group.getObjectByName(name);
     if (existing) {
       disposeObject3D(existing);
@@ -1790,6 +2531,125 @@ export function applyMaterialEdit(group: THREE.Group, params: ThreeAssetParams):
     group.add(ring);
   }
 
+  // Optional Modular Attachments (genuine sculpted 3D geometry)
+  const preBounds = new THREE.Box3().setFromObject(group);
+  const preSize = new THREE.Vector3();
+  const preCenter = new THREE.Vector3();
+  if (!preBounds.isEmpty()) {
+    preBounds.getSize(preSize);
+    preBounds.getCenter(preCenter);
+  }
+  const baseW = Math.max(0.8, preSize.x);
+  const baseH = Math.max(1.0, preSize.y);
+
+  if (params.modularWings) {
+    const wingsGroup = new THREE.Group();
+    wingsGroup.name = "Modular_Wings";
+    const wingMat = makeMat({
+      color: params.colorHex && params.materialPreset !== "auto" ? params.colorHex : "#e2e8f0",
+      roughness: 0.25,
+      metalness: 0.78,
+      textureKind: "feather",
+      clearcoat: 0.6,
+      role: "accent",
+    });
+    ([-1, 1] as const).forEach((side) => {
+      for (let f = 0; f < 5; f++) {
+        const feather = createFeatherGeometry(1.15 - f * 0.12, 0.28 - f * 0.025, 0.08);
+        addMesh(
+          wingsGroup,
+          feather,
+          wingMat,
+          `ModWing_${side > 0 ? "R" : "L"}_${f}`,
+          [side * (baseW * 0.26 + f * 0.08), preCenter.y + baseH * 0.14 - f * 0.12, -preSize.z * 0.18],
+          [0.08, side * 0.18, side * (-0.78 - f * 0.22)],
+          [params.wingSpan, params.wingSpan, 1]
+        );
+      }
+    });
+    group.add(wingsGroup);
+  }
+
+  if (params.modularArmor) {
+    const armorGroup = new THREE.Group();
+    armorGroup.name = "Modular_Armor";
+    const plateMat = makeMat({
+      color: params.colorHex && params.materialPreset !== "auto" ? params.colorHex : "#334155",
+      roughness: 0.22,
+      metalness: 0.9,
+      textureKind: "armor",
+      role: "accent",
+    });
+    ([-1, 1] as const).forEach((side) => {
+      addMesh(
+        armorGroup,
+        new THREE.BoxGeometry(0.32, 0.42, 0.56),
+        plateMat,
+        `ModArmor_Plate_${side > 0 ? "R" : "L"}`,
+        [side * (baseW * 0.46), preCenter.y + baseH * 0.16, 0],
+        [0, 0, side * -0.25]
+      );
+    });
+    group.add(armorGroup);
+  }
+
+  if (params.modularCore) {
+    const coreGroup = new THREE.Group();
+    coreGroup.name = "Modular_EnergyCore";
+    const coreMat = makeMat({
+      color: "#38bdf8",
+      emissive: "#0ea5e9",
+      emissiveIntensity: 1.5,
+      roughness: 0.1,
+      metalness: 0.5,
+      role: "trim",
+    });
+    const ringMat = makeMat({
+      color: "#cbd5e1",
+      roughness: 0.16,
+      metalness: 0.96,
+      role: "accent",
+    });
+    addMesh(coreGroup, new THREE.OctahedronGeometry(0.24, 0), coreMat, "ModCore_Gem", [0, preCenter.y + baseH * 0.56, 0]);
+    addMesh(coreGroup, new THREE.TorusGeometry(0.42, 0.03, 10, 40), ringMat, "ModCore_RingA", [0, preCenter.y + baseH * 0.56, 0], [0.65, 0.4, 0]);
+    addMesh(coreGroup, new THREE.TorusGeometry(0.56, 0.02, 10, 40), coreMat, "ModCore_RingB", [0, preCenter.y + baseH * 0.56, 0], [-0.55, 0.25, 0.4]);
+    group.add(coreGroup);
+  }
+
+  if (params.modularBlades) {
+    const bladeGroup = new THREE.Group();
+    bladeGroup.name = "Modular_EnergyBlades";
+    const bladeMat = makeMat({
+      color: "#22d3ee",
+      emissive: "#06b6d4",
+      emissiveIntensity: 1.45,
+      roughness: 0.08,
+      metalness: 0.55,
+      role: "trim",
+    });
+    const hiltMat = makeMat({ color: "#cbd5e1", roughness: 0.22, metalness: 0.94, role: "accent" });
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+      const r = baseW * 0.72 + 0.35;
+      addMesh(bladeGroup, new THREE.ConeGeometry(0.11, 1.35, 4), bladeMat, `ModBlade_${i}`, [Math.cos(a) * r, preCenter.y + baseH * 0.18 + (i % 2) * 0.22, Math.sin(a) * r], [0.22, a, -0.18]);
+      addMesh(bladeGroup, new THREE.BoxGeometry(0.18, 0.14, 0.18), hiltMat, `ModBladeHilt_${i}`, [Math.cos(a) * r, preCenter.y + baseH * 0.18 - 0.52 + (i % 2) * 0.22, Math.sin(a) * r]);
+    }
+    group.add(bladeGroup);
+  }
+
+  if (params.modularPod) {
+    const podGroup = new THREE.Group();
+    podGroup.name = "Modular_CompanionPod";
+    const podShell = makeMat({ color: "#e2e8f0", roughness: 0.2, metalness: 0.88, textureKind: "armor", role: "accent" });
+    const podEye = makeMat({ color: "#38bdf8", emissive: "#0ea5e9", emissiveIntensity: 1.6, roughness: 0.1, metalness: 0.4, role: "trim" });
+    const px = baseW * 0.72 + 0.45;
+    const py = preCenter.y + baseH * 0.42;
+    addMesh(podGroup, new THREE.SphereGeometry(0.28, 18, 18), podShell, "ModPod_Hull", [px, py, 0.15]);
+    addMesh(podGroup, new THREE.SphereGeometry(0.11, 14, 14), podEye, "ModPod_Lens", [px, py, 0.39]);
+    addMesh(podGroup, new THREE.TorusGeometry(0.42, 0.025, 10, 32), podEye, "ModPod_Ring", [px, py, 0.15], [Math.PI / 2 - 0.25, 0.3, 0]);
+    group.add(podGroup);
+  }
+
   group.scale.set(params.scaleX, params.scaleY, params.scaleZ);
   groundGroupBottomCenter(group);
 }
@@ -1875,8 +2735,14 @@ export async function buildParametric3DAsset(params: ThreeAssetParams): Promise<
     case "eagle":
       built = buildEagle(params.detailLevel, params.wingSpan);
       break;
+    case "phoenix":
+      built = buildPhoenix(params.detailLevel, params.wingSpan);
+      break;
     case "dragon":
       built = buildDragon(params.detailLevel, params.wingSpan);
+      break;
+    case "wolf":
+      built = buildWolf(params.detailLevel);
       break;
     case "character":
       built = buildCharacter(params.detailLevel);
@@ -1887,11 +2753,23 @@ export async function buildParametric3DAsset(params: ThreeAssetParams): Promise<
     case "car":
       built = buildCar(params.detailLevel);
       break;
+    case "mech-tank":
+      built = buildMechTank(params.detailLevel);
+      break;
     case "spaceship":
       built = buildSpaceship(params.detailLevel, params.wingSpan);
       break;
+    case "drone":
+      built = buildDrone(params.wingSpan);
+      break;
+    case "helicopter":
+      built = buildHelicopter(params.wingSpan);
+      break;
     case "chair":
       built = buildChair();
+      break;
+    case "sofa":
+      built = buildSofa();
       break;
     case "table":
       built = buildTable();
@@ -1899,8 +2777,26 @@ export async function buildParametric3DAsset(params: ThreeAssetParams): Promise<
     case "building":
       built = buildBuilding();
       break;
+    case "house":
+      built = buildHouse();
+      break;
+    case "castle":
+      built = buildCastle();
+      break;
+    case "temple":
+      built = buildTemple();
+      break;
     case "sword":
       built = buildSword();
+      break;
+    case "shield":
+      built = buildShield();
+      break;
+    case "helmet":
+      built = buildHelmet();
+      break;
+    case "guitar":
+      built = buildGuitar();
       break;
     case "tree":
       built = buildTree();
@@ -2018,7 +2914,9 @@ export async function saveExportedAssetToServer(payload: {
   metadata?: Record<string, unknown>;
 }): Promise<{ id: string; fileUrl: string; sizeBytes: number } | null> {
   const normalizedProvider =
-    payload.providerUsed === "meshy-api" || payload.providerUsed === "tripo-api"
+    payload.providerUsed === "meshy-api" ||
+    payload.providerUsed === "tripo-api" ||
+    payload.providerUsed === "self-hosted-3d"
       ? payload.providerUsed
       : "procedural-3d";
   const resp = await fetch("/api/creative/assets/3d", {

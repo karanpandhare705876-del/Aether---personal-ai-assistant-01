@@ -494,6 +494,16 @@ import {
   writeIdeFile,
 } from "./server/ideWorkspace.ts";
 import {
+  cancelCodingAgentRun,
+  clearCodingAgentRuns,
+  deleteCodingAgentRun,
+  getCodingAgentStatus,
+  listCodingAgentRuns,
+  resolveCodingAgentApproval,
+  runAutonomousCodingAgent,
+  type AgentRunMode,
+} from "./server/autonomousCodingAgent.ts";
+import {
   createManagedFolder,
   deleteManagedItem,
   listManagedFolders,
@@ -503,17 +513,27 @@ import {
 } from "./server/fileAutomation.ts";
 import { analyzeScreenContext } from "./server/screenUnderstanding.ts";
 import {
+  clearSelfHostedHealthCache,
   type CreativeProviderId,
   generateCloud3DAsset,
   generateCreativeImages,
   getCreativeUsageStats,
+  getSelfHostedHealthStatus,
   listCreativeProviders,
   recordCreativeUsage,
 } from "./server/creativeProviders.ts";
 import {
+  getEffectiveSelfHostedConfig,
+  getPublicSelfHostedConfigView,
+  saveSelfHostedConfig,
+  setSelfHostedEnabled,
+} from "./server/selfHostedConfig.ts";
+import {
   cancelCreativeJob,
+  cleanupOrphanedCreativeFiles,
   createCreativeJob,
   deleteCreativeAsset,
+  findActiveDuplicateJob,
   getCreativeJob,
   listCreativeAssets,
   listCreativeJobs,
@@ -1444,6 +1464,68 @@ async function createApp(): Promise<express.Express> {
     });
   });
 
+  cleanupOrphanedCreativeFiles();
+  const selfHostedLimiter = createRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 30,
+    bucketName: "self-hosted-gpu",
+  });
+
+  app.get("/api/creative/self-hosted/status", async (req, res) => {
+    const force = req.query.refresh === "1" || req.query.refresh === "true";
+    const status = await getSelfHostedHealthStatus(force);
+    res.json({ ok: true, status });
+  });
+
+  app.get("/api/creative/self-hosted/config", async (_req, res) => {
+    const config = getPublicSelfHostedConfigView();
+    const status = await getSelfHostedHealthStatus(false);
+    res.json({ ok: true, config, status });
+  });
+
+  app.post("/api/creative/self-hosted/config", selfHostedLimiter, async (req, res) => {
+    try {
+      const body = (req.body || {}) as {
+        enabled?: boolean;
+        comfyuiUrl?: string;
+        comfyuiCkpt?: string;
+        worker3dUrl?: string;
+        ttsUrl?: string;
+        authToken?: string;
+        clearAuthToken?: boolean;
+      };
+      const saved = saveSelfHostedConfig(body);
+      clearSelfHostedHealthCache();
+      const status = await getSelfHostedHealthStatus(true);
+      res.json({ ok: true, config: saved.config, status });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Failed to save self-hosted GPU settings.",
+      });
+    }
+  });
+
+  app.post("/api/creative/self-hosted/test", selfHostedLimiter, async (_req, res) => {
+    clearSelfHostedHealthCache();
+    const status = await getSelfHostedHealthStatus(true);
+    res.json({ ok: true, config: getPublicSelfHostedConfigView(), status });
+  });
+
+  app.post("/api/creative/self-hosted/disconnect", selfHostedLimiter, async (_req, res) => {
+    const config = setSelfHostedEnabled(false);
+    clearSelfHostedHealthCache();
+    const status = await getSelfHostedHealthStatus(true);
+    res.json({ ok: true, config, status });
+  });
+
+  app.post("/api/creative/self-hosted/reconnect", selfHostedLimiter, async (_req, res) => {
+    const config = setSelfHostedEnabled(true);
+    clearSelfHostedHealthCache();
+    const status = await getSelfHostedHealthStatus(true);
+    res.json({ ok: true, config, status });
+  });
+
   app.post("/api/creative/intent", (req, res) => {
     const { text, hasImageAttachment } = (req.body || {}) as {
       text?: string;
@@ -1641,23 +1723,45 @@ async function createApp(): Promise<express.Express> {
       const effectivePrompt = cleanPrompt || "3D model from reference image";
       const archetype = archetypeOverride || infer3DArchetypeFromPrompt(effectivePrompt);
 
+      const jobKind = sourceImageDataUrl ? "3d-image" : "3d-text";
+      const dupJob = findActiveDuplicateJob(jobKind, effectivePrompt, 15_000);
+      if (dupJob) {
+        res.status(409).json({
+          ok: false,
+          error: "An identical 3D generation job is already running.",
+          job: dupJob,
+        });
+        return;
+      }
+
       const { job, controller } = createCreativeJob({
-        kind: sourceImageDataUrl ? "3d-image" : "3d-text",
+        kind: jobKind,
         prompt: effectivePrompt,
         providerRequested: preferredProvider,
         payloadSnapshot: { archetype, materialPreset, colorHex },
       });
 
+      const effSelfHosted = getEffectiveSelfHostedConfig();
+      const hasSelfHosted3D =
+        Boolean(effSelfHosted.worker3dUrl) &&
+        (preferredProvider === "auto" || preferredProvider === "self-hosted-3d");
       const hasCloud3D =
         preferredProvider !== "procedural-3d" &&
-        ((Boolean(process.env.MESHY_API_KEY?.trim()) &&
-          (preferredProvider === "auto" || preferredProvider === "meshy-api")) ||
+        (hasSelfHosted3D ||
+          (Boolean(process.env.MESHY_API_KEY?.trim()) &&
+            (preferredProvider === "auto" || preferredProvider === "meshy-api")) ||
           (Boolean(process.env.TRIPO_API_KEY?.trim()) &&
             (preferredProvider === "auto" || preferredProvider === "tripo-api")));
 
       if (hasCloud3D) {
         // Long-running background neural 3D job
-        updateCreativeJob(job.id, { status: "running", progress: 8, stage: "Starting cloud 3D job..." });
+        updateCreativeJob(job.id, {
+          status: "running",
+          progress: 8,
+          stage: hasSelfHosted3D
+            ? "Starting self-hosted TripoSR 3D job..."
+            : "Starting cloud 3D job...",
+        });
         res.status(202).json({
           ok: true,
           mode: "cloud-async",
@@ -1703,7 +1807,12 @@ async function createApp(): Promise<express.Express> {
             const msg = err instanceof Error ? err.message : "Cloud 3D generation failed.";
             recordCreativeUsage({
               category: "3d",
-              providerId: preferredProvider === "tripo-api" ? "tripo-api" : "meshy-api",
+              providerId:
+                preferredProvider === "tripo-api"
+                  ? "tripo-api"
+                  : hasSelfHosted3D
+                  ? "self-hosted-3d"
+                  : "meshy-api",
               isProcedural: false,
               ok: false,
               estimatedCostUsd: 0,
@@ -6075,6 +6184,117 @@ async function createApp(): Promise<express.Express> {
       res.json({ ok: true, result });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "Coding agent run failed." });
+    }
+  });
+
+  // Autonomous AI Coding Agent (Plan -> Read/Write/Edit -> Run/Test -> Error Capture -> Auto-Fix)
+  app.get("/api/agent/status", (_req, res) => {
+    res.json({ ok: true, status: getCodingAgentStatus() });
+  });
+
+  app.get("/api/agent/runs", (req, res) => {
+    const limit = Math.min(Math.max(Number(req.query.limit) || 20, 1), 40);
+    res.json({ ok: true, runs: listCodingAgentRuns(limit) });
+  });
+
+  app.post("/api/agent/run", execLimiter, async (req, res) => {
+    try {
+      const {
+        projectId,
+        instruction,
+        runMode,
+        clientRunId,
+        maxIterations,
+        runtimeErrors,
+        createProjectIfMissing = true,
+      } = (req.body || {}) as {
+        projectId?: string;
+        instruction?: string;
+        runMode?: AgentRunMode;
+        clientRunId?: string;
+        maxIterations?: number;
+        runtimeErrors?: string[];
+        createProjectIfMissing?: boolean;
+      };
+      const run = await runAutonomousCodingAgent({
+        projectId,
+        instruction: instruction || "",
+        runMode,
+        clientRunId,
+        maxIterations,
+        runtimeErrors,
+        createProjectIfMissing,
+      });
+      res.json({ ok: true, run });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Autonomous coding agent run failed.",
+      });
+    }
+  });
+
+  app.post("/api/agent/cancel", execLimiter, (req, res) => {
+    const { runId } = (req.body || {}) as { runId?: string };
+    res.json(cancelCodingAgentRun(runId));
+  });
+
+  app.delete("/api/agent/runs/:id", execLimiter, (req, res) => {
+    res.json(deleteCodingAgentRun(req.params.id));
+  });
+
+  app.delete("/api/agent/runs", execLimiter, (_req, res) => {
+    res.json(clearCodingAgentRuns());
+  });
+
+  app.post("/api/agent/fix-errors", execLimiter, async (req, res) => {
+    try {
+      const { projectId, errors, instruction } = (req.body || {}) as {
+        projectId?: string;
+        errors?: string[];
+        instruction?: string;
+      };
+      if (!projectId) {
+        res.status(400).json({ ok: false, error: "projectId is required." });
+        return;
+      }
+      const list = Array.isArray(errors) ? errors.filter((e) => typeof e === "string") : [];
+      const run = await runAutonomousCodingAgent({
+        projectId,
+        runMode: "fix",
+        instruction:
+          (instruction || "").trim() ||
+          "Diagnose and fix the runtime and test errors reported by the sandbox preview.",
+        runtimeErrors: list,
+        maxIterations: 3,
+      });
+      res.json({ ok: true, run });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Auto-fix failed.",
+      });
+    }
+  });
+
+  app.post("/api/agent/approve", execLimiter, (req, res) => {
+    try {
+      const { runId, approvalId, decision } = (req.body || {}) as {
+        runId?: string;
+        approvalId?: string;
+        decision?: "approve" | "reject";
+      };
+      if (!runId || !approvalId || (decision !== "approve" && decision !== "reject")) {
+        res.status(400).json({ ok: false, error: "Valid runId, approvalId, and decision are required." });
+        return;
+      }
+      const result = resolveCodingAgentApproval({ runId, approvalId, decision });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Could not process approval.",
+      });
     }
   });
 

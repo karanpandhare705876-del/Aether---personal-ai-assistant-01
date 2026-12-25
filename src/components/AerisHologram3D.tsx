@@ -2670,20 +2670,26 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
           proceduralRig.rightWingAuraMat.opacity = auraPulse;
         }
 
-        // Expressive head poise across all 11 states, postures & 8 expressions
+        // Expressive head poise across all 11 states, postures & 8 expressions + voice emphasis nods
         const gestureNod = gestureWavePhase > 0 && st.gestureTrigger === "nod" ? Math.sin(gestureWavePhase * Math.PI * 3) * 0.22 : 0;
+        const speechEmphasisNod = smoothAmp > 0.06 ? Math.sin(voicePhase * 0.72) * smoothAmp * 0.075 : 0;
         const targetHeadY =
           Math.sin(elapsed * 0.7) * (0.065 + wSearch * 0.11) +
           stateParams.headTiltY +
-          wError * Math.sin(elapsed * 9.0) * 0.08;
+          wError * Math.sin(elapsed * 9.0) * 0.08 +
+          (smoothAmp > 0.06 ? Math.cos(voicePhase * 0.34) * smoothAmp * 0.05 : 0);
         const targetHeadX =
           Math.sin(elapsed * 1.1) * 0.03 +
           stateParams.headTiltX +
-          gestureNod -
+          gestureNod +
+          speechEmphasisNod -
           postureFlyWeight * 0.14 +
           Math.sin(completionPulse * Math.PI) * 0.09;
         const targetHeadZ =
-          stateParams.headTiltZ + Math.sin(elapsed * 0.85) * 0.025 + postureWalkWeight * walkStride * 0.04;
+          stateParams.headTiltZ +
+          Math.sin(elapsed * 0.85) * 0.025 +
+          postureWalkWeight * walkStride * 0.04 +
+          (smoothAmp > 0.05 ? Math.sin(voicePhase * 0.28) * smoothAmp * 0.035 : 0);
 
         proceduralRig.headGroup.rotation.y = THREE.MathUtils.damp(
           proceduralRig.headGroup.rotation.y,
@@ -2704,12 +2710,13 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
           delta
         );
 
-        proceduralRig.haloGroup.rotation.y = elapsed * (0.65 + wThink * 0.8 + wWork * 0.9 + smoothAmp * 0.6 + postureFlyWeight * 0.7);
+        proceduralRig.haloGroup.rotation.y = elapsed * (0.65 + wThink * 0.8 + wWork * 0.9 + smoothAmp * 0.65 + postureFlyWeight * 0.7);
+        proceduralRig.haloGroup.rotation.z = Math.sin(elapsed * 0.9) * (0.04 + smoothAmp * 0.06);
         proceduralRig.hairBackGroup.rotation.x =
-          Math.sin(elapsed * (1.6 + wThink * 0.6)) * 0.045 + smoothAmp * 0.03 + postureFlyWeight * 0.16;
+          Math.sin(elapsed * (1.6 + wThink * 0.6)) * 0.045 + smoothAmp * 0.04 + postureFlyWeight * 0.16;
         proceduralRig.hairBackGroup.rotation.z =
-          Math.sin(elapsed * 0.72 - 0.5) * 0.035;
-        const hairStrandSwayAmp = 0.024 + postureFlyWeight * 0.048 + smoothAmp * 0.022;
+          Math.sin(elapsed * 0.72 - 0.5) * 0.035 + Math.cos(elapsed * 1.3) * smoothAmp * 0.018;
+        const hairStrandSwayAmp = 0.024 + postureFlyWeight * 0.048 + smoothAmp * 0.028;
         for (let i = 0; i < proceduralRig.backHairStrands.length; i++) {
           proceduralRig.backHairStrands[i].rotation.x =
             proceduralRig.backHairBaseRotX[i] +
@@ -2739,32 +2746,44 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
           delta
         );
 
-        // Eye luminescence, micro eye saccade, double-blink & facial expression brows
+        // Eye luminescence, dual-axis eye gaze saccades, double-blink & smoothly damped expression brows
         proceduralRig.eyeMat.color.copy(activeCoreColor).lerp(COLOR_COMPLETE, 0.45);
         const eyeBaseY = budget.enableFacialExpressions ? stateParams.eyeScaleY : 1.25;
-        const eyeScaleY = THREE.MathUtils.lerp(eyeBaseY, 0.08, blinkAmount);
-        proceduralRig.leftEye.scale.y = eyeScaleY;
-        proceduralRig.rightEye.scale.y = eyeScaleY;
+        const eyeTargetY = THREE.MathUtils.lerp(eyeBaseY, 0.06, blinkAmount);
+        proceduralRig.leftEye.scale.y = THREE.MathUtils.damp(proceduralRig.leftEye.scale.y, eyeTargetY, 26, delta);
+        proceduralRig.rightEye.scale.y = THREE.MathUtils.damp(proceduralRig.rightEye.scale.y, eyeTargetY, 26, delta);
 
-        const saccadeX = Math.sin(elapsed * 1.9) * 0.002 + (wThink > 0.3 ? 0.003 : 0);
-        proceduralRig.leftEye.position.x = -0.056 + saccadeX;
-        proceduralRig.rightEye.position.x = 0.056 + saccadeX;
+        const saccadeX =
+          Math.sin(elapsed * 1.9) * 0.0022 +
+          Math.sin(elapsed * 4.3) * 0.0008 +
+          (wThink > 0.3 ? 0.0038 : wListen > 0.3 ? -0.001 : 0);
+        const saccadeY =
+          Math.cos(elapsed * 1.35) * 0.0014 +
+          (wThink > 0.3 ? 0.0024 : wSleep > 0.4 ? -0.002 : 0);
+        proceduralRig.leftEye.position.x = -0.055 + saccadeX;
+        proceduralRig.rightEye.position.x = 0.055 + saccadeX;
+        proceduralRig.leftEye.position.y = 0.008 + saccadeY;
+        proceduralRig.rightEye.position.y = 0.008 + saccadeY;
 
-        const browOffsetY = budget.enableFacialExpressions ? stateParams.browOffsetY : 0;
+        const browSpeechLift = smoothAmp * 0.0065;
+        const browOffsetY = (budget.enableFacialExpressions ? stateParams.browOffsetY : 0) + browSpeechLift;
         const browTilt = budget.enableFacialExpressions ? stateParams.browTilt : 0;
-        proceduralRig.leftBrow.position.y = 0.046 + browOffsetY;
-        proceduralRig.rightBrow.position.y = 0.046 + browOffsetY;
-        proceduralRig.leftBrow.rotation.z = Math.PI / 2 + 0.08 + browTilt;
-        proceduralRig.rightBrow.rotation.z = Math.PI / 2 - 0.08 - browTilt;
+        proceduralRig.leftBrow.position.y = THREE.MathUtils.damp(proceduralRig.leftBrow.position.y, 0.046 + browOffsetY, 12, delta);
+        proceduralRig.rightBrow.position.y = THREE.MathUtils.damp(proceduralRig.rightBrow.position.y, 0.046 + browOffsetY, 12, delta);
+        proceduralRig.leftBrow.rotation.z = THREE.MathUtils.damp(proceduralRig.leftBrow.rotation.z, Math.PI / 2 + 0.08 + browTilt, 12, delta);
+        proceduralRig.rightBrow.rotation.z = THREE.MathUtils.damp(proceduralRig.rightBrow.rotation.z, Math.PI / 2 - 0.08 - browTilt, 12, delta);
 
-        // Dual-harmonic lip sync + expression curve
-        if (smoothAmp > 0.025) {
-          const syllableWave =
-            Math.abs(Math.sin(voicePhase)) * 0.72 +
-            Math.abs(Math.cos(voicePhase * 1.63)) * 0.28;
-          const mouthOpen = 0.45 + syllableWave * smoothAmp * 2.35;
-          const mouthWidth = Math.max(0.76, (budget.enableFacialExpressions ? stateParams.mouthWidth : 1) - syllableWave * smoothAmp * 0.24);
-          proceduralRig.mouthMesh.scale.set(mouthWidth, mouthOpen, 1);
+        // Multi-formant voice-synchronized lip sync (jaw open + vowel round/spread + plosive snap)
+        if (smoothAmp > 0.022) {
+          const fJaw = Math.abs(Math.sin(voicePhase));
+          const fVowel = Math.abs(Math.cos(voicePhase * 1.63));
+          const fPlosive = Math.pow(Math.abs(Math.sin(voicePhase * 2.41)), 3);
+          const syllableWave = fJaw * 0.56 + fVowel * 0.28 + fPlosive * 0.16;
+          const mouthOpen = 0.42 + syllableWave * smoothAmp * 2.45;
+          const vowelSpread = (fVowel - fJaw) * smoothAmp * 0.26;
+          const mouthWidth = Math.max(0.72, (budget.enableFacialExpressions ? stateParams.mouthWidth : 1) + vowelSpread);
+          proceduralRig.mouthMesh.scale.x = THREE.MathUtils.damp(proceduralRig.mouthMesh.scale.x, mouthWidth, 22, delta);
+          proceduralRig.mouthMesh.scale.y = THREE.MathUtils.damp(proceduralRig.mouthMesh.scale.y, mouthOpen, 24, delta);
         } else {
           const exprWidth = budget.enableFacialExpressions ? stateParams.mouthWidth : 1;
           const exprCurve = budget.enableFacialExpressions ? Math.max(0.32, 0.45 + Math.abs(stateParams.mouthSmile) * 0.35) : 0.45;
