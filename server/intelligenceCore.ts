@@ -25,6 +25,7 @@ import {
   type VoiceIdentityId,
 } from "./voiceEngine.ts";
 import {
+  analyzeNumericFindingsFromSources,
   isComparisonOrRecommendationQuery,
   isFreshSearchRequested,
   performLiveWebSearch,
@@ -32,6 +33,7 @@ import {
   scoreSourceReliability,
   type WebSearchResult,
 } from "./webSearch.ts";
+import { detectCrossSourceContradictions } from "./deepReasoningEngine.ts";
 import { buildKnowledgeContextForPrompt } from "./universalLearning.ts";
 import {
   analyzeHumanCommunication,
@@ -615,7 +617,18 @@ export async function orchestrateIntelligenceTurn(params: {
       });
     }
 
-    conflictNotes = res.conflictNotes;
+    const crossSourceContradictions = detectCrossSourceContradictions(
+      webResults.slice(0, 6).map((r) => ({
+        title: r.title,
+        text: `${r.snippet ?? ""} ${r.excerpt ?? ""}`.slice(0, 1000),
+      }))
+    );
+    conflictNotes = Array.from(
+      new Set([
+        ...res.conflictNotes,
+        ...crossSourceContradictions.map((c) => c.explanation),
+      ])
+    );
     if (webResults.length === 0 && res.errors.length > 0) {
       searchError =
         "Live web search could not reach external search providers right now.";
@@ -837,16 +850,61 @@ export async function orchestrateIntelligenceTurn(params: {
     systemParts.push(`Research Source Notes:\n${conflictNotes.join("\n")}`);
   }
 
-  if (shouldSearchWeb && webResults.length > 0) {
-    const isComparison = isComparisonOrRecommendationQuery(params.prompt);
+  const emotionalGuidanceMap: Record<typeof commAnalysis.emotionalCue, string> = {
+    happy_excited:
+      companionId === "aeris"
+        ? "Detected user tone: happy/excited. Match with genuine warmth and encouragement while keeping answers clear and grounded."
+        : "Detected user tone: happy/excited. Acknowledge the win calmly and positively with composed energy, then move cleanly to next steps.",
+    sad_low:
+      companionId === "aeris"
+        ? "Detected user tone: sad/low. Respond with gentle empathy and supportive clarity first before offering practical steps."
+        : "Detected user tone: sad/low. Stay steady, respectful, and supportive — acknowledge how tough it feels, then offer calm actionable help.",
+    frustrated:
+      "Detected user tone: frustrated. Validate the friction briefly without defensiveness, stay calm, and jump straight to the clearest fix.",
+    confused:
+      "Detected user tone: confused. Slow down, simplify jargon into an everyday analogy, and guide step by step.",
+    calm_curious:
+      "Detected user tone: curious. Foster exploration with clear explanation, logical depth, and one practical next angle when helpful.",
+    tired:
+      "Detected user tone: tired. Keep the answer concise, comforting, and low-effort to read.",
+    urgent:
+      "Detected user tone: urgent. Lead immediately with the direct action/answer first, then brief supporting context.",
+    corrective:
+      "Detected user tone: user correction. Accept the correction cleanly, reflect on what was wrong, and provide the corrected verified answer.",
+    bored:
+      "Detected user tone: bored. Offer a sharper, more engaging angle or creative alternative idea.",
+    playful:
+      "Detected user tone: playful. Keep tone light and friendly while remaining accurate and useful.",
+    seeking_help:
+      "Detected user tone: seeking help. Be dependable, structured, and empathetic — solve the core problem first.",
+  };
+
+  if (!isCompactLocalModel) {
     systemParts.push(
       [
-        "Web Research & Citation Grounding Rules:",
-        "- Ground factual, current, pricing, and technical claims directly in the retrieved live internet results (including extracted webpage facts and publication dates).",
-        "- Clearly surface published/updated dates when available, cite direct Markdown links `[Source Title](url)`, and flag conflicting or stale info.",
-        "- Never present an unverified claim as a confirmed fact.",
+        "Human-Inspired Cognitive Intelligence:",
+        `- Emotional & Social Context: ${emotionalGuidanceMap[commAnalysis.emotionalCue]}`,
+        "- Multi-Perspective & Common-Sense Check: Weigh practical real-world constraints, trade-offs, and creative alternatives before recommending.",
+        "- Self-Reflection & Error Check: Double-check arithmetic, units, assumptions, and internal consistency before responding; state uncertainty explicitly instead of guessing.",
+        "- Adaptive Feedback: Do not claim fake feelings, biological consciousness, or unverified learning; improve transparently from the user's feedback and corrections in-session.",
+      ].join("\n")
+    );
+  }
+
+  if (shouldSearchWeb && webResults.length > 0) {
+    const isComparison = isComparisonOrRecommendationQuery(params.prompt);
+    const numericSummary = analyzeNumericFindingsFromSources(webResults);
+    systemParts.push(
+      [
+        "Web Research & Final Answer Protocol:",
+        "- NEVER return just a list of website links. Complete analysis first and deliver: (1) Direct Answer, (2) Key Findings, (3) Calculated Results / Comparison (when numbers apply), (4) Explanation & Reliability Evaluation, and (5) Supporting Source Citations at the end.",
+        "- Cross-check multiple sources, flag contradictions or outdated publication dates explicitly, and cite Markdown links `[Source Title](url)` as supporting references.",
+        "- Never present an unverified claim or estimate as a confirmed fact; clearly state uncertainty when sources disagree or sample size is small.",
+        numericSummary.highlights.length > 0
+          ? `- Pre-verified numeric analysis across retrieved sources:\n${numericSummary.highlights.map((h) => `  * ${h}`).join("\n")}`
+          : "",
         isComparison
-          ? "- Comparison & Best-Option Recommendation Mode: Compare relevant candidates across features, performance, pricing/free vs paid limits, reliability, security/privacy, compatibility, maintenance, open-source status, pros, and disadvantages. Only include Best Overall, Best Free, Best Performance, Best Value, or Best Alternative where they genuinely match the user's request — do not force irrelevant categories."
+          ? "- Comparison & Best-Option Recommendation Mode: Compare relevant candidates across features, performance, pricing/free vs paid limits, reliability, security/privacy, compatibility, maintenance, open-source status, pros, and disadvantages."
           : "",
       ]
         .filter(Boolean)

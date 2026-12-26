@@ -370,7 +370,7 @@ export const FloatingAetherWidget: React.FC<FloatingAetherWidgetProps> = ({
             type="button"
             onClick={onClose}
             title="Close Floating Window"
-            className="rounded p-1 text-neutral-400 hover:text-rose-400 cursor-pointer"
+            className="rounded p-1 text-neutral-400 hover:text-white cursor-pointer"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -453,8 +453,8 @@ export const FloatingAetherWidget: React.FC<FloatingAetherWidgetProps> = ({
           <button
             type="button"
             onClick={handleVoiceMic}
-            className={`rounded-lg p-1.5 cursor-pointer ${
-              listening ? "bg-rose-600 text-white animate-pulse" : "text-neutral-300 hover:bg-neutral-800"
+            className={`rounded-lg p-1.5 cursor-pointer transition-colors ${
+              listening ? "bg-white text-black ring-2 ring-sky-400/60" : "text-neutral-300 hover:bg-neutral-800"
             }`}
             title="Speak or say AERIS motion command"
           >

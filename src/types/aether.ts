@@ -26,6 +26,15 @@ export type CoreVisualMode = "core" | "hologram";
 
 export type HologramCameraPreset = "front" | "three_quarter" | "closeup" | "fullbody";
 
+export interface CommandResultEntry {
+  id: string;
+  commandText: string;
+  actionLabel: string;
+  status: "executed" | "failed" | "needs_confirmation" | "clarify" | "cancelled" | "info";
+  message: string;
+  timestamp: number;
+}
+
 export type AetherActivityState =
   | "idle"
   | "listening"

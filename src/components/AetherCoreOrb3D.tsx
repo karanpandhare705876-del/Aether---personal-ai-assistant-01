@@ -16,6 +16,12 @@ import {
 } from "../utils/aether3dAnimation";
 import { AerisSpatialState } from "../utils/aerisVoiceCommands";
 import { StoredCoreVisual } from "../utils/assetStorage";
+import {
+  type AutoChoreographyFrame,
+  type HologramLayerState,
+  sampleAutoChoreography,
+  sampleHologramPalette,
+} from "../utils/hologramTheme";
 
 interface AetherCoreOrb3DProps {
   activity: AetherActivityState;
@@ -26,6 +32,7 @@ interface AetherCoreOrb3DProps {
   resetSignal?: number;
   customCoreVisual?: StoredCoreVisual | null;
   animationSettings?: AnimationSettingsState;
+  hologramLayer?: HologramLayerState;
   onModelStatusChange?: (status: {
     loadedType: "procedural" | "vrm" | "glb" | "image";
     modelName: string;
@@ -203,6 +210,7 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
   resetSignal = 0,
   customCoreVisual = null,
   animationSettings = DEFAULT_ANIMATION_SETTINGS,
+  hologramLayer,
   onModelStatusChange,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -225,6 +233,7 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
     cameraPreset,
     resetSignal,
     animationSettings,
+    hologramLayer,
   });
   livePropsRef.current = {
     activity,
@@ -234,6 +243,7 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
     cameraPreset,
     resetSignal,
     animationSettings,
+    hologramLayer,
   };
 
   useEffect(() => {
@@ -1270,6 +1280,17 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
     let lastPreset: HologramCameraPreset = livePropsRef.current.cameraPreset;
     let lastRenderMs = 0;
     let simElapsed = 0;
+    const coreChoreo: AutoChoreographyFrame = {
+      modeIndex: 0,
+      ringSpeedFactor: 1,
+      pulseDepthFactor: 1,
+      hoverAmplitude: 0.018,
+      swayOffsetX: 0,
+      swayTiltZ: 0,
+      scanSpeedFactor: 1,
+      glowBreathFactor: 1,
+      hueDriftAmount: 0.12,
+    };
 
     const scheduleNextFrame = () => {
       if (disposed || isPageHidden || isOffscreen || rafId !== 0) return;
@@ -1328,6 +1349,7 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
         cameraPreset: curPreset,
         resetSignal: curResetSignal,
         animationSettings: animCfg,
+        hologramLayer: holoTheme,
       } = livePropsRef.current;
 
       const isMobileNow = (container?.clientWidth ?? 640) < 640;
@@ -1365,7 +1387,14 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
         lastRenderMs = now;
       }
 
-      const delta = Math.min(0.05, clock.getDelta());
+      const rawDelta = Math.min(0.05, clock.getDelta());
+      const coreSpeedMult =
+        holoTheme?.paused || holoTheme?.stopped
+          ? 0
+          : Math.max(0.25, Math.min(2.5, holoTheme?.animationSpeed ?? 1));
+      const coreEnergyMult = Math.max(0.3, Math.min(2.0, holoTheme?.glowIntensity ?? 1));
+      const coreDensityMult = Math.max(0.3, Math.min(1.6, holoTheme?.particleDensity ?? 1));
+      const delta = rawDelta * coreSpeedMult;
       simElapsed += delta;
       const elapsed = simElapsed;
 
@@ -1377,11 +1406,19 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
       containmentRingGroup.visible = budget.enableOrbitalRings || budget.enableLightning;
       gimbalGroup.visible = budget.enableOrbitalRings;
 
-      orbitalGeo.setDrawRange(0, budget.orbitalParticleCount);
-      ambientGeo.setDrawRange(0, budget.ambientParticleCount);
+      const scaledOrbCount = Math.min(
+        budget.orbitalParticleCount,
+        Math.max(12, Math.round(budget.orbitalParticleCount * Math.min(1, coreDensityMult)))
+      );
+      const scaledAmbCount = Math.min(
+        budget.ambientParticleCount,
+        Math.max(10, Math.round(budget.ambientParticleCount * Math.min(1, coreDensityMult)))
+      );
+      orbitalGeo.setDrawRange(0, scaledOrbCount);
+      ambientGeo.setDrawRange(0, scaledAmbCount);
       trailGeo.setDrawRange(
         0,
-        budget.orbitalParticleCount * budget.particleTrailSegments * 2
+        scaledOrbCount * budget.particleTrailSegments * 2
       );
 
       if (curResetSignal !== lastResetSignal) {
@@ -1445,18 +1482,71 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
       dampedCoreOpacity = THREE.MathUtils.damp(dampedCoreOpacity, params.coreOpacity, stateDamp, delta);
       dampedFresnelPower = THREE.MathUtils.damp(dampedFresnelPower, params.fresnelPower, stateDamp, delta);
 
+      const prefersReducedEarly =
+        typeof document !== "undefined" &&
+        (document.documentElement.classList.contains("reduced-motion") ||
+          window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
+      if (!holoTheme?.paused && !holoTheme?.stopped && !prefersReducedEarly) {
+        sampleAutoChoreography(
+          "core",
+          elapsed,
+          Math.max(0.25, Math.min(2.5, holoTheme?.animationSpeed ?? 1)),
+          coreChoreo
+        );
+      } else {
+        coreChoreo.ringSpeedFactor = 1;
+        coreChoreo.pulseDepthFactor = 1;
+        coreChoreo.hoverAmplitude = 0.018;
+        coreChoreo.swayOffsetX = 0;
+        coreChoreo.swayTiltZ = 0;
+        coreChoreo.scanSpeedFactor = 1;
+        coreChoreo.glowBreathFactor = 1;
+        coreChoreo.hueDriftAmount = 0.12;
+      }
+
       // Monotonic phase integration prevents any visual flicker or phase jump on state switches
       pulsePhase += delta * dampedPulseSpeed;
-      ringPhase += delta * dampedRingSpeed;
+      ringPhase += delta * dampedRingSpeed * coreChoreo.ringSpeedFactor;
       arcPhase += delta * (7.2 + dampedArcSpeed * 1.15);
-      streamPhase += delta * (1.8 + dampedRingSpeed * 1.35 + smoothAmp * 2.2);
+      streamPhase += delta * (1.8 + dampedRingSpeed * coreChoreo.ringSpeedFactor * 1.35 + smoothAmp * 2.2);
 
       targetPrimary.setHex(params.primaryHex);
       targetSecondary.setHex(params.secondaryHex);
       targetAbyss.setHex(params.abyssColorHex);
-      currentPrimary.lerp(targetPrimary, Math.min(1, delta * 5.5));
-      currentSecondary.lerp(targetSecondary, Math.min(1, delta * 5.5));
-      currentAbyss.lerp(targetAbyss, Math.min(1, delta * 5.5));
+      if (holoTheme) {
+        const isDefaultBlue =
+          holoTheme.preset === "blue" &&
+          !holoTheme.autoCycle &&
+          holoTheme.animationStyle !== "rainbow";
+        if (!isDefaultBlue) {
+          sampleHologramPalette(
+            holoTheme,
+            elapsed,
+            targetPrimary,
+            targetSecondary,
+            accentBlend,
+            targetAbyss
+          );
+          targetAbyss.multiplyScalar(0.14);
+        } else {
+          // Gently keep user's configured default glow intensity tint
+          sampleHologramPalette(
+            holoTheme,
+            elapsed,
+            accentBlend,
+            targetSecondary,
+            accentBlend,
+            accentBlend
+          );
+        }
+      }
+      const colorRate = Math.min(
+        1,
+        Math.max(0.02, rawDelta * 4.2 * (holoTheme?.colorTransitionSpeed ?? 1))
+      );
+      currentPrimary.lerp(targetPrimary, colorRate);
+      currentSecondary.lerp(targetSecondary, colorRate);
+      currentAbyss.lerp(targetAbyss, colorRate);
       accentBlend.copy(currentPrimary).lerp(currentSecondary, 0.42);
 
       currentRotRad = THREE.MathUtils.damp(
@@ -1508,7 +1598,9 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
         Math.sin(pulsePhase) * 0.62 +
         Math.sin(pulsePhase * 1.61803 + 0.85) * 0.26 +
         Math.cos(pulsePhase * 0.61803 + 2.15) * 0.12;
-      const breathing = dampedScaleBias + harmonicWave * dampedPulseDepth * motionScale;
+      const breathing =
+        dampedScaleBias +
+        harmonicWave * dampedPulseDepth * coreChoreo.pulseDepthFactor * motionScale;
       const energyLevel =
         (0.28 + smoothAmp * 0.95 + (act === "thinking" || act === "working" ? 0.55 : 0)) *
         activationLevel;
@@ -1539,7 +1631,10 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
       const coronaScale = (1.28 + smoothAmp * 0.3 + harmonicWave * 0.055 * motionScale) * activationLevel;
       coronaSprite.scale.set(coronaScale, coronaScale, 1);
       coronaSpriteMat.color.copy(currentSecondary);
-      coronaSpriteMat.opacity = (isDormant ? 0.42 : 0.96) * activationLevel;
+      coronaSpriteMat.opacity = Math.min(
+        1,
+        (isDormant ? 0.42 : 0.96) * activationLevel * coreChoreo.glowBreathFactor
+      );
 
       godRayPlane.quaternion.copy(camera.quaternion);
       godRayPlane.rotateZ(Math.sin(elapsed * 0.14) * 0.09 * motionScale);
@@ -1550,11 +1645,12 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
       godRayMat.uniforms.uOpacity.value =
         (isDormant ? 0.14 : 0.34 + smoothAmp * 0.24) * activationLevel;
 
-      gimbalGroup.rotation.y += delta * 0.22 * dampedRingSpeed * motionScale;
+      gimbalGroup.rotation.y += delta * 0.22 * dampedRingSpeed * coreChoreo.ringSpeedFactor * motionScale;
       gimbalGroup.rotation.x =
         (Math.sin(elapsed * 0.32) * 0.18 + Math.cos(elapsed * 0.197) * 0.07) * motionScale;
-      latticeMesh.rotation.y -= delta * 0.36 * dampedRingSpeed * motionScale;
-      latticeMesh.rotation.z += delta * 0.18 * dampedRingSpeed * motionScale;
+      gimbalGroup.rotation.z = coreChoreo.swayTiltZ * motionScale;
+      latticeMesh.rotation.y -= delta * 0.36 * dampedRingSpeed * coreChoreo.ringSpeedFactor * motionScale;
+      latticeMesh.rotation.z += delta * 0.18 * dampedRingSpeed * coreChoreo.ringSpeedFactor * motionScale;
       latticeMat.color.copy(currentPrimary);
       latticeMat.opacity = (isDormant ? 0.08 : 0.18 + smoothAmp * 0.18) * activationLevel;
       emitterCoreMat.color.copy(currentSecondary);
@@ -1574,8 +1670,12 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
       fresnelMat.uniforms.uPower.value = dampedFresnelPower;
       fresnelMat.uniforms.uColor.value.copy(currentPrimary);
       fresnelMat.uniforms.uAccent.value.copy(accentBlend);
-      fresnelMat.uniforms.uOpacity.value =
-        (isDormant ? 0.3 : 0.74 + smoothAmp * 0.28) * activationLevel;
+      fresnelMat.uniforms.uOpacity.value = Math.min(
+        1,
+        (isDormant ? 0.3 : 0.74 + smoothAmp * 0.28) *
+          activationLevel *
+          coreChoreo.glowBreathFactor
+      );
 
       waveDiscMat.uniforms.uTime.value = elapsed * motionScale;
       waveDiscMat.uniforms.uEnergy.value = energyLevel;
@@ -1597,16 +1697,21 @@ export const AetherCoreOrb3D: React.FC<AetherCoreOrb3DProps> = ({
       outerHaloMat.color.copy(accentBlend);
       outerHaloMat.opacity = (isDormant ? 0.14 : 0.46) * activationLevel;
 
-      customCoreGroup.rotation.y += delta * 0.4 * dampedRingSpeed * motionScale;
+      customCoreGroup.rotation.y += delta * 0.4 * dampedRingSpeed * coreChoreo.ringSpeedFactor * motionScale;
       coreLight.color.copy(currentPrimary);
-      coreLight.intensity = (isDormant ? 1.25 : 3.4 + smoothAmp * 2.6 + harmonicWave * 0.28 * motionScale) * activationLevel;
+      coreLight.intensity =
+        (isDormant ? 1.25 : 3.4 + smoothAmp * 2.6 + harmonicWave * 0.28 * motionScale) *
+        activationLevel *
+        coreEnergyMult *
+        coreChoreo.glowBreathFactor;
 
       // Multi-layered gyroscopic orbital rings with organic golden-ratio precession
       if (budget.enableOrbitalRings) {
         for (let i = 0; i < orbitalRings.length; i++) {
           const item = orbitalRings[i];
           const phiOffset = i * 1.61803;
-          item.group.rotation.z += delta * item.speedZ * dampedRingSpeed * motionScale;
+          item.group.rotation.z +=
+            delta * item.speedZ * dampedRingSpeed * coreChoreo.ringSpeedFactor * motionScale;
           item.group.rotation.y =
             item.baseRy +
             ringPhase * item.speedY * 0.35 * motionScale +

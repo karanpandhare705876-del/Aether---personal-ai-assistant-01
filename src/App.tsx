@@ -28,6 +28,7 @@ import {
   ChatMessage,
   ChatProject,
   ChatbotWorkspaceTab,
+  CommandResultEntry,
   CoreVisualMode,
   DeviceAutomationActionMeta,
   GeneratedImageArtifact,
@@ -96,6 +97,16 @@ import {
   isAsyncBackgroundCommand,
 } from "./utils/backgroundAppActions";
 import {
+  type HologramVisualSettings,
+  applyPresetToLayer,
+  formatDurationLabel,
+  loadHologramVisualSettings,
+  reconcileExpiredOverrides,
+  resetLayerToDefault,
+  restorePreviousLayerTheme,
+  saveHologramVisualSettings,
+} from "./utils/hologramTheme";
+import {
   AetherSafeBackupPayload,
   aetherFeedbackStore,
   aetherMemoryStore,
@@ -153,6 +164,32 @@ const NOTIFICATIONS_STORAGE_KEY = "aether-notifications-v1";
 const INTERACTION_SETTINGS_KEY = "aether-interaction-settings-v1";
 const ANIMATION_SETTINGS_KEY = "aether-animation-settings-v1";
 const WEB_SEARCH_ENABLED_KEY = "aether-web-search-enabled-v1";
+const PERMANENT_COMMAND_CHAT_ID = "aether-permanent-command-chat";
+
+function createPermanentCommandChat(): ChatConversation {
+  const now = Date.now();
+  return {
+    id: PERMANENT_COMMAND_CHAT_ID,
+    title: "Command History",
+    messages: [],
+    pinned: true,
+    locked: true,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+function ensurePermanentCommandChat(list: ChatConversation[]): ChatConversation[] {
+  const existing = list.find((c) => c.id === PERMANENT_COMMAND_CHAT_ID);
+  if (existing) {
+    return list.map((c) =>
+      c.id === PERMANENT_COMMAND_CHAT_ID
+        ? { ...c, title: "Command History", pinned: true, locked: true, archived: false }
+        : c
+    );
+  }
+  return [createPermanentCommandChat(), ...list];
+}
 
 interface BackendInterfaceCommand {
   isCommand?: boolean;
@@ -269,6 +306,136 @@ export default function App() {
     setDisplaySettings(saved);
     displaySettingsRef.current = saved;
   }, []);
+
+  const [hologramVisualSettings, setHologramVisualSettings] = useState<HologramVisualSettings>(() =>
+    loadHologramVisualSettings()
+  );
+  const hologramVisualSettingsRef = useRef(hologramVisualSettings);
+  hologramVisualSettingsRef.current = hologramVisualSettings;
+
+  const handleUpdateHologramVisualSettings = useCallback(
+    (next: HologramVisualSettings): boolean => {
+      const saved = saveHologramVisualSettings(next);
+      setHologramVisualSettings(next);
+      hologramVisualSettingsRef.current = next;
+      return saved;
+    },
+    []
+  );
+
+  // Clear legacy standalone Command Results box storage once in favor of the single permanent chat.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      window.localStorage.removeItem("aether-command-results-v1");
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const handleAppendCommandResult = useCallback(
+    (entry: Omit<CommandResultEntry, "id" | "timestamp"> & { timestamp?: number }) => {
+      const ts = entry.timestamp ?? Date.now();
+      const commandText = entry.commandText.trim();
+      const messageText = entry.message.trim();
+      const statusPrefix =
+        entry.status === "failed"
+          ? "Failed"
+          : entry.status === "needs_confirmation"
+          ? "Confirmation Required"
+          : entry.status === "clarify"
+          ? "Clarification"
+          : entry.status === "cancelled"
+          ? "Cancelled"
+          : entry.status === "info"
+          ? "Update"
+          : "Executed";
+
+      const newMessages: ChatMessage[] = [];
+      if (commandText) {
+        newMessages.push({
+          id: createUniqueId("cmd-user"),
+          role: "user",
+          content: commandText,
+          createdAt: ts,
+        });
+      }
+      if (messageText || entry.actionLabel) {
+        const header = entry.actionLabel ? `${statusPrefix} — ${entry.actionLabel}` : statusPrefix;
+        newMessages.push({
+          id: createUniqueId("cmd-ai"),
+          role: "assistant",
+          content: messageText ? `${header}\n${messageText}` : header,
+          activeProviderName: "AETHER Command History",
+          createdAt: ts + 1,
+        });
+      }
+      if (newMessages.length === 0) return;
+
+      setConversations((prev) => {
+        const ensured = ensurePermanentCommandChat(prev);
+        return ensured.map((c) => {
+          if (c.id !== PERMANENT_COMMAND_CHAT_ID) return c;
+          return {
+            ...c,
+            title: "Command History",
+            pinned: true,
+            locked: true,
+            archived: false,
+            messages: [...c.messages, ...newMessages],
+            updatedAt: ts,
+          };
+        });
+      });
+    },
+    []
+  );
+
+  const handleClearCommandResults = useCallback(() => {
+    setConversations((prev) =>
+      ensurePermanentCommandChat(prev).map((c) =>
+        c.id === PERMANENT_COMMAND_CHAT_ID ? { ...c, messages: [], updatedAt: Date.now() } : c
+      )
+    );
+  }, []);
+
+  // Automatically restore timed hologram theme overrides when their duration expires.
+  useEffect(() => {
+    const aerisExp = hologramVisualSettings.aeris.override?.expiresAt ?? null;
+    const coreExp = hologramVisualSettings.core.override?.expiresAt ?? null;
+    const expiries = [aerisExp, coreExp].filter((t): t is number => typeof t === "number");
+    if (expiries.length === 0) return;
+
+    const earliest = Math.min(...expiries);
+    const delayMs = Math.max(250, Math.min(30_000, earliest - Date.now() + 50));
+
+    const timer = window.setTimeout(() => {
+      const result = reconcileExpiredOverrides(hologramVisualSettingsRef.current, Date.now());
+      if (result.restored) {
+        saveHologramVisualSettings(result.next);
+        setHologramVisualSettings(result.next);
+        hologramVisualSettingsRef.current = result.next;
+        const label =
+          result.restoredTargets.length === 2
+            ? "AERIS & AETHER Core"
+            : result.restoredTargets[0] === "aeris"
+            ? "AERIS Hologram"
+            : "AETHER Core";
+        handleAppendCommandResult({
+          commandText: "Timed theme expired",
+          actionLabel: `${label} Restored`,
+          status: "info",
+          message: `Previous hologram theme automatically restored for ${label}.`,
+        });
+      }
+    }, delayMs);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    hologramVisualSettings.aeris.override?.expiresAt,
+    hologramVisualSettings.core.override?.expiresAt,
+    handleAppendCommandResult,
+  ]);
 
   const openVoiceStudioInSettings = useCallback(() => {
     setDashboardSettingsView("voice");
@@ -457,8 +624,15 @@ export default function App() {
               messages: dedupeMessages(Array.isArray(c.messages) ? c.messages : []),
             }))
             .filter((c) => c.messages.length > 0);
-          if (nonEmpty.length > 0) {
-            return nonEmpty;
+          if (nonEmpty.length > 0 || parsed.some((c) => c.id === PERMANENT_COMMAND_CHAT_ID)) {
+            const keep = parsed
+              .map((c) => ({
+                ...c,
+                messages: dedupeMessages(Array.isArray(c.messages) ? c.messages : []),
+              }))
+              .filter((c) => c.messages.length > 0 || c.id === PERMANENT_COMMAND_CHAT_ID);
+            const hasNormal = keep.some((c) => c.id !== PERMANENT_COMMAND_CHAT_ID);
+            return ensurePermanentCommandChat(hasNormal ? keep : [...keep, createEmptyConversation()]);
           }
         }
       }
@@ -470,7 +644,7 @@ export default function App() {
           const firstTitle =
             cleanLegacy.find((m) => m.role === "user")?.content.slice(0, 40) ||
             "Previous Conversation";
-          return [
+          return ensurePermanentCommandChat([
             {
               id: createUniqueId("conv-migrated"),
               title: firstTitle,
@@ -478,17 +652,20 @@ export default function App() {
               createdAt: cleanLegacy[0]?.createdAt ?? Date.now(),
               updatedAt: Date.now(),
             },
-          ];
+          ]);
         }
       }
     } catch {
       // Ignore storage errors
     }
-    return [createEmptyConversation()];
+    return ensurePermanentCommandChat([createEmptyConversation()]);
   });
 
   const [activeConversationId, setActiveConversationId] = useState<string>(
-    () => conversations[0]?.id ?? ""
+    () =>
+      conversations.find((c) => c.id !== PERMANENT_COMMAND_CHAT_ID)?.id ??
+      conversations[0]?.id ??
+      ""
   );
   const activeConvIdRef = useRef(activeConversationId);
   activeConvIdRef.current = activeConversationId;
@@ -843,7 +1020,7 @@ export default function App() {
           ? Date.now() - userProfile.retentionDays * 86400_000
           : 0;
       const fullSanitized = conversations
-        .filter((c) => c.messages.length > 0 && c.updatedAt >= cutoff)
+        .filter((c) => c.id === PERMANENT_COMMAND_CHAT_ID || (c.messages.length > 0 && c.updatedAt >= cutoff))
         .slice(0, 60)
         .map((c) => ({
           ...c,
@@ -924,7 +1101,7 @@ export default function App() {
         });
 
         forceReplaceConversationsRef.current = true;
-        setConversations(result.merged.conversations);
+        setConversations(ensurePermanentCommandChat(result.merged.conversations));
         setChatProjects(result.merged.chatProjects);
         setTasks(result.merged.tasks);
         aetherTaskStore.save(result.merged.tasks);
@@ -2211,6 +2388,178 @@ export default function App() {
               ),
             };
           }
+          case "set_hologram_theme": {
+            const cur = hologramVisualSettingsRef.current;
+            const applyAeris = cmd.target === "aeris" || cmd.target === "both";
+            const applyCore = cmd.target === "core" || cmd.target === "both";
+            const opts = {
+              customColor: cmd.customColor,
+              animationStyle: cmd.animationStyle,
+              durationMinutes: cmd.durationMinutes ?? null,
+            };
+            const next: HologramVisualSettings = {
+              ...cur,
+              aeris: applyAeris ? applyPresetToLayer(cur.aeris, cmd.preset, opts) : cur.aeris,
+              core: applyCore ? applyPresetToLayer(cur.core, cmd.preset, opts) : cur.core,
+            };
+            const persisted = handleUpdateHologramVisualSettings(next);
+            if (!persisted) {
+              return {
+                ok: false,
+                status: "failed",
+                actionLabel: "Hologram Theme Failed",
+                message: msg(
+                  "Could not save the hologram theme change.",
+                  "Hologram theme save nahi ho saka.",
+                  "होलोग्राम थीम सेव नहीं हो सकी।"
+                ),
+              };
+            }
+            const targetLabel =
+              cmd.target === "both"
+                ? "AERIS & AETHER Core"
+                : cmd.target === "aeris"
+                ? "AERIS hologram"
+                : "AETHER Core";
+            const colorLabel =
+              cmd.preset === "custom" && cmd.customColor
+                ? cmd.customColor.toUpperCase()
+                : cmd.preset.charAt(0).toUpperCase() + cmd.preset.slice(1);
+            const dur =
+              cmd.durationMinutes && cmd.durationMinutes > 0
+                ? formatDurationLabel(cmd.durationMinutes)
+                : null;
+            return {
+              ok: true,
+              status: "executed",
+              verified: true,
+              actionLabel: `${targetLabel} · ${colorLabel}${dur ? ` (${dur})` : ""}`,
+              message: dur
+                ? msg(
+                    `${targetLabel} set to ${colorLabel} for ${dur}. Previous theme will restore automatically.`,
+                    `${targetLabel} ko ${dur} ke liye ${colorLabel} kar diya gaya hai. Time khatam hone par purana theme wapas aa jayega.`,
+                    `${targetLabel} को ${dur} के लिए ${colorLabel} रंग में सेट कर दिया गया है। समय पूरा होने पर पिछली थीम अपने आप लौट आएगी।`
+                  )
+                : msg(
+                    `${targetLabel} set to ${colorLabel} theme.`,
+                    `${targetLabel} ko ${colorLabel} theme mein set kar diya.`,
+                    `${targetLabel} को ${colorLabel} थीम में सेट कर दिया गया है।`
+                  ),
+            };
+          }
+          case "set_hologram_animation": {
+            const cur = hologramVisualSettingsRef.current;
+            const applyAeris = cmd.target === "aeris" || cmd.target === "both";
+            const applyCore = cmd.target === "core" || cmd.target === "both";
+            const targetLabel =
+              cmd.target === "both"
+                ? "AERIS & AETHER Core"
+                : cmd.target === "aeris"
+                ? "AERIS hologram"
+                : "AETHER Core";
+
+            const transform = (
+              which: "aeris" | "core",
+              layer: HologramVisualSettings["aeris"]
+            ): HologramVisualSettings["aeris"] => {
+              switch (cmd.action) {
+                case "start":
+                  return { ...layer, paused: false, stopped: false };
+                case "pause":
+                  return { ...layer, paused: true, stopped: false };
+                case "stop":
+                  return { ...layer, paused: false, stopped: true };
+                case "reset":
+                  return resetLayerToDefault(which);
+                case "restore":
+                  return restorePreviousLayerTheme(layer);
+                case "cycle_on":
+                  return { ...layer, autoCycle: true, paused: false, stopped: false };
+                case "cycle_off":
+                  return { ...layer, autoCycle: false };
+                case "normal":
+                  return {
+                    ...layer,
+                    animationSpeed: 1.0,
+                    particleSpeed: 1.0,
+                    glowIntensity: 1.0,
+                    colorTransitionSpeed: which === "aeris" ? 0.75 : 0.65,
+                    paused: false,
+                    stopped: false,
+                  };
+                case "style":
+                  return {
+                    ...layer,
+                    animationStyle: cmd.style ?? "aurora",
+                    autoCycle: cmd.style === "rainbow" ? true : layer.autoCycle,
+                    paused: false,
+                    stopped: false,
+                  };
+                case "speed": {
+                  const nextVal = Number(
+                    computeAdjusted(layer.animationSpeed, cmd.mode ?? "set", 0.25, 1.0, cmd.value, 0.3, 2.5, false).toFixed(2)
+                  );
+                  return { ...layer, animationSpeed: nextVal, paused: false, stopped: false };
+                }
+                case "intensity": {
+                  const nextVal = Number(
+                    computeAdjusted(layer.glowIntensity, cmd.mode ?? "set", 0.2, 1.0, cmd.value, 0.3, 2.0, true).toFixed(2)
+                  );
+                  return { ...layer, glowIntensity: nextVal };
+                }
+                case "particle_speed": {
+                  const nextVal = Number(
+                    computeAdjusted(layer.particleSpeed, cmd.mode ?? "set", 0.25, 1.0, cmd.value, 0.3, 2.5, false).toFixed(2)
+                  );
+                  return { ...layer, particleSpeed: nextVal, paused: false, stopped: false };
+                }
+                default:
+                  return layer;
+              }
+            };
+
+            const next: HologramVisualSettings = {
+              ...cur,
+              aeris: applyAeris ? transform("aeris", cur.aeris) : cur.aeris,
+              core: applyCore ? transform("core", cur.core) : cur.core,
+            };
+            const persisted = handleUpdateHologramVisualSettings(next);
+            if (!persisted) {
+              return {
+                ok: false,
+                status: "failed",
+                actionLabel: "Animation Update Failed",
+                message: msg(
+                  "Could not save hologram animation settings.",
+                  "Hologram animation settings save nahi ho sakin.",
+                  "होलोग्राम एनिमेशन सेटिंग्स सेव नहीं हो सकीं।"
+                ),
+              };
+            }
+            const refLayer = applyAeris ? next.aeris : next.core;
+            const summaryMap: Record<typeof cmd.action, [string, string, string]> = {
+              start: [`${targetLabel} animation started.`, `${targetLabel} animation start kar diya.`, `${targetLabel} एनिमेशन शुरू कर दिया गया है।`],
+              pause: [`${targetLabel} animation paused.`, `${targetLabel} animation pause kar diya.`, `${targetLabel} एनिमेशन रोक दिया गया है।`],
+              stop: [`${targetLabel} animation stopped.`, `${targetLabel} animation stop kar diya.`, `${targetLabel} एनिमेशन बंद कर दिया गया है।`],
+              reset: [`${targetLabel} restored to default look.`, `${targetLabel} default look par reset kar diya.`, `${targetLabel} को डिफ़ॉल्ट रूप में रीसेट कर दिया गया है।`],
+              restore: [`${targetLabel} previous theme restored.`, `${targetLabel} ka purana theme wapas aa gaya.`, `${targetLabel} की पिछली थीम वापस आ गई है।`],
+              cycle_on: [`Automatic color cycling enabled for ${targetLabel}.`, `${targetLabel} mein automatic color cycling on kar di.`, `${targetLabel} में ऑटोमैटिक कलर साइकिलिंग चालू कर दी गई है।`],
+              cycle_off: [`Automatic color cycling disabled for ${targetLabel}.`, `${targetLabel} mein automatic color cycling off kar di.`, `${targetLabel} में ऑटोमैटिक कलर साइकिलिंग बंद कर दी गई है।`],
+              style: [`${targetLabel} style set to ${refLayer.animationStyle}.`, `${targetLabel} style ${refLayer.animationStyle} kar diya.`, `${targetLabel} स्टाइल ${refLayer.animationStyle} कर दिया गया है।`],
+              speed: [`${targetLabel} animation speed set to ${refLayer.animationSpeed.toFixed(2)}x.`, `${targetLabel} animation speed ${refLayer.animationSpeed.toFixed(2)}x kar di.`, `${targetLabel} एनिमेशन गति ${refLayer.animationSpeed.toFixed(2)}x कर दी गई है।`],
+              intensity: [`${targetLabel} glow intensity set to ${Math.round(refLayer.glowIntensity * 100)}%.`, `${targetLabel} glow intensity ${Math.round(refLayer.glowIntensity * 100)}% kar di.`, `${targetLabel} ग्लो तीव्रता ${Math.round(refLayer.glowIntensity * 100)}% कर दी गई है।`],
+              particle_speed: [`${targetLabel} particle speed set to ${refLayer.particleSpeed.toFixed(2)}x.`, `${targetLabel} particle speed ${refLayer.particleSpeed.toFixed(2)}x kar di.`, `${targetLabel} पार्टिकल गति ${refLayer.particleSpeed.toFixed(2)}x कर दी गई है।`],
+              normal: [`${targetLabel} animation returned to normal speed & intensity.`, `${targetLabel} animation normal par aa gaya.`, `${targetLabel} एनिमेशन सामान्य गति और तीव्रता पर लौट आया है।`],
+            };
+            const [enMsg, hiEnMsg, hiMsg] = summaryMap[cmd.action];
+            return {
+              ok: true,
+              status: "executed",
+              verified: true,
+              actionLabel: `${targetLabel} · ${cmd.action.replace(/_/g, " ")}`,
+              message: msg(enMsg, hiEnMsg, hiMsg),
+            };
+          }
           case "set_muted": {
             handleUpdateVoiceSettings({
               ...voiceSettingsRef.current,
@@ -2551,14 +2900,18 @@ export default function App() {
             saveChatbotOpacity(DEFAULT_CHATBOT_BG_OPACITY);
             handleUpdateVoiceSettings({ ...DEFAULT_VOICE_SETTINGS });
             handleUpdateAnimationSettings({ ...DEFAULT_ANIMATION_SETTINGS });
+            handleUpdateHologramVisualSettings({
+              aeris: resetLayerToDefault("aeris"),
+              core: resetLayerToDefault("core"),
+            });
             return {
               ok: true,
               status: "executed",
               actionLabel: "Settings Reset",
               message: msg(
-                "Display, voice, and animation settings reset to defaults.",
-                "Display, voice aur animation settings default par reset kar di.",
-                "डिस्प्ले, वॉइस और एनिमेशन सेटिंग्स रीसेट कर दी गई हैं।"
+                "Display, voice, hologram, and animation settings reset to defaults.",
+                "Display, voice, hologram aur animation settings default par reset kar di.",
+                "डिस्प्ले, वॉइस, होलोग्राम और एनिमेशन सेटिंग्स रीसेट कर दी गई हैं।"
               ),
             };
           }
@@ -2802,6 +3155,7 @@ export default function App() {
       handleToggleWebSearch,
       handleUpdateAnimationSettings,
       handleUpdateDisplaySettings,
+      handleUpdateHologramVisualSettings,
       handleUpdateInteractionSettings,
       handleUpdateMemoryPrefs,
       handleUpdateModelRouterPref,
@@ -3922,27 +4276,40 @@ export default function App() {
   const handleNewConversation = (projectId?: string) => {
     userInteractedConvRef.current = true;
     const existingDraft = conversations.find(
-      (c) => c.messages.length === 0 && !c.archived && (c.projectId ?? undefined) === (projectId ?? undefined)
+      (c) =>
+        c.id !== PERMANENT_COMMAND_CHAT_ID &&
+        c.messages.length === 0 &&
+        !c.archived &&
+        (c.projectId ?? undefined) === (projectId ?? undefined)
     );
     if (existingDraft) {
       setConversations((prev) =>
-        prev.filter((c) => c.messages.length > 0 || c.id === existingDraft.id)
+        ensurePermanentCommandChat(
+          prev.filter((c) => c.id === PERMANENT_COMMAND_CHAT_ID || c.messages.length > 0 || c.id === existingDraft.id)
+        )
       );
       setActiveConversationId(existingDraft.id);
       return;
     }
     const fresh = createEmptyConversation("New Conversation", projectId);
-    setConversations((prev) => [fresh, ...prev.filter((c) => c.messages.length > 0)]);
+    setConversations((prev) =>
+      ensurePermanentCommandChat([
+        fresh,
+        ...prev.filter((c) => c.id === PERMANENT_COMMAND_CHAT_ID || c.messages.length > 0),
+      ])
+    );
     setActiveConversationId(fresh.id);
   };
 
   const handleTogglePinConversation = (id: string) => {
+    if (id === PERMANENT_COMMAND_CHAT_ID) return;
     setConversations((prev) =>
       prev.map((c) => (c.id === id ? { ...c, pinned: !c.pinned } : c))
     );
   };
 
   const handleToggleArchiveConversation = (id: string) => {
+    if (id === PERMANENT_COMMAND_CHAT_ID) return;
     setConversations((prev) => {
       let nextArchivedState = false;
       const next = prev.map((c) => {
@@ -3957,40 +4324,45 @@ export default function App() {
         } else {
           const fresh = createEmptyConversation();
           setActiveConversationId(fresh.id);
-          return [fresh, ...next];
+          return ensurePermanentCommandChat([fresh, ...next]);
         }
       }
-      return next;
+      return ensurePermanentCommandChat(next);
     });
   };
 
   const handleToggleLockConversation = (id: string) => {
+    if (id === PERMANENT_COMMAND_CHAT_ID) return;
     setConversations((prev) =>
       prev.map((c) => (c.id === id ? { ...c, locked: !c.locked } : c))
     );
   };
 
   const handleAssignConversationProject = (id: string, projectId?: string) => {
+    if (id === PERMANENT_COMMAND_CHAT_ID) return;
     setConversations((prev) =>
       prev.map((c) => (c.id === id ? { ...c, projectId, updatedAt: Date.now() } : c))
     );
   };
 
   const handleDeleteConversation = (id: string) => {
+    if (id === PERMANENT_COMMAND_CHAT_ID) return;
     setConversations((prev) => {
       const target = prev.find((c) => c.id === id);
       if (target?.locked) return prev;
       void fetch(apiUrl(`/api/conversations/${encodeURIComponent(id)}`), {
         method: "DELETE",
       }).catch(() => {});
-      const next = prev.filter((c) => c.id !== id);
-      if (next.length === 0) {
+      const next = ensurePermanentCommandChat(prev.filter((c) => c.id !== id));
+      const hasNormal = next.some((c) => c.id !== PERMANENT_COMMAND_CHAT_ID);
+      if (!hasNormal) {
         const fresh = createEmptyConversation();
         setActiveConversationId(fresh.id);
-        return [fresh];
+        return ensurePermanentCommandChat([fresh, ...next]);
       }
       if (id === activeConversationId) {
-        const firstActive = next.find((c) => !c.archived) ?? next[0];
+        const firstActive =
+          next.find((c) => !c.archived && c.id !== PERMANENT_COMMAND_CHAT_ID) ?? next[0];
         setActiveConversationId(firstActive.id);
       }
       return next;
@@ -4000,14 +4372,14 @@ export default function App() {
   const handleClearAllConversations = () => {
     forceReplaceConversationsRef.current = true;
     setConversations((prev) => {
-      const lockedOnly = prev.filter((c) => c.locked);
+      const lockedOnly = prev.filter((c) => c.locked && c.id !== PERMANENT_COMMAND_CHAT_ID);
       if (lockedOnly.length > 0) {
         setActiveConversationId(lockedOnly[0].id);
-        return lockedOnly;
+        return ensurePermanentCommandChat(lockedOnly);
       }
       const fresh = createEmptyConversation();
       setActiveConversationId(fresh.id);
-      return [fresh];
+      return ensurePermanentCommandChat([fresh]);
     });
   };
   clearAllConversationsRef.current = handleClearAllConversations;
@@ -4061,19 +4433,20 @@ export default function App() {
                 })
               ) {
                 const firstUser = hydratedMsgs.find((m) => m.role === "user");
-                const targetId = s.activeConversationId || prev[0].id;
+                const targetNormal = prev.find((c) => c.id !== PERMANENT_COMMAND_CHAT_ID) ?? prev[0];
+                const targetId = s.activeConversationId || targetNormal.id;
                 setActiveConversationId(targetId);
-                return [
+                return ensurePermanentCommandChat([
                   {
-                    ...prev[0],
+                    ...targetNormal,
                     id: targetId,
                     title: firstUser
                       ? firstUser.content.slice(0, 42)
-                      : prev[0].title,
+                      : targetNormal.title,
                     messages: hydratedMsgs,
                     updatedAt: Date.now(),
                   },
-                ];
+                ]);
               }
               return prev;
             });
@@ -4163,20 +4536,33 @@ export default function App() {
       // Unified natural-language app control across Core, Hologram & Floating Widget
       const routed = routeAppCommand(clean, handleGetAppControlContext());
       if (routed.kind === "clarify") {
-        handleAppendCommandMessage(clean, routed.question);
+        handleAppendCommandResult({
+          commandText: clean,
+          actionLabel: "Clarification needed",
+          status: "clarify",
+          message: routed.question,
+        });
         inFlightConvsRef.current.delete(conv.id);
         return routed.question;
       }
       if (routed.kind === "command") {
         if (routed.requiresConfirmation && routed.confirmPrompt) {
-          handleAppendCommandMessage(clean, routed.confirmPrompt);
+          handleAppendCommandResult({
+            commandText: clean,
+            actionLabel: "Confirmation required",
+            status: "needs_confirmation",
+            message: routed.confirmPrompt,
+          });
           inFlightConvsRef.current.delete(conv.id);
           return routed.confirmPrompt;
         }
         const res = await handleExecuteAppCommandAsync(routed.command, routed.lang);
-        if (routed.command.type !== "close_chatbot") {
-          handleAppendCommandMessage(clean, res.message);
-        }
+        handleAppendCommandResult({
+          commandText: clean,
+          actionLabel: res.actionLabel || (res.ok ? "Command executed" : "Command failed"),
+          status: res.ok ? "executed" : "failed",
+          message: res.message,
+        });
         inFlightConvsRef.current.delete(conv.id);
         return res.message;
       }
@@ -4579,6 +4965,8 @@ export default function App() {
             onUpdateAutomation={handleUpdateMessageAutomation}
             displaySettings={displaySettings}
             onUpdateDisplaySettings={handleUpdateDisplaySettings}
+            hologramVisualSettings={hologramVisualSettings}
+            onUpdateHologramVisualSettings={handleUpdateHologramVisualSettings}
             shortChatbotOpenTick={shortChatbotOpenTick}
             shortChatbotCloseTick={shortChatbotCloseTick}
           />
@@ -4635,6 +5023,8 @@ export default function App() {
           onExecuteAppCommand={handleExecuteAppCommandAsync}
           getAppControlContext={handleGetAppControlContext}
           onAppendCommandMessage={handleAppendCommandMessage}
+          onAppendCommandResult={handleAppendCommandResult}
+          onClearCommandResults={handleClearCommandResults}
           onUpdateMemoryPrefs={handleUpdateMemoryPrefs}
           onSelectConversation={(id) => {
             userInteractedConvRef.current = true;

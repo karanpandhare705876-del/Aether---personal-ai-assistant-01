@@ -403,9 +403,9 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
             )}
 
             {msg.error && (
-              <div className={`${msg.content ? "mt-3 border-t border-rose-500/25 pt-2.5" : ""} space-y-2.5`}>
-                <div className="flex items-start gap-2 text-sm text-rose-300">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+              <div className={`${msg.content ? "mt-3 border-t border-amber-500/25 pt-2.5" : ""} space-y-2.5`}>
+                <div className="flex items-start gap-2 text-sm text-amber-200">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
                   <p>
                     {msg.content.trim()
                       ? `Response interrupted: ${msg.error}`
@@ -448,7 +448,7 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
 
             {isSpeakingThis && speechProgress?.msgId === msg.id && (
               <div className="mt-3 rounded-xl border border-sky-500/35 bg-sky-950/20 px-3 py-2 space-y-1.5">
-                <div className="flex items-center justify-between gap-2 text-[11px] text-sky-300">
+                <div className="flex items-center justify-between gap-2 text-[11px] text-white">
                   <span className="inline-flex items-center gap-1.5 font-medium">
                     <AudioLines className="h-3.5 w-3.5" />
                     <span>
@@ -473,7 +473,7 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
                           ? "Resume speech"
                           : "Pause speech"
                       }
-                      className="rounded-md border border-sky-500/40 bg-black px-1.5 py-0.5 text-[10px] text-sky-200 hover:text-white cursor-pointer inline-flex items-center gap-1"
+                      className="rounded-md border border-sky-500/40 bg-black px-1.5 py-0.5 text-[10px] text-white hover:border-sky-400 cursor-pointer inline-flex items-center gap-1"
                     >
                       {playbackStatus === "paused" ? (
                         <Play className="h-2.5 w-2.5" />
@@ -506,7 +506,7 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
                   />
                 </div>
                 {speechProgress.spokenSnippet && (
-                  <p className="text-[11px] text-sky-100/90 italic truncate">
+                  <p className="text-[11px] text-white/95 italic truncate">
                     “...{speechProgress.spokenSnippet}”
                   </p>
                 )}
@@ -695,7 +695,7 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
                               saveState === "saved" || saveState === "exists"
                                 ? "border-emerald-500/40 bg-emerald-950/20 text-emerald-300"
                                 : saveState === "error"
-                                ? "border-rose-500/40 bg-rose-950/20 text-rose-300"
+                                ? "border-amber-500/40 bg-amber-950/20 text-amber-200"
                                 : "border-neutral-800 bg-[#0d0d0f] text-neutral-300 hover:border-neutral-600 hover:text-white"
                             }`}
                           >
@@ -731,7 +731,7 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
                     {savedSourceNote[sourceKey] && (
                       <div
                         className={`text-[10px] ${
-                          saveState === "error" ? "text-rose-300" : "text-emerald-300"
+                          saveState === "error" ? "text-amber-200" : "text-emerald-300"
                         }`}
                       >
                         {savedSourceNote[sourceKey]}
@@ -941,7 +941,7 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
                     setMoreOpen(false);
                     onToggleDislikePicker(msg.id);
                   }}
-                  className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-rose-300 hover:bg-rose-500/15 cursor-pointer"
+                  className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-neutral-200 hover:bg-white/10 hover:text-white cursor-pointer"
                 >
                   <AlertTriangle className="h-3.5 w-3.5" />
                   <span>Report issue</span>
@@ -992,7 +992,7 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
                 onCloseDislikePicker();
                 setDislikeDetails("");
               }}
-              className="rounded-lg border border-rose-500/40 px-2.5 py-1 text-[11px] text-rose-300 hover:bg-rose-950/30 cursor-pointer"
+              className="rounded-lg border border-white/20 px-2.5 py-1 text-[11px] text-white hover:bg-white/10 cursor-pointer"
             >
               {msg.reported ? "Reported" : "Report Issue"}
             </button>

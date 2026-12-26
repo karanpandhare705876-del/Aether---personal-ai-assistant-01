@@ -778,14 +778,32 @@ export function analyzeHumanCommunication(params: {
 
   let emotionalCue: UserEmotionalCue = "calm_curious";
   if (isUserCorrection) emotionalCue = "corrective";
-  else if (isConfusionRetry) emotionalCue = "confused";
-  else if (isBoredom) emotionalCue = "bored";
-  else if (isGoodNews) emotionalCue = "happy_excited";
-  else if (isSadLow) emotionalCue = "sad_low";
-  else if (isGeneralHelpOffer) emotionalCue = "seeking_help";
+  else if (
+    isConfusionRetry ||
+    /\b(don'?t understand|do not understand|confused|samajh nahi|samajh nhi|samaj nahi)\b/i.test(lower)
+  ) {
+    emotionalCue = "confused";
+  } else if (isBoredom) emotionalCue = "bored";
+  else if (
+    isGoodNews ||
+    /\b(happy|excited|thrilled|yay+|finally passed|passed my|bahut khush|khush hoon|khush hu|maza aa gaya)\b/i.test(
+      lower
+    )
+  ) {
+    emotionalCue = "happy_excited";
+  } else if (
+    isSadLow ||
+    /\b(sad|lonely|depressed|heartbroken|feeling low|down today|udas|dukh|dukhi|akela)\b/i.test(lower)
+  ) {
+    emotionalCue = "sad_low";
+  } else if (isGeneralHelpOffer) emotionalCue = "seeking_help";
   else if (/\b(tired|thak|thakan|exhausted|burnout|mood nahi|mann nahi)\b/i.test(lower)) {
     emotionalCue = "tired";
-  } else if (/\b(frustrated|stuck|annoyed|irritating|hours|not working|bakwas)\b/i.test(lower)) {
+  } else if (
+    /\b(frustrated|stuck|annoyed|irritating|hours|not working|nothing works|still broken|driving me crazy|bakwas|pareshan|gussa)\b/i.test(
+      lower
+    )
+  ) {
     emotionalCue = "frustrated";
   } else if (/\b(urgent|asap|jaldi|quickly|deadline)\b/i.test(lower)) {
     emotionalCue = "urgent";

@@ -1,4 +1,5 @@
 import React, { useId } from "react";
+import aerisEmblemUrl from "../assets/images/aeris_emblem_logo_1798254177785.jpg";
 
 interface AetherLogoProps {
   className?: string;
@@ -94,3 +95,27 @@ export const AetherLogo: React.FC<AetherLogoProps> = ({
     </svg>
   );
 };
+
+export const AerisLogo: React.FC<AetherLogoProps> = ({
+  className = "h-8 w-8",
+  animated = false,
+  title = "AERIS",
+}) => {
+  return (
+    <span
+      className={`relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#030712] ${
+        animated ? "shadow-[0_0_16px_rgba(56,189,248,0.42)]" : ""
+      } ${className}`}
+    >
+      <img
+        src={aerisEmblemUrl}
+        alt={title}
+        referrerPolicy="no-referrer"
+        draggable={false}
+        className="h-full w-full rounded-full object-cover object-center scale-[1.06] select-none"
+      />
+    </span>
+  );
+};
+
+

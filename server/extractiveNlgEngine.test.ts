@@ -111,6 +111,6 @@ test("tryDeterministicLocalUtility synthesizes TextRank summary and runnable cod
       reliabilityTier: "Primary / Reference",
     },
   ]);
-  assert.match(webSyn, /Synthesized Summary|Synthesized Answer/i);
+  assert.match(webSyn, /Direct Answer|Synthesized Summary|Synthesized Answer/i);
   assert.match(webSyn, /Top Ranked Source/);
 });

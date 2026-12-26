@@ -58,6 +58,7 @@ import { normalizeServerVoiceId, type VoiceIdentityId } from "./voiceEngine.ts";
 import { analyzeImageBinary } from "./visionAndImageEngine.ts";
 import { performLiveWebSearch, type WebSearchResult } from "./webSearch.ts";
 import { synthesizeWebSearchAnswer } from "./extractiveNlgEngine.ts";
+import { detectCrossSourceContradictions } from "./deepReasoningEngine.ts";
 import {
   clearDbBrainMemories,
   deleteDbBrainMemory,
@@ -2467,7 +2468,7 @@ export async function executeAetherBrainTurn(
       });
       if (onDemand.results.length > 0) {
         const kbMatches = searchUniversalKnowledge(effectiveStage6Prompt, 2)
-          .filter((h) => h.score >= 0.14)
+          .filter((h) => h.score >= 0.35 && h.matchedTerms.length >= 1)
           .map((h) => ({
             title: h.entry.title,
             domain: h.entry.domain,
@@ -2475,9 +2476,18 @@ export async function executeAetherBrainTurn(
             citation: h.entry.citation,
             sourceUrl: h.entry.sourceUrl,
           }));
+        const crossConflicts = detectCrossSourceContradictions(
+          onDemand.results.slice(0, 6).map((r) => ({
+            title: r.title,
+            text: `${r.snippet ?? ""} ${r.excerpt ?? ""}`.slice(0, 1000),
+          }))
+        );
+        const mergedConflicts = Array.from(
+          new Set(crossConflicts.map((c) => c.explanation))
+        );
         const synthesized = synthesizeWebSearchAnswer(effectiveStage6Prompt, onDemand.results, {
           internalKnowledge: kbMatches,
-          conflictNotes: onDemand.conflictNotes,
+          conflictNotes: mergedConflicts,
         });
         params.onGrounding?.({
           sources: onDemand.results.map((r) => ({
@@ -2492,7 +2502,7 @@ export async function executeAetherBrainTurn(
             reliabilityScore: r.reliabilityScore,
             reliabilityTier: r.reliabilityTier,
           })),
-          conflictNotes: onDemand.conflictNotes,
+          conflictNotes: mergedConflicts,
         });
         params.onMeta?.({
           providerMode: "online-web-fallback",

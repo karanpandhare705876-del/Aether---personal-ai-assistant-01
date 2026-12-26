@@ -31,6 +31,12 @@ import {
   buildParametric3DAsset,
   disposeObject3D,
 } from "../utils/threeAssetGenerator";
+import {
+  type AutoChoreographyFrame,
+  type HologramLayerState,
+  sampleAutoChoreography,
+  sampleHologramPalette,
+} from "../utils/hologramTheme";
 
 interface AerisHologram3DProps {
   activity: AetherActivityState;
@@ -44,6 +50,7 @@ interface AerisHologram3DProps {
   customCoreVisual?: StoredCoreVisual | null;
   attachedHologram?: AerisHologramAttachment | null;
   animationSettings?: AnimationSettingsState;
+  hologramLayer?: HologramLayerState;
   onModelStatusChange?: (status: {
     loadedType: "procedural" | "vrm" | "glb" | "image";
     modelName: string;
@@ -338,26 +345,37 @@ function buildProceduralAerisScene(): ProceduralRig {
   const coreGroup = new THREE.Group();
   coreGroup.position.set(0, -1.08, 0);
 
-  const coreOrbGeo = new THREE.SphereGeometry(0.24, 32, 32);
+  // Removed the solid white sphere beneath AERIS; use a sleek flat concentric luminous emitter aperture instead.
+  const coreOrbGeo = new THREE.RingGeometry(0.16, 0.28, 48);
   const coreOrbMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
+    color: 0x38bdf8,
     emissive: 0x38bdf8,
-    emissiveIntensity: 2.2,
-    roughness: 0.1,
-    metalness: 0.1,
+    emissiveIntensity: 1.35,
+    roughness: 0.2,
+    metalness: 0.3,
+    transparent: true,
+    opacity: 0.0,
+    depthWrite: false,
+    side: THREE.DoubleSide,
   });
   const coreInnerOrb = new THREE.Mesh(coreOrbGeo, coreOrbMat);
+  coreInnerOrb.rotation.x = -Math.PI / 2;
+  coreInnerOrb.position.y = -0.015;
+  coreInnerOrb.visible = false;
   coreGroup.add(coreInnerOrb);
 
-  // Outer energy shell around the Core orb
-  const shellGeo = new THREE.SphereGeometry(0.32, 24, 24);
+  // Sleek low-profile holographic emitter aperture rings (no round ball silhouette)
+  const shellGeo = new THREE.TorusGeometry(0.34, 0.008, 12, 64);
   const shellMat = new THREE.MeshBasicMaterial({
     color: 0x38bdf8,
     transparent: true,
-    opacity: 0.22,
-    wireframe: true,
+    opacity: 0.42,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
   });
   const coreShellMesh = new THREE.Mesh(shellGeo, shellMat);
+  coreShellMesh.rotation.x = Math.PI / 2;
+  coreShellMesh.position.y = 0.01;
   coreGroup.add(coreShellMesh);
 
   const coreRings: THREE.Mesh[] = [];
@@ -1446,6 +1464,7 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
   customCoreVisual = null,
   attachedHologram = null,
   animationSettings = DEFAULT_ANIMATION_SETTINGS,
+  hologramLayer,
   onModelStatusChange,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -1488,6 +1507,7 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
     cameraPreset,
     resetSignal,
     animationSettings,
+    hologramLayer,
     attachedHologram,
   });
   livePropsRef.current = {
@@ -1499,6 +1519,7 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
     cameraPreset,
     resetSignal,
     animationSettings,
+    hologramLayer,
     attachedHologram,
   };
 
@@ -1615,7 +1636,7 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
         customCoreGroup.remove(child);
         disposeObjectTree(child);
       }
-      proceduralRig.coreInnerOrb.visible = true;
+      proceduralRig.coreInnerOrb.visible = false;
       proceduralRig.coreShellMesh.visible = true;
 
       if (!coreData) return;
@@ -1681,7 +1702,7 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
           proceduralRig.coreShellMesh.visible = false;
         }
       } catch {
-        proceduralRig.coreInnerOrb.visible = true;
+        proceduralRig.coreInnerOrb.visible = false;
         proceduralRig.coreShellMesh.visible = true;
       }
     };
@@ -2130,6 +2151,17 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
     let gestureWavePhase = 0;
     let prevGestureTrigger: string | null | undefined = null;
     let simElapsed = 0;
+    const aeroChoreo: AutoChoreographyFrame = {
+      modeIndex: 0,
+      ringSpeedFactor: 1,
+      pulseDepthFactor: 1,
+      hoverAmplitude: 0.025,
+      swayOffsetX: 0,
+      swayTiltZ: 0,
+      scanSpeedFactor: 1,
+      glowBreathFactor: 1,
+      hueDriftAmount: 0.1,
+    };
 
     // Smooth damped activity weights across all 11 states
     let wListen = 0;
@@ -2163,6 +2195,14 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
     const boltWhiteTint = new THREE.Color(0xf0f9ff);
     const secondaryHoloColor = new THREE.Color(0xa855f7);
     const wingGlowColor = new THREE.Color(0x38bdf8);
+    const themeCoreTarget = new THREE.Color(0x38bdf8);
+    const themeAuraTarget = new THREE.Color(0xbae6fd);
+    const themeRingTarget = new THREE.Color(0x60a5fa);
+    const themeParticleTarget = new THREE.Color(0xe0f2fe);
+    const smoothThemeCore = new THREE.Color(0x38bdf8);
+    const smoothThemeAura = new THREE.Color(0xbae6fd);
+    const smoothThemeRing = new THREE.Color(0x60a5fa);
+    const smoothThemeParticle = new THREE.Color(0xe0f2fe);
 
     const scheduleNextFrame = () => {
       if (disposed || isPageHidden || isOffscreen || rafId !== 0) return;
@@ -2222,6 +2262,7 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
         cameraPreset: curPreset,
         resetSignal: curResetSignal,
         animationSettings: animCfg,
+        hologramLayer: holoTheme,
       } = livePropsRef.current;
 
       const isMobileNow = (container?.clientWidth ?? 640) < 640;
@@ -2260,7 +2301,15 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
         lastRenderMs = now;
       }
 
-      const delta = Math.min(0.05, clock.getDelta());
+      const rawDelta = Math.min(0.05, clock.getDelta());
+      const themeSpeedMult = holoTheme?.stopped
+        ? 0
+        : holoTheme?.paused
+        ? 0
+        : Math.max(0.25, Math.min(2.5, holoTheme?.animationSpeed ?? 1));
+      const glowMult = Math.max(0.3, Math.min(2.0, holoTheme?.glowIntensity ?? 1));
+      const particleSpeedMult = Math.max(0.25, Math.min(2.5, holoTheme?.particleSpeed ?? 1));
+      const delta = rawDelta * themeSpeedMult;
       simElapsed += delta;
       const elapsed = simElapsed;
 
@@ -2365,7 +2414,55 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
       if (wError > 0.25) secondaryHoloColor.lerp(COLOR_ERROR, wError * 0.7);
       if (wSuccess > 0.25) secondaryHoloColor.lerp(COLOR_SUCCESS, wSuccess * 0.7);
 
+      // Apply user / chatbot / automatic hologram theme smoothly with zero GC allocations
+      if (holoTheme) {
+        sampleHologramPalette(
+          holoTheme,
+          elapsed,
+          themeCoreTarget,
+          themeAuraTarget,
+          themeRingTarget,
+          themeParticleTarget
+        );
+        const lerpAlpha = Math.min(1, Math.max(0.02, rawDelta * 3.8 * (holoTheme.colorTransitionSpeed || 0.8)));
+        smoothThemeCore.lerp(themeCoreTarget, lerpAlpha);
+        smoothThemeAura.lerp(themeAuraTarget, lerpAlpha);
+        smoothThemeRing.lerp(themeRingTarget, lerpAlpha);
+        smoothThemeParticle.lerp(themeParticleTarget, lerpAlpha);
+        const isDefaultIdle =
+          holoTheme.preset === "blue" && !holoTheme.autoCycle && holoTheme.animationStyle !== "rainbow";
+        if (!isDefaultIdle) {
+          activeCoreColor.copy(smoothThemeCore);
+          secondaryHoloColor.copy(smoothThemeAura);
+          wingGlowColor.copy(smoothThemeRing);
+        } else {
+          activeCoreColor.lerp(smoothThemeCore, 0.35);
+          secondaryHoloColor.lerp(smoothThemeAura, 0.25);
+        }
+      }
+
       const stateParams = getHologramStateParams(act, activeExpression, smoothAmp, frameHoloParams);
+      const aeroReducedMotion =
+        typeof document !== "undefined" &&
+        (document.documentElement.classList.contains("reduced-motion") ||
+          window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
+      if (!holoTheme?.paused && !holoTheme?.stopped && !aeroReducedMotion) {
+        sampleAutoChoreography(
+          "aeris",
+          elapsed,
+          Math.max(0.25, Math.min(2.5, holoTheme?.animationSpeed ?? 1)),
+          aeroChoreo
+        );
+      } else {
+        aeroChoreo.ringSpeedFactor = 1;
+        aeroChoreo.pulseDepthFactor = 1;
+        aeroChoreo.hoverAmplitude = 0.025;
+        aeroChoreo.swayOffsetX = 0;
+        aeroChoreo.swayTiltZ = 0;
+        aeroChoreo.scanSpeedFactor = 1;
+        aeroChoreo.glowBreathFactor = 1;
+        aeroChoreo.hueDriftAmount = 0.1;
+      }
 
       // Update typed hologram shader uniforms across every AERIS mesh material
       const holoAmpVal =
@@ -2421,18 +2518,19 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
 
       // Core orbital projector rings, plasma tendrils, shell & central orb response
       const ringSpeedMult =
-        1.0 +
-        wThink * 1.65 +
-        wSearch * 1.35 +
-        wWork * 1.85 +
-        wLearn * 1.25 +
-        wListen * 0.65 +
-        wSpeak * 0.75 +
-        wSuccess * 1.1 +
-        wWake * 1.3 +
-        completionPulse * 0.9 -
-        wOffline * 0.65 -
-        wSleep * 0.72;
+        (1.0 +
+          wThink * 1.65 +
+          wSearch * 1.35 +
+          wWork * 1.85 +
+          wLearn * 1.25 +
+          wListen * 0.65 +
+          wSpeak * 0.75 +
+          wSuccess * 1.1 +
+          wWake * 1.3 +
+          completionPulse * 0.9 -
+          wOffline * 0.65 -
+          wSleep * 0.72) *
+        aeroChoreo.ringSpeedFactor;
 
       for (let i = 0; i < proceduralRig.coreRings.length; i++) {
         const ring = proceduralRig.coreRings[i];
@@ -2509,50 +2607,55 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
 
       const orbPulse =
         1 +
-        Math.sin(elapsed * (2.5 + wListen * 1.8 + wThink * 3.0)) * (0.05 + wListen * 0.04 + wThink * 0.05) +
-        smoothAmp * 0.28 +
-        completionPulse * 0.14 -
-        (wOffline + wSleep) * 0.1;
-      proceduralRig.coreInnerOrb.scale.setScalar(orbPulse);
-      proceduralRig.coreOrbMat.emissive.copy(activeCoreColor);
-      proceduralRig.coreOrbMat.emissiveIntensity =
-        (2.0 + smoothAmp * 1.6 + wThink * 0.85 + wWork * 0.9 + wSuccess * 1.1 + wListen * 0.55 + completionPulse * 1.1) *
-        Math.max(0.25, 1 - wOffline * 0.65 - wSleep * 0.7);
-
-      proceduralRig.coreShellMesh.rotation.y -= delta * 0.45 * ringSpeedMult;
-      proceduralRig.coreShellMesh.rotation.x += delta * 0.22 * ringSpeedMult;
-      proceduralRig.coreShellMesh.scale.setScalar(1 + smoothAmp * 0.22 + wThink * 0.1 + completionPulse * 0.16);
+        Math.sin(elapsed * (2.5 + wListen * 1.8 + wThink * 3.0)) *
+          (0.04 + wListen * 0.03 + wThink * 0.04) *
+          aeroChoreo.pulseDepthFactor +
+        smoothAmp * 0.18 +
+        completionPulse * 0.1;
+      // Keep the unwanted solid white ball completely hidden
+      proceduralRig.coreInnerOrb.visible = false;
+      proceduralRig.coreShellMesh.rotation.z += delta * 0.35 * ringSpeedMult;
+      proceduralRig.coreShellMesh.scale.setScalar(orbPulse);
       proceduralRig.coreShellMat.color.copy(activeCoreColor);
-      proceduralRig.coreShellMat.opacity = Math.max(
-        0.08,
-        0.22 + smoothAmp * 0.28 + wThink * 0.18 + completionPulse * 0.2 - wOffline * 0.12 - wSleep * 0.14
+      proceduralRig.coreShellMat.opacity = Math.min(
+        0.9,
+        Math.max(
+          0.12,
+          (0.36 + smoothAmp * 0.26 + wThink * 0.18 + completionPulse * 0.2 - wOffline * 0.14 - wSleep * 0.16) *
+            glowMult
+        )
       );
 
       proceduralRig.beamMat.uniforms.uTime.value = elapsed;
       proceduralRig.beamMat.uniforms.uColor.value.copy(activeCoreColor);
       proceduralRig.beamMat.uniforms.uSecondaryColor.value.copy(secondaryHoloColor);
-      proceduralRig.beamMat.uniforms.uIntensity.value =
+      proceduralRig.beamMat.uniforms.uIntensity.value = Math.min(
+        0.85,
         (0.36 + smoothAmp * 0.28 + wListen * 0.12 + wThink * 0.14 + wSuccess * 0.2 + completionPulse * 0.22) *
-        Math.max(0.22, 1 - wOffline * 0.72 - wSleep * 0.75);
+          Math.max(0.22, 1 - wOffline * 0.72 - wSleep * 0.75) *
+          glowMult
+      );
 
       // Periodic upward scan sweep wave + dual-spectrum floor projection pulse
       if (budget.enableScanSweep) {
-        const scanCycle = (elapsed * 0.42 * stateParams.scanSpeed) % 1;
+        const scanCycle = (elapsed * 0.42 * stateParams.scanSpeed * aeroChoreo.scanSpeedFactor) % 1;
         proceduralRig.scanSweepRing.position.y = -0.95 + scanCycle * 2.05;
         proceduralRig.scanSweepRing.scale.setScalar(0.85 + Math.sin(scanCycle * Math.PI) * 0.36);
         proceduralRig.scanSweepMat.color.copy(activeCoreColor).lerp(secondaryHoloColor, scanCycle * 0.6);
-        proceduralRig.scanSweepMat.opacity = Math.sin(scanCycle * Math.PI) * (0.44 + smoothAmp * 0.3);
+        proceduralRig.scanSweepMat.opacity = Math.min(0.85, Math.sin(scanCycle * Math.PI) * (0.44 + smoothAmp * 0.3) * glowMult * aeroChoreo.glowBreathFactor);
         proceduralRig.floorProjectionMat.color.copy(activeCoreColor);
-        proceduralRig.floorProjectionMat.opacity = 0.24 + Math.sin(elapsed * 2.0) * 0.06 + smoothAmp * 0.16;
+        proceduralRig.floorProjectionMat.opacity = Math.min(0.75, (0.24 + Math.sin(elapsed * 2.0) * 0.06 + smoothAmp * 0.16) * glowMult * aeroChoreo.glowBreathFactor);
         proceduralRig.floorOuterMat.color.copy(secondaryHoloColor);
-        proceduralRig.floorOuterMat.opacity = 0.32 + Math.cos(elapsed * 2.4) * 0.08 + smoothAmp * 0.14;
+        proceduralRig.floorOuterMat.opacity = Math.min(0.75, (0.32 + Math.cos(elapsed * 2.4) * 0.08 + smoothAmp * 0.14) * glowMult * aeroChoreo.glowBreathFactor);
       }
 
       customCoreGroup.rotation.y += delta * 0.35 * ringSpeedMult;
       projectorLight.color.copy(activeCoreColor);
       projectorLight.intensity =
         (2.4 + smoothAmp * 2.4 + wListen * 0.75 + wThink * 1.1 + completionPulse * 1.4) *
-        Math.max(0.28, 1 - wOffline * 0.65 - wSleep * 0.7);
+        Math.max(0.28, 1 - wOffline * 0.65 - wSleep * 0.7) *
+        glowMult *
+        aeroChoreo.glowBreathFactor;
 
       // Orbiting multi-spectrum crystal shards & rising prism particles
       proceduralRig.crystalRingGroup.rotation.y =
@@ -2563,8 +2666,14 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
         shard.rotation.y += delta * (0.7 + idx * 0.08) * ringSpeedMult;
         shard.position.y += Math.sin(elapsed * 1.8 + idx) * delta * (0.06 + wThink * 0.06);
       }
-      proceduralRig.particlePoints.rotation.y = -elapsed * (0.14 + wSearch * 0.18 + wThink * 0.16);
-      proceduralRig.particleMat.opacity = Math.max(0.2, 0.8 + smoothAmp * 0.2 - wOffline * 0.45 - wSleep * 0.5);
+      proceduralRig.particlePoints.rotation.y = -elapsed * (0.14 + wSearch * 0.18 + wThink * 0.16) * particleSpeedMult;
+      if (holoTheme) {
+        proceduralRig.particleMat.color.copy(smoothThemeParticle);
+      }
+      proceduralRig.particleMat.opacity = Math.min(
+        1.0,
+        Math.max(0.2, (0.8 + smoothAmp * 0.2 - wOffline * 0.45 - wSleep * 0.5) * glowMult)
+      );
 
       // Natural blink + occasional double-blink cadence
       blinkTimer += delta;
@@ -2629,14 +2738,18 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
           delta
         );
         const hoverRise =
-          Math.sin(elapsed * stateParams.hoverSpeed) * stateParams.hoverAmp * (1 - postureSitWeight * 0.65) +
+          Math.sin(elapsed * stateParams.hoverSpeed) *
+            (stateParams.hoverAmp + aeroChoreo.hoverAmplitude * 0.35) *
+            (1 - postureSitWeight * 0.65) +
           smoothAmp * 0.024 +
           Math.sin(completionPulse * Math.PI) * 0.025 -
           (wOffline + wSleep) * 0.04;
         proceduralRig.bodyGroup.position.y = -0.04 + hoverRise + postureBodyY;
         proceduralRig.bodyGroup.position.x =
           Math.sin(elapsed * 0.72) * (stateParams.swayAmp * 0.5) +
+          aeroChoreo.swayOffsetX * (1 - postureSitWeight * 0.5) +
           postureWalkWeight * Math.cos(elapsed * 2.2) * 0.06;
+        proceduralRig.bodyGroup.rotation.z = aeroChoreo.swayTiltZ * 0.45 * (1 - postureSitWeight * 0.6);
 
         // Energy Wing Aura + Wing breathing/flutter + multi-feather organic wave ripple
         const wingAngle =

@@ -5,7 +5,12 @@ import {
   expandMultilingualQuery,
   type DetectedTextLanguage,
 } from "./semanticEmbeddings.ts";
-import { isComparisonOrRecommendationQuery, type WebSearchResult } from "./webSearch.ts";
+import {
+  analyzeNumericFindingsFromSources,
+  detectSourceConflicts,
+  isComparisonOrRecommendationQuery,
+  type WebSearchResult,
+} from "./webSearch.ts";
 
 export type OfflineQuestionIntent =
   | "definition"
@@ -627,34 +632,60 @@ export function synthesizeWebSearchAnswer(
   const lang = options?.language ?? detectTextLanguageDetailed(query);
   const wantsCompare = isComparisonOrRecommendationQuery(query);
   const top = webResults.slice(0, 6);
-  const internalHits = (options?.internalKnowledge ?? []).slice(0, 2);
+  const queryCoreTokens = tokenizeContentWords(query).filter(
+    (t) =>
+      t.length >= 2 &&
+      !STOPWORDS.has(t) &&
+      !/^(kay|kya|kye|he|hai|hain|hu|hun|kon|kaun|kese|kaise|kyu|kyon|batao|bataiye|dikhao|samjhao|karo|kardo|search|web|google|define|meaning)$/.test(
+        t
+      )
+  );
+  const isKbRelevant = (k: { title: string; domain?: string; content: string }) => {
+    if (queryCoreTokens.length === 0) return false;
+    const titleHay = k.title.toLowerCase();
+    const fullHay = `${k.title} ${k.domain ?? ""} ${k.content}`.toLowerCase();
+    let titleHits = 0;
+    let bodyHits = 0;
+    for (const qt of queryCoreTokens) {
+      const re = new RegExp(`(^|[^a-z0-9\\u0900-\\u097F])${qt.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^a-z0-9\\u0900-\\u097F]|$)`, "i");
+      if (re.test(titleHay)) titleHits += 1;
+      if (re.test(fullHay)) bodyHits += 1;
+    }
+    const minRequired = queryCoreTokens.length >= 3 ? 2 : 1;
+    return titleHits >= 1 || bodyHits >= minRequired;
+  };
+  const internalHits = (options?.internalKnowledge ?? [])
+    .filter(isKbRelevant)
+    .slice(0, 2);
 
-  const contexts: ExtractiveContextSource[] = [
-    ...internalHits.map((k) => ({
-      title: `${k.title} (Internal Knowledge)`,
-      sourceType: "knowledge" as const,
-      text: k.content,
-      url: k.sourceUrl,
-      citation: k.citation,
-      reliabilityScore: 90,
-    })),
-    ...top.map((r) => {
-      const combinedText = [
-        r.keyFacts && r.keyFacts.length > 0 ? r.keyFacts.join(" ") : "",
-        r.excerpt || "",
-        r.snippet || "",
-      ]
-        .filter(Boolean)
-        .join(" ");
-      return {
-        title: r.title,
-        sourceType: "web" as const,
-        text: combinedText,
-        url: r.url,
-        reliabilityScore: r.reliabilityScore ?? 70,
-      };
-    }),
-  ];
+  // Live web evidence always drives Direct Answer on a web search; relevant internal KB only supplements
+  const webContexts: ExtractiveContextSource[] = top.map((r) => {
+    const combinedText = [
+      r.keyFacts && r.keyFacts.length > 0 ? r.keyFacts.join(" ") : "",
+      r.excerpt || "",
+      r.snippet || "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    return {
+      title: r.title,
+      sourceType: "web" as const,
+      text: combinedText,
+      url: r.url,
+      reliabilityScore: r.reliabilityScore ?? 70,
+    };
+  });
+  const contexts: ExtractiveContextSource[] =
+    webContexts.length > 0
+      ? webContexts
+      : internalHits.map((k) => ({
+          title: `${k.title} (Internal Knowledge)`,
+          sourceType: "knowledge" as const,
+          text: k.content,
+          url: k.sourceUrl,
+          citation: k.citation,
+          reliabilityScore: 82,
+        }));
 
   const extracted = extractAnswerFromContexts({
     query,
@@ -668,17 +699,49 @@ export function synthesizeWebSearchAnswer(
     { query, maxSentences: 3, maxChars: 650 }
   );
 
+  const computedNumeric = analyzeNumericFindingsFromSources(top);
+  // Compute source conflicts once on the displayed top sources and deduplicate timeline/stale boilerplate
+  const baseTopConflicts = detectSourceConflicts(top);
+  const hasTimelineNote = baseTopConflicts.some((n) => /multiple timelines/i.test(n));
+  const hasStaleNote = baseTopConflicts.some((n) => /earlier years/i.test(n));
+  const hasMixedSignalNote = baseTopConflicts.some((n) => /mixed recommendations/i.test(n));
+  const extraConflicts = (options?.conflictNotes ?? []).filter((n) => {
+    if (hasTimelineNote && /multiple timelines/i.test(n)) return false;
+    if (hasStaleNote && /earlier years/i.test(n)) return false;
+    if (hasMixedSignalNote && /mixed recommendations/i.test(n)) return false;
+    return !baseTopConflicts.includes(n);
+  });
+  const detectedConflicts = Array.from(new Set([...baseTopConflicts, ...extraConflicts]));
+  const avgReliability =
+    top.length > 0
+      ? Math.round(
+          top.reduce((acc, r) => acc + (r.reliabilityScore ?? 65), 0) / top.length
+        )
+      : 0;
+  let confidenceScore =
+    top.length > 0
+      ? Math.round(avgReliability * 0.82 + Math.min(18, top.length * 3))
+      : 20;
+  if (detectedConflicts.length > 0) confidenceScore -= 12;
+  confidenceScore = Math.max(15, Math.min(96, confidenceScore));
+  const confidenceLabel =
+    confidenceScore >= 78
+      ? "High"
+      : confidenceScore >= 55
+      ? "Moderate"
+      : "Uncertain";
+
   const header = wantsCompare
     ? lang === "hinglish"
-      ? `**${query}** ke liye multi-source comparison aur synthesized findings:`
+      ? `**${query}** ke liye multi-source comparison aur verified analysis:`
       : lang === "hi"
-      ? `**${query}** के लिए बहु-स्रोत तुलना और संश्लेषित निष्कर्ष:`
-      : `Here is multi-source comparison evidence retrieved for **${query}**:`
+      ? `**${query}** के लिए बहु-स्रोत तुलना और सत्यापित विश्लेषण:`
+      : `**${query}** — multi-source research & comparison analysis:`
     : lang === "hinglish"
-    ? `**${query}** par live web sources se synthesized jawab:`
+    ? `**${query}** par live web sources se verified analysis:`
     : lang === "hi"
-    ? `**${query}** पर लाइव वेब स्रोतों से संश्लेषित उत्तर:`
-    : `Here are verified multi-website findings for **${query}**:`;
+    ? `**${query}** पर लाइव वेब स्रोतों से सत्यापित विश्लेषण:`
+    : `**${query}** — verified multi-source research findings:`;
 
   const sections: string[] = [header];
 
@@ -688,23 +751,88 @@ export function synthesizeWebSearchAnswer(
   if (synthesizedBody && synthesizedBody.length >= 24) {
     const synHeading =
       lang === "hi"
-        ? "**संश्लेषित सार (Synthesized Answer):**"
-        : lang === "hinglish"
-        ? "**Synthesized Answer:**"
-        : "**Synthesized Summary:**";
+        ? "**सीधा उत्तर (Direct Answer):**"
+        : "**Direct Answer:**";
     sections.push(`${synHeading}\n${synthesizedBody}`);
+  } else if (top.length > 0 && top[0].snippet) {
+    sections.push(`**Direct Answer:**\n${top[0].snippet}`);
   }
 
+  // Verified Findings extracted from top distinct sources (actual page facts when read)
+  const verifiedFindingBullets: string[] = [];
+  for (const r of top.slice(0, 4)) {
+    const fact =
+      (r.keyFacts && r.keyFacts.length > 0 ? r.keyFacts[0] : "") ||
+      (r.excerpt ? r.excerpt.split(/(?<=[.!?])\s+/)[0] : "") ||
+      r.snippet;
+    const cleanFact = fact?.replace(/\s+/g, " ").trim().slice(0, 220);
+    if (!cleanFact || cleanFact.length < 24) continue;
+    if (verifiedFindingBullets.some((b) => b.toLowerCase().includes(cleanFact.slice(0, 45).toLowerCase()))) {
+      continue;
+    }
+    verifiedFindingBullets.push(`- ${cleanFact} _(${r.source})_`);
+  }
+  if (verifiedFindingBullets.length > 0) {
+    sections.push(["**Verified Findings:**", ...verifiedFindingBullets].join("\n"));
+  }
+
+  // Deterministic quantitative calculations across retrieved web numbers
+  if (computedNumeric.groups.length > 0) {
+    const calcHeading =
+      lang === "hi"
+        ? "**गणना परिणाम (Calculated Results):**"
+        : "**Calculated Results:**";
+    const calcLines = computedNumeric.highlights.map((h) => `- ${h}`);
+    const firstCaveat = computedNumeric.groups.find((g) => g.hasDisagreement || g.count <= 2);
+    if (firstCaveat) {
+      calcLines.push(`- _Uncertainty note:_ ${firstCaveat.uncertaintyNote}`);
+    }
+    sections.push([calcHeading, ...calcLines].join("\n"));
+  }
+
+  // Standalone financial / math calculation if the user query also requests computation
+  const queryCalc = tryFinancialAndQuantitativeCalculation(query);
+  if (queryCalc) {
+    sections.push(`**Calculated Results:**\n${queryCalc}`);
+  }
+
+  const deepReadCount = top.filter((r) => Boolean(r.excerpt || (r.keyFacts && r.keyFacts.length > 0))).length;
+  const datedCount = top.filter((r) => Boolean(r.publishedAt || r.updatedAt)).length;
+  const importantDetails: string[] = [
+    `- Full-page content extracted from **${deepReadCount}/${top.length}** top sources; **${datedCount}/${top.length}** include explicit dates.`,
+  ];
   if (internalHits.length > 0) {
-    const kbLines = internalHits.map(
-      (k) =>
-        `- **[Internal Knowledge] ${k.title}**${k.domain ? ` _(${k.domain})_` : ""}: ${k.content.slice(0, 220)}${
+    for (const k of internalHits) {
+      importantDetails.push(
+        `- **Related Internal Knowledge — ${k.title}**${k.domain ? ` _(${k.domain})_` : ""}: ${k.content.slice(0, 180)}${
           k.citation ? ` — _${k.citation}_` : ""
         }`
+      );
+    }
+  }
+  sections.push(["**Important Details:**", ...importantDetails].join("\n"));
+
+  if (detectedConflicts.length > 0) {
+    sections.push(
+      [
+        "**Conflicting Information / Source Notes:**",
+        ...detectedConflicts.map((n) => `- ${n}`),
+      ].join("\n")
     );
-    sections.push(["**Internal Knowledge Matches:**", ...kbLines].join("\n"));
   }
 
+  // Reliability & Confidence before listing supporting URLs
+  sections.push(
+    [
+      "**Reliability / Confidence:**",
+      `- Sources analyzed: **${top.length}** · Average reliability: **${avgReliability}/100** · Confidence: **${confidenceLabel} (${confidenceScore}/100)**`,
+      ...(top.length < 3
+        ? ["- Limited independent sources retrieved — verify critical numbers against primary/official pages."]
+        : []),
+    ].join("\n")
+  );
+
+  // Supporting References (kept as evidence, never replacing the direct answer)
   const lines = top.map((r, idx) => {
     const retrievedLabel = r.retrievedAt
       ? `Retrieved: ${new Date(r.retrievedAt).toISOString().slice(0, 16).replace("T", " ")} UTC`
@@ -723,13 +851,7 @@ export function synthesizeWebSearchAnswer(
         : r.snippet;
     return `${idx + 1}. **[${r.title}](${r.url})** _(${metaParts.join(" · ")})_\n   ${detail}`;
   });
-  sections.push(`**[Live Web Evidence]**\n${lines.join("\n")}`);
-
-  if (options?.conflictNotes && options.conflictNotes.length > 0) {
-    sections.push(
-      ["**Source Notes / Discrepancies:**", ...options.conflictNotes.map((n) => `- ${n}`)].join("\n")
-    );
-  }
+  sections.push(`**[Live Web Evidence]** _(Supporting References)_\n${lines.join("\n")}`);
 
   if (wantsCompare && top.length >= 2) {
     const primary = top[0];
@@ -754,12 +876,133 @@ export function synthesizeWebSearchAnswer(
 }
 
 /**
+ * Deterministic financial & quantitative calculator (no eval / new Function):
+ * percentage of value, percentage change, profit/loss & margin, discount & savings,
+ * simple & compound interest, and direct price/number comparisons.
+ */
+export function tryFinancialAndQuantitativeCalculation(rawInput: string): string | null {
+  const clean = rawInput.replace(/,/g, "").trim();
+  const lower = clean.toLowerCase();
+  const fmt = (n: number) => Number(n.toFixed(4)).toLocaleString("en-IN", { maximumFractionDigits: 4 });
+
+  // 1. Profit / Loss calculation: cost/cp 500 ... sell/sp 650
+  const cpMatch = lower.match(/\b(?:cost(?:\s+price)?|cp|buy|bought(?:\s+at|\s+for)?)\s*(?:is|of|=|:|₹|\$|€|rs\.?\s*)?\s*(\d+(?:\.\d+)?)/i);
+  const spMatch = lower.match(/\b(?:sell(?:ing)?(?:\s+price)?|sp|sold(?:\s+at|\s+for)?)\s*(?:is|of|=|:|₹|\$|€|rs\.?\s*)?\s*(\d+(?:\.\d+)?)/i);
+  if (cpMatch && spMatch) {
+    const cp = Number(cpMatch[1]);
+    const sp = Number(spMatch[1]);
+    if (Number.isFinite(cp) && Number.isFinite(sp) && cp > 0) {
+      const diff = sp - cp;
+      const pct = (diff / cp) * 100;
+      const margin = sp > 0 ? (diff / sp) * 100 : 0;
+      const label = diff >= 0 ? "Profit" : "Loss";
+      return [
+        `- **Cost Price:** \`${fmt(cp)}\` · **Selling Price:** \`${fmt(sp)}\``,
+        `- **${label}:** \`${fmt(Math.abs(diff))}\` (\`${fmt(Math.abs(pct))}%\` on cost)`,
+        `- **Margin on Selling Price:** \`${fmt(Math.abs(margin))}%\``,
+      ].join("\n");
+    }
+  }
+
+  // 2. Discount calculation: 20% discount on 1200
+  const discMatch = lower.match(/(\d+(?:\.\d+)?)\s*%\s*(?:off|discount)\s*(?:on|of|from)?\s*(?:₹|\$|€|rs\.?\s*)?(\d+(?:\.\d+)?)/i);
+  if (discMatch) {
+    const rate = Number(discMatch[1]);
+    const price = Number(discMatch[2]);
+    if (Number.isFinite(rate) && Number.isFinite(price) && rate >= 0 && rate <= 100) {
+      const savings = (price * rate) / 100;
+      const finalPrice = price - savings;
+      return [
+        `- **Original Price:** \`${fmt(price)}\` · **Discount:** \`${fmt(rate)}%\``,
+        `- **Savings:** \`${fmt(savings)}\``,
+        `- **Final Price:** \`${fmt(finalPrice)}\``,
+      ].join("\n");
+    }
+  }
+
+  // 3. Compound / Simple Interest: principal P, rate R%, time T years
+  if (/\b(compound\s+interest|simple\s+interest|interest|ci\b|si\b)\b/i.test(lower)) {
+    const pMatch = lower.match(/\b(?:principal|amount|invest(?:ed)?)\s*(?:is|of|=|:|₹|\$|€|rs\.?\s*)?\s*(\d+(?:\.\d+)?)/i);
+    const rMatch = lower.match(/\b(?:rate|at|@)\s*(?:is|of|=|:)?\s*(\d+(?:\.\d+)?)\s*%?/i) ?? lower.match(/(\d+(?:\.\d+)?)\s*%/);
+    const tMatch = lower.match(/\b(?:time|for|period)?\s*(\d+(?:\.\d+)?)\s*(?:years?|yrs?|yr)\b/i);
+    if (pMatch && rMatch && tMatch) {
+      const p = Number(pMatch[1]);
+      const r = Number(rMatch[1]);
+      const t = Number(tMatch[1]);
+      if (Number.isFinite(p) && Number.isFinite(r) && Number.isFinite(t) && p > 0 && t > 0) {
+        const si = (p * r * t) / 100;
+        const ciTotal = p * Math.pow(1 + r / 100, t);
+        const ci = ciTotal - p;
+        if (/\bcompound\b|\bci\b/i.test(lower)) {
+          return [
+            `- **Principal:** \`${fmt(p)}\` · **Rate:** \`${fmt(r)}%/yr\` · **Time:** \`${fmt(t)} yr\``,
+            `- **Compound Interest (annual):** \`${fmt(ci)}\``,
+            `- **Total Maturity Amount:** \`${fmt(ciTotal)}\``,
+          ].join("\n");
+        }
+        return [
+          `- **Principal:** \`${fmt(p)}\` · **Rate:** \`${fmt(r)}%/yr\` · **Time:** \`${fmt(t)} yr\``,
+          `- **Simple Interest:** \`${fmt(si)}\` · **Total Amount:** \`${fmt(p + si)}\``,
+          `- **For reference (Compound annual):** interest \`${fmt(ci)}\`, total \`${fmt(ciTotal)}\``,
+        ].join("\n");
+      }
+    }
+  }
+
+  // 4. Percentage of value: what is 18% of 2500
+  const pctOfMatch = lower.match(/(\d+(?:\.\d+)?)\s*%\s*of\s*(?:₹|\$|€|rs\.?\s*)?(\d+(?:\.\d+)?)/i);
+  if (pctOfMatch) {
+    const pct = Number(pctOfMatch[1]);
+    const base = Number(pctOfMatch[2]);
+    if (Number.isFinite(pct) && Number.isFinite(base)) {
+      const val = (pct / 100) * base;
+      return `**${fmt(pct)}% of ${fmt(base)} = \`${fmt(val)}\`**`;
+    }
+  }
+
+  // 5. Percentage change: from 80 to 100 / change 500 to 650
+  const pctChangeMatch = lower.match(/\b(?:change|growth|increase|decrease|from)\s+(?:from\s+)?(?:₹|\$|€|rs\.?\s*)?(\d+(?:\.\d+)?)\s+to\s+(?:₹|\$|€|rs\.?\s*)?(\d+(?:\.\d+)?)/i);
+  if (pctChangeMatch) {
+    const startVal = Number(pctChangeMatch[1]);
+    const endVal = Number(pctChangeMatch[2]);
+    if (Number.isFinite(startVal) && Number.isFinite(endVal) && startVal > 0) {
+      const diff = endVal - startVal;
+      const pct = (diff / startVal) * 100;
+      const dir = diff >= 0 ? "increase" : "decrease";
+      return `**Change from \`${fmt(startVal)}\` to \`${fmt(endVal)}\`:** \`${diff >= 0 ? "+" : ""}${fmt(diff)}\` (**${fmt(Math.abs(pct))}% ${dir}**)`;
+    }
+  }
+
+  // 6. Direct numeric / price comparison: compare 89999 vs 74999
+  const cmpMatch = lower.match(/(?:compare\s+)?(?:₹|\$|€|rs\.?\s*)?(\d+(?:\.\d+)?)\s+(?:vs\.?|versus|and)\s+(?:₹|\$|€|rs\.?\s*)?(\d+(?:\.\d+)?)/i);
+  if (cmpMatch && /\b(compare|diff|difference|cheaper|higher|lower|vs|versus)\b/i.test(lower)) {
+    const a = Number(cmpMatch[1]);
+    const b = Number(cmpMatch[2]);
+    if (Number.isFinite(a) && Number.isFinite(b) && a > 0 && b > 0) {
+      const diff = Math.abs(a - b);
+      const low = Math.min(a, b);
+      const high = Math.max(a, b);
+      const pctDiff = (diff / low) * 100;
+      return [
+        `- **Difference:** \`${fmt(diff)}\` (\`${fmt(high)}\` is **${fmt(pctDiff)}%** higher than \`${fmt(low)}\`)`,
+        `- **Lower value saves:** \`${fmt((diff / high) * 100)}%\` relative to the higher value`,
+      ].join("\n");
+    }
+  }
+
+  return null;
+}
+
+/**
  * Advanced deterministic tools: quadratic equations, 2-var linear systems, statistics,
- * number base conversions, extended unit conversions, and developer utilities.
+ * number base conversions, extended unit conversions, financial/percentage calculators, and developer utilities.
  */
 export function tryAdvancedDeterministicTools(rawInput: string): string | null {
   const input = rawInput.trim();
   const lower = input.toLowerCase();
+
+  const financeOut = tryFinancialAndQuantitativeCalculation(input);
+  if (financeOut) return financeOut;
 
   // 1. Quadratic Equation Solver: ax^2 + bx + c = 0
   const quadClean = input

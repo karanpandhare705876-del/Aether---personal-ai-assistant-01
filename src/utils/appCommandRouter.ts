@@ -4,6 +4,11 @@ import type {
   ChatbotWorkspaceTab,
 } from "../types/aether";
 import type { SelfEngineMode } from "./selfEngineMode";
+import type {
+  HologramAnimationStyle,
+  HologramPresetId,
+  HologramTarget,
+} from "./hologramTheme";
 import {
   type AerisCommandType,
   classifyVoiceCommand,
@@ -118,6 +123,35 @@ export type AppCommand =
   | { type: "set_animation_effect"; effect: AnimationEffectKey; enabled: boolean }
   | { type: "set_auto_adapt_mobile"; enabled: boolean }
   | { type: "spatial_command"; command: AerisCommandType }
+  | {
+      type: "set_hologram_theme";
+      target: HologramTarget;
+      preset: HologramPresetId;
+      customColor?: string;
+      animationStyle?: HologramAnimationStyle;
+      durationMinutes?: number | null;
+    }
+  | {
+      type: "set_hologram_animation";
+      target: HologramTarget;
+      action:
+        | "start"
+        | "pause"
+        | "stop"
+        | "reset"
+        | "restore"
+        | "cycle_on"
+        | "cycle_off"
+        | "style"
+        | "speed"
+        | "intensity"
+        | "particle_speed"
+        | "normal";
+      style?: HologramAnimationStyle;
+      mode?: "increase" | "decrease" | "set" | "reset";
+      value?: number;
+      durationMinutes?: number | null;
+    }
   // Voice & Audio (preserves single Universal AI Voice / Sulafat)
   | { type: "set_muted"; muted: boolean }
   | { type: "set_auto_speak"; enabled: boolean }
@@ -1786,6 +1820,12 @@ export function routeAppCommand(
     }
   }
 
+  // ── 4.8. Smart Hologram Color, Animation & Duration Control (EN / Hinglish / HI) ──
+  const holoCmd = parseHologramControlCommand(cleaned, lower);
+  if (holoCmd) {
+    return commandResult(holoCmd, lang);
+  }
+
   // ── 5. 3D Animation Quality & Effects ──
   if (/\b(quality|graphics|performance)\b/i.test(lower)) {
     if (/\b(low|battery|save|fast|halka)\b/i.test(lower)) {
@@ -1878,3 +1918,282 @@ export function routeAppCommand(
 
   return { kind: "none", lang };
 }
+
+function parseWordNumber(word: string): number | null {
+  const w = word.toLowerCase().trim();
+  const map: Record<string, number> = {
+    a: 1,
+    an: 1,
+    one: 1,
+    ek: 1,
+    एक: 1,
+    two: 2,
+    do: 2,
+    दो: 2,
+    three: 3,
+    teen: 3,
+    तीन: 3,
+    four: 4,
+    char: 4,
+    chaar: 4,
+    चार: 4,
+    five: 5,
+    paanch: 5,
+    panch: 5,
+    पांच: 5,
+    six: 6,
+    chhe: 6,
+    half: 0.5,
+    aadha: 0.5,
+    adha: 0.5,
+    आधा: 0.5,
+  };
+  if (w in map) return map[w];
+  const n = Number(w);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function parseDurationMinutes(text: string): number | null {
+  const lower = text.toLowerCase();
+  // Half hour shortcuts
+  if (/\b(half\s+(?:an\s+)?hour|aadha?\s+ghant[ae]|adha\s+ghant[ae])\b|आधा\s*घंट[ाे]/i.test(lower)) {
+    return 30;
+  }
+  const numTok = "(\\d+(?:\\.\\d+)?|one|two|three|four|five|six|ek|do|teen|char|chaar|paanch|panch|half|aadha|adha|a|an|एक|दो|तीन|चार|पांच|आधा)";
+  const hrMatch = lower.match(new RegExp(`\\b${numTok}\\s*(?:hours?|hrs?|hr|ghante|ghanta|ghantay|घंटा|घंटे)\\b`, "i"));
+  if (hrMatch) {
+    const n = parseWordNumber(hrMatch[1]);
+    if (n && n > 0) return Math.min(1440, n * 60);
+  }
+  const minMatch = lower.match(new RegExp(`\\b${numTok}\\s*(?:minutes?|mins?|min|मिनट)\\b`, "i"));
+  if (minMatch) {
+    const n = parseWordNumber(minMatch[1]);
+    if (n && n > 0) return Math.min(1440, n);
+  }
+  const secMatch = lower.match(new RegExp(`\\b${numTok}\\s*(?:seconds?|secs?|sec|सेकंड)\\b`, "i"));
+  if (secMatch) {
+    const n = parseWordNumber(secMatch[1]);
+    if (n && n > 0) return Math.max(1 / 60, Math.min(60, n / 60));
+  }
+  return null;
+}
+
+function detectHologramTarget(lower: string): HologramTarget {
+  const hasAeris = /\baeris\b|एरिस/i.test(lower);
+  const hasCore = /\b(aether\s*core|core(?:\s*hologram)?|central\s*core|orb)\b|कोर/i.test(lower);
+  if (hasAeris && hasCore) return "both";
+  if (/\b(both|dono|donon)\b|दोनों/i.test(lower)) return "both";
+  if (hasAeris) return "aeris";
+  if (hasCore) return "core";
+  return "both";
+}
+
+function detectColorPreset(lower: string): { preset: HologramPresetId; customColor?: string } | null {
+  const hexMatch = lower.match(/#([0-9a-f]{6})\b/i);
+  if (hexMatch) {
+    return { preset: "custom", customColor: `#${hexMatch[1].toLowerCase()}` };
+  }
+  // If user says "blue se purple" / "from blue to purple", prefer the destination color after "se"/"to"
+  const transitionMatch = lower.match(/(?:\bse\b|\bto\b)\s+([a-z\u0900-\u097f]+)/i);
+  const scanSource = transitionMatch ? transitionMatch[1] : lower;
+
+  const map: ReadonlyArray<[RegExp, HologramPresetId]> = [
+    [/\b(rainbow|multicolou?r|multi\s*colou?r|rgb|indradhanush)\b|इंद्रधनुष/i, "rainbow"],
+    [/\b(golden|gold|amber|yellow|soneri|sunehra|peela)\b|सुनहरा|गोल्डन|पीला/i, "golden"],
+    [/\b(purple|violet|magenta|baingani|jamuni)\b|बैंगनी|पर्पल/i, "purple"],
+    [/\b(cyan|aqua|turquoise|firozi)\b|सियान/i, "cyan"],
+    [/\b(red|crimson|lal|laal)\b|लाल|रेड/i, "red"],
+    [/\b(green|emerald|hara)\b|हरा|ग्रीन/i, "green"],
+    [/\b(white|silver|safed)\b|सफेद|सफ़ेद/i, "white"],
+    [/\b(blue|sapphire|neela|nila)\b|नीला|ब्लू/i, "blue"],
+  ];
+  for (const [rx, preset] of map) {
+    if (rx.test(scanSource)) return { preset };
+  }
+  if (transitionMatch) {
+    for (const [rx, preset] of map) {
+      if (rx.test(lower)) return { preset };
+    }
+  }
+  return null;
+}
+
+function parseHologramControlCommand(cleaned: string, lower: string): AppCommand | null {
+  // Never treat pure questions as hologram commands
+  if (
+    /^(what|why|how|who|when|where|explain|tell\s+me\s+about|describe|define|kya|kyun|kaise)\b/i.test(
+      cleaned.trim()
+    ) &&
+    !/\b(kar\s*do|karo|bana\s*do|rakho|chalao|badlo|change|set|keep|make|turn|activate|start|stop|pause|reset|restore)\b/i.test(
+      lower
+    )
+  ) {
+    return null;
+  }
+
+  const mentionsHoloDomain =
+    /\b(hologram|aeris|aether\s*core|core|aura|particles?|energy\s*animation|rainbow\s*animation|golden\s*animation|color\s*cycling|auto\s*cycle|color\s*animation|orbital\s*rings?|theme\s*restore)\b|होलोग्राम|एरिस|रंग|एनिमेशन|ऑरा|पार्टिकल/i.test(
+      lower
+    );
+  const mentionsTimedTheme =
+    parseDurationMinutes(lower) !== null &&
+    (detectColorPreset(lower) !== null || /\b(animation|rainbow|cycle)\b/i.test(lower));
+
+  if (!mentionsHoloDomain && !mentionsTimedTheme) {
+    return null;
+  }
+
+  const target = detectHologramTarget(lower);
+  const durationMinutes = parseDurationMinutes(lower);
+
+  // Restore / cancel temporary hologram theme
+  if (
+    /\b(restore|revert|cancel|wapas|purana|previous)\b/i.test(lower) &&
+    /\b(theme|color|colour|hologram|animation|red|blue|golden|rainbow|purple|green|cyan|white|previous|purana|rang)\b/i.test(
+      lower
+    )
+  ) {
+    return { type: "set_hologram_animation", target, action: "restore" };
+  }
+
+  // Reset hologram appearance
+  if (
+    /\b(reset|default)\b/i.test(lower) &&
+    /\b(hologram|aeris|core|color|colour|animation|appearance)\b/i.test(lower)
+  ) {
+    return { type: "set_hologram_animation", target, action: "reset" };
+  }
+
+  // Normalize hologram animation speed/intensity
+  if (
+    /\b(normal|standard|default)\b/i.test(lower) &&
+    /\b(animation|speed|hologram|particles?|aura)\b/i.test(lower)
+  ) {
+    return { type: "set_hologram_animation", target, action: "normal" };
+  }
+
+  // Start / pause / stop animation
+  if (
+    /\b(pause)\b/i.test(lower) &&
+    /\b(hologram|animation|core|aeris|cycle|color)\b/i.test(lower)
+  ) {
+    return { type: "set_hologram_animation", target, action: "pause" };
+  }
+  if (
+    /\b(stop|band\s*karo|band\s*kar\s*do|rok\s*do|roko)\b/i.test(lower) &&
+    /\b(hologram\s*animation|animation|rainbow|auto\s*cycle|color\s*cycling|cycling)\b/i.test(
+      lower
+    )
+  ) {
+    return { type: "set_hologram_animation", target, action: "stop" };
+  }
+
+  // Particle speed commands
+  if (/\bparticles?\b/i.test(lower)) {
+    if (/\b(slow|dheema|dhima|kam|decrease|slower|reduce)\b/i.test(lower)) {
+      return {
+        type: "set_hologram_animation",
+        target,
+        action: "particle_speed",
+        mode: "decrease",
+      };
+    }
+    if (/\b(fast|tez|increase|faster|badhao|speed\s*up)\b/i.test(lower)) {
+      return {
+        type: "set_hologram_animation",
+        target,
+        action: "particle_speed",
+        mode: "increase",
+      };
+    }
+  }
+
+  // Aura / glow / energy intensity commands
+  if (/\b(aura|glow|energy)\s*(intensity|brightness|level)?\b/i.test(lower)) {
+    if (/\b(increase|badhao|zyada|jyada|high|boost|brighter|up)\b/i.test(lower)) {
+      return {
+        type: "set_hologram_animation",
+        target,
+        action: "intensity",
+        mode: "increase",
+      };
+    }
+    if (/\b(decrease|kam|low|reduce|dim|down)\b/i.test(lower)) {
+      return {
+        type: "set_hologram_animation",
+        target,
+        action: "intensity",
+        mode: "decrease",
+      };
+    }
+  }
+
+  // Animation speed commands ("Core hologram ki energy animation fast karo")
+  if (
+    /\b(animation|energy\s*animation|rotation|spin|hologram)\b/i.test(lower) &&
+    /\b(fast|faster|tez|speed\s*up|slow|slower|dheema|dhima)\b/i.test(lower)
+  ) {
+    const isSlow = /\b(slow|slower|dheema|dhima)\b/i.test(lower);
+    return {
+      type: "set_hologram_animation",
+      target,
+      action: "speed",
+      mode: isSlow ? "decrease" : "increase",
+    };
+  }
+
+  // Automatic color cycling toggle
+  if (/\b(auto\s*colou?r|colou?r\s*cycl(?:e|ing)|auto\s*cycl(?:e|ing))\b/i.test(lower)) {
+    const off = /\b(off|stop|band|disable)\b/i.test(lower);
+    return {
+      type: "set_hologram_animation",
+      target,
+      action: off ? "cycle_off" : "cycle_on",
+      durationMinutes,
+    };
+  }
+
+  // Color / Preset / Rainbow / Timed Animation commands
+  const color = detectColorPreset(lower);
+  const hasActionVerb =
+    /\b(kar\s*do|karo|bana\s*do|banao|rakho|rakhna|chalao|chala\s*do|badlo|change|set|keep|make|turn|switch|activate|start|apply|run|lagao|laga\s*do)\b|करो|कर दो|बना दो|रखो|चलाओ|बदलो|लगाओ/i.test(
+      lower
+    );
+
+  if (color && (hasActionVerb || durationMinutes !== null)) {
+    const isRainbow = color.preset === "rainbow";
+    return {
+      type: "set_hologram_theme",
+      target,
+      preset: color.preset,
+      customColor: color.customColor,
+      animationStyle: isRainbow ? "rainbow" : undefined,
+      durationMinutes,
+    };
+  }
+
+  // Animation style commands without explicit color
+  const styleMap: ReadonlyArray<[RegExp, HologramAnimationStyle]> = [
+    [/\baurora\b/i, "aurora"],
+    [/\bpulse\b/i, "pulse"],
+    [/\borbital\b/i, "orbital"],
+    [/\bwave\b/i, "wave"],
+    [/\bcalm\b/i, "calm"],
+  ];
+  if (hasActionVerb && /\banimation\b/i.test(lower)) {
+    for (const [rx, style] of styleMap) {
+      if (rx.test(lower)) {
+        return {
+          type: "set_hologram_animation",
+          target,
+          action: "style",
+          style,
+          durationMinutes,
+        };
+      }
+    }
+  }
+
+  return null;
+}
+

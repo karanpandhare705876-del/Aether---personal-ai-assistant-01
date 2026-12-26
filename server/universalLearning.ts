@@ -283,11 +283,69 @@ const STOP_WORDS = new Set([
   "while",
   "who",
   "why",
+  "am",
+  "do",
+  "go",
+  "he",
+  "her",
+  "him",
+  "his",
+  "me",
+  "no",
+  "ok",
+  "us",
   "will",
   "with",
   "would",
   "you",
   "your",
+  // Hinglish / Hindi transliterated question fillers & common typos
+  "kya",
+  "kay",
+  "kye",
+  "hai",
+  "hain",
+  "hu",
+  "hun",
+  "ho",
+  "tha",
+  "thi",
+  "ka",
+  "ki",
+  "ke",
+  "ko",
+  "se",
+  "pe",
+  "mein",
+  "par",
+  "ne",
+  "kon",
+  "kaun",
+  "konsa",
+  "kaunsa",
+  "kese",
+  "kaise",
+  "kyu",
+  "kyon",
+  "kaha",
+  "kahan",
+  "kab",
+  "batao",
+  "bataiye",
+  "dikhao",
+  "samjhao",
+  "karo",
+  "kardo",
+  "hota",
+  "hoti",
+  "hote",
+  "bhai",
+  "yaar",
+  "bro",
+  "plz",
+  "please",
+  "search",
+  "web",
 ]);
 
 function normalizeTextTokens(text: string): string[] {
@@ -2755,6 +2813,10 @@ export function searchUniversalKnowledge(
         titleBoost +
         tagBoost +
         verifiedBoost;
+      // Require meaningful topical alignment when no title/tag matches exist
+      if (titleHitCount === 0 && tagHitCount === 0 && tfidfCosine < 0.08 && vecSim < 0.2) {
+        continue;
+      }
       candidateScores.push({ docIdx, baseScore, tfidfCosine, matchedTerms });
     }
   } else {

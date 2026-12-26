@@ -11,6 +11,7 @@ import React, {
 import type { CreativePendingIntent } from "./ThreeAssetStudio";
 import type { CreationStudioCategory } from "./CreationStudioView";
 import { AgentCoreIcon } from "./AgentCoreIcon";
+import { AerisLogo } from "./AetherLogo";
 import {
   CameraMenuIcon,
   ExploreGridMenuIcon,
@@ -83,6 +84,11 @@ import {
   ArrowUp,
   Cloud,
   Download,
+  Gamepad2,
+  Palette,
+  Smartphone,
+  Terminal,
+  Layers,
 } from "lucide-react";
 import type { FirebaseUser } from "../firebase";
 import type { HybridSyncStatus } from "../utils/hybridSync";
@@ -103,6 +109,7 @@ import {
   ChatMessage,
   ChatProject,
   ChatbotWorkspaceTab,
+  CommandResultEntry,
   DeviceAutomationActionMeta,
   GeneratedImageArtifact,
   LibraryItem,
@@ -139,7 +146,6 @@ import { CameraCaptureModal } from "./CameraCaptureModal";
 import { ShareMessageModal } from "./ShareMessageModal";
 import { MemorySettingsModal } from "./MemorySettingsModal";
 import { PermissionConsentModal, PermissionKind } from "./PermissionConsentModal";
-import { AetherLogo } from "./AetherLogo";
 import { ChatMessageRow } from "./ChatMessageRow";
 
 const ImagesStudio = lazy(() =>
@@ -247,6 +253,11 @@ interface MainChatbotProps {
   ) => AppCommandExecutionResult | Promise<AppCommandExecutionResult>;
   getAppControlContext?: () => AppControlContext;
   onAppendCommandMessage?: (userText: string, assistantText: string) => void;
+  commandResults?: CommandResultEntry[];
+  onAppendCommandResult?: (
+    entry: Omit<CommandResultEntry, "id" | "timestamp"> & { timestamp?: number }
+  ) => void;
+  onClearCommandResults?: () => void;
   onUpdateMemoryPrefs: (prefs: AetherMemoryPreferences) => void;
   onSelectConversation: (id: string) => void;
   onNewConversation: (projectId?: string) => void;
@@ -371,6 +382,9 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
   onExecuteAppCommand,
   getAppControlContext,
   onAppendCommandMessage,
+  commandResults = [],
+  onAppendCommandResult,
+  onClearCommandResults,
   onUpdateMemoryPrefs,
   onSelectConversation,
   onNewConversation,
@@ -522,6 +536,33 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
   const longPressOpenedRef = useRef(false);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
   const messageMenuRef = useRef<HTMLDivElement | null>(null);
+  const agentPickerRef = useRef<HTMLDivElement | null>(null);
+  const [agentPickerOpen, setAgentPickerOpen] = useState(false);
+  const [composerAgentMode, setComposerAgentMode] = useState<"normal" | "coding_agent">(() => {
+    try {
+      const saved = window.localStorage.getItem("aether_composer_agent_mode");
+      return saved === "coding_agent" ? "coding_agent" : "normal";
+    } catch {
+      return "normal";
+    }
+  });
+  const selectComposerAgentMode = useCallback(
+    (nextMode: "normal" | "coding_agent") => {
+      setComposerAgentMode(nextMode);
+      setAgentPickerOpen(false);
+      try {
+        window.localStorage.setItem("aether_composer_agent_mode", nextMode);
+      } catch {
+        // Ignore storage quota errors
+      }
+      if (nextMode === "coding_agent") {
+        setWorkspaceTab("agent");
+      } else if (workspaceTab === "agent") {
+        setWorkspaceTab("chat");
+      }
+    },
+    [setWorkspaceTab, workspaceTab]
+  );
 
   const prevSearchTriggerTickRef = useRef(searchTriggerTick);
   const prevChatMenuTriggerTickRef = useRef(chatMenuTriggerTick);
@@ -952,11 +993,15 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
       if (messageMenuRef.current && !messageMenuRef.current.contains(target)) {
         setMessageContextMenu(null);
       }
+      if (agentPickerRef.current && !agentPickerRef.current.contains(target)) {
+        setAgentPickerOpen(false);
+      }
     };
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setSearchOverlayOpen(false);
         setChatContextMenu(null);
+        setAgentPickerOpen(false);
         setMessageContextMenu(null);
         setSelectTextModal(null);
         setPlusOpen(false);
@@ -1218,16 +1263,19 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     }
   }, [activeConversationId, voiceConversationMode, voiceSettings.autoSpeakReplies, voiceSettings.muted, isStreaming, messages, resetEarlySpeechState]);
 
+  const PERMANENT_CMD_ID = "aether-permanent-command-chat";
   const { activeConversationsList, archivedConversationsList } = useMemo(() => {
     const active = conversations
-      .filter((c) => !c.archived && c.messages.length > 0)
+      .filter((c) => !c.archived && (c.id === PERMANENT_CMD_ID || c.messages.length > 0))
       .sort((a, b) => {
+        if (a.id === PERMANENT_CMD_ID) return -1;
+        if (b.id === PERMANENT_CMD_ID) return 1;
         const pinDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
         if (pinDiff !== 0) return pinDiff;
         return b.updatedAt - a.updatedAt;
       });
     const archived = conversations
-      .filter((c) => Boolean(c.archived) && c.messages.length > 0)
+      .filter((c) => Boolean(c.archived) && c.id !== PERMANENT_CMD_ID && c.messages.length > 0)
       .sort((a, b) => b.updatedAt - a.updatedAt);
 
     return {
@@ -1882,7 +1930,14 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
           const res = await onExecuteAppCommand(pending.command, pending.lang, {
             setDeepThinking,
           });
-          if (pending.command.type !== "clear_all_chats" || !res.ok) {
+          if (onAppendCommandResult) {
+            onAppendCommandResult({
+              commandText: trimmed,
+              actionLabel: res.actionLabel || (res.ok ? "Command executed" : "Command failed"),
+              status: res.ok ? "executed" : "failed",
+              message: res.message,
+            });
+          } else if (pending.command.type !== "clear_all_chats" || !res.ok) {
             onAppendCommandMessage?.(trimmed, res.message);
           }
           showTransientBanner(
@@ -1903,7 +1958,16 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
             : pending.lang === "hinglish"
             ? "Theek hai, action cancel kar diya."
             : "Okay, action cancelled.";
-        onAppendCommandMessage?.(trimmed, cancelledText);
+        if (onAppendCommandResult) {
+          onAppendCommandResult({
+            commandText: trimmed,
+            actionLabel: "Cancelled",
+            status: "cancelled",
+            message: cancelledText,
+          });
+        } else {
+          onAppendCommandMessage?.(trimmed, cancelledText);
+        }
         showTransientBanner(cancelledText, 2200);
         return;
       }
@@ -1914,7 +1978,16 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     if (atts.length === 0 && trimmed && onExecuteAppCommand) {
       const routed = routeAppCommand(trimmed, getAppControlContext?.());
       if (routed.kind === "clarify") {
-        onAppendCommandMessage?.(trimmed, routed.question);
+        if (onAppendCommandResult) {
+          onAppendCommandResult({
+            commandText: trimmed,
+            actionLabel: "Clarification needed",
+            status: "clarify",
+            message: routed.question,
+          });
+        } else {
+          onAppendCommandMessage?.(trimmed, routed.question);
+        }
         showTransientBanner(routed.question, 3600);
         return;
       }
@@ -1926,7 +1999,16 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
             rawText: trimmed,
             prompt: routed.confirmPrompt,
           });
-          onAppendCommandMessage?.(trimmed, routed.confirmPrompt);
+          if (onAppendCommandResult) {
+            onAppendCommandResult({
+              commandText: trimmed,
+              actionLabel: "Confirmation required",
+              status: "needs_confirmation",
+              message: routed.confirmPrompt,
+            });
+          } else {
+            onAppendCommandMessage?.(trimmed, routed.confirmPrompt);
+          }
           return;
         }
         if (commandInFlightRef.current) return;
@@ -1935,7 +2017,16 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
           const res = await onExecuteAppCommand(routed.command, routed.lang, {
             setDeepThinking,
           });
-          onAppendCommandMessage?.(trimmed, res.message);
+          if (onAppendCommandResult) {
+            onAppendCommandResult({
+              commandText: trimmed,
+              actionLabel: res.actionLabel || (res.ok ? "Command executed" : "Command failed"),
+              status: res.ok ? "executed" : "failed",
+              message: res.message,
+            });
+          } else {
+            onAppendCommandMessage?.(trimmed, res.message);
+          }
           const bannerText = res.actionLabel || res.message.split("\n")[0];
           showTransientBanner(res.ok ? bannerText : `Failed: ${bannerText}`, 2800);
         } finally {
@@ -1949,12 +2040,26 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     if (classified && trimmed.split(/\s+/).length <= 6) {
       if (classified.kind === "spatial" && onAerisVoiceCommand) {
         onAerisVoiceCommand(classified.command);
-        showTransientBanner(`AERIS: Executed "${classified.command.replace(/_/g, " ")}"`, 2400);
+        const label = classified.command.replace(/_/g, " ");
+        onAppendCommandResult?.({
+          commandText: trimmed,
+          actionLabel: `AERIS: ${label}`,
+          status: "executed",
+          message: `Executed "${label}".`,
+        });
+        showTransientBanner(`AERIS: Executed "${label}"`, 2400);
         return;
       }
       if (classified.kind === "app" && onAppVoiceCommand) {
         onAppVoiceCommand(classified.command, trimmed);
-        showTransientBanner(`Executed "${classified.command.replace(/_/g, " ")}"`, 2400);
+        const label = classified.command.replace(/_/g, " ");
+        onAppendCommandResult?.({
+          commandText: trimmed,
+          actionLabel: label,
+          status: "executed",
+          message: `Executed "${label}".`,
+        });
+        showTransientBanner(`Executed "${label}"`, 2400);
         return;
       }
     }
@@ -2394,7 +2499,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
             : "hidden"
         } flex-col border-r border-neutral-800 bg-[#09090b] shrink-0`}
       >
-        {/* Top Search Trigger + Blue-Line Quick Nav Section */}
+        {/* Top Search Trigger + Quick Nav Section */}
         <div className="shrink-0 px-3 pt-3 pb-1">
           <button
             type="button"
@@ -2449,7 +2554,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
           })}
         </div>
 
-        {/* Clean Borderless Conversation List matching reference ChatGPT sidebar storage style */}
+        {/* Clean Chat List (includes single permanent Command History chat) */}
         <div className="flex-1 min-h-0 aether-scroll-panel px-2.5 py-2.5 space-y-0.5">
           {activeConversationsList.length === 0 && archivedConversationsList.length === 0 ? (
             <p className="px-3.5 py-2.5 text-sm text-neutral-500">No conversations yet.</p>
@@ -2549,11 +2654,17 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                         className="min-w-0 flex-1 text-left cursor-pointer"
                       >
                         <div className="flex items-center gap-2 min-w-0">
-                          {conv.pinned && (
-                            <Pin className="h-3.5 w-3.5 text-white shrink-0" />
-                          )}
-                          {conv.locked && (
-                            <Lock className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                          {conv.id === PERMANENT_CMD_ID ? (
+                            <Terminal className="h-3.5 w-3.5 text-white shrink-0" />
+                          ) : (
+                            <>
+                              {conv.pinned && (
+                                <Pin className="h-3.5 w-3.5 text-white shrink-0" />
+                              )}
+                              {conv.locked && (
+                                <Lock className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                              )}
+                            </>
                           )}
                           <span className="truncate">{conv.title}</span>
                         </div>
@@ -2576,7 +2687,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                           }}
                           aria-label={`Confirm delete ${conv.title}`}
                           title="Confirm delete"
-                          className="rounded p-1.5 text-rose-400 hover:bg-rose-500/20 cursor-pointer"
+                          className="rounded p-1.5 text-white hover:bg-white/15 cursor-pointer"
                         >
                           <Check className="h-3.5 w-3.5" />
                         </button>
@@ -2592,7 +2703,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                         </button>
                       </div>
                     ) : (
-                      renamingConvId !== conv.id && (
+                      renamingConvId !== conv.id && conv.id !== PERMANENT_CMD_ID && (
                         <button
                           type="button"
                           data-row-action="true"
@@ -2717,31 +2828,29 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
         {workspaceTab !== "chat" && (
           <div className="flex items-center justify-between gap-2 border-b border-neutral-800 bg-[#09090b] px-3 sm:px-5 py-2.5">
             <div className="flex items-center gap-2.5 min-w-0">
-              <button
-                type="button"
-                onClick={() => setSidebarOpen((prev) => !prev)}
-                data-testid="module-sidebar-toggle-btn"
-                aria-label="Toggle workspace sidebar"
-                title={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
-                className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border transition-colors cursor-pointer ${
-                  sidebarOpen
-                    ? "border-sky-400/60 bg-sky-500/15 text-white"
-                    : "border-white/10 bg-[#1b1b1f] text-white hover:border-white/25 hover:bg-[#25252b]"
-                }`}
-              >
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.4"
-                  strokeLinecap="round"
-                  className="h-5 w-5"
-                  aria-hidden="true"
+              {!sidebarOpen && (
+                <button
+                  type="button"
+                  onClick={() => setSidebarOpen(true)}
+                  data-testid="module-sidebar-toggle-btn"
+                  aria-label="Open workspace sidebar"
+                  title="Show sidebar"
+                  className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/10 bg-[#1b1b1f] text-white hover:border-white/25 hover:bg-[#25252b] transition-colors cursor-pointer"
                 >
-                  <line x1="4" y1="9" x2="20" y2="9" />
-                  <line x1="4" y1="15" x2="14" y2="15" />
-                </svg>
-              </button>
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.4"
+                    strokeLinecap="round"
+                    className="h-5 w-5"
+                    aria-hidden="true"
+                  >
+                    <line x1="4" y1="9" x2="20" y2="9" />
+                    <line x1="4" y1="15" x2="14" y2="15" />
+                  </svg>
+                </button>
+              )}
               <h1 className="font-display text-sm sm:text-base font-semibold text-white truncate">
                 {workspaceTab === "agent"
                   ? "Coding Agent"
@@ -3057,63 +3166,213 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
         {workspaceTab === "more" && (
           <div
             data-testid="more-options-view"
-            className="flex flex-1 min-h-0 flex-col aether-scroll-panel bg-black p-4 sm:p-8 text-neutral-100"
+            className="flex flex-1 min-h-0 flex-col aether-scroll-panel bg-black p-4 sm:p-8 text-white"
           >
-            <div className="mx-auto w-full max-w-3xl">
-              <div className="aether-auto-fit-grid">
-                {(
-                  [
-                    {
-                      id: "3d-studio" as const,
-                      label: "3D Creation",
-                      icon: Boxes,
-                    },
-                    {
-                      id: "creation-studio" as const,
-                      label: "Creation Studio",
-                      icon: Sparkles,
-                    },
-                    {
-                      id: "providers" as const,
-                      label: "Providers",
-                      icon: Cpu,
-                    },
-                    {
-                      id: "integrations" as const,
-                      label: "Plugins & APIs",
-                      icon: PluginsMenuIcon,
-                    },
-                    {
-                      id: "models" as const,
-                      label: "AI Models & Router",
-                      icon: SlidersNodeMenuIcon,
-                    },
-                  ] as const
-                ).map((opt) => {
-                  const Icon = opt.icon;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      data-testid={`more-card-${opt.id}`}
-                      onClick={() => {
-                        if (opt.id === "creation-studio") {
-                          setStudioInitialCategory("images");
-                        }
-                        setWorkspaceTab(opt.id);
-                      }}
-                      className="flex items-center gap-3.5 rounded-2xl border border-white/12 bg-[#0b0e14] p-4 text-left hover:border-sky-400/50 hover:bg-[#0e1420] transition-colors cursor-pointer"
-                    >
-                      <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-sky-500/30 bg-sky-500/10 text-sky-300 shrink-0">
-                        <Icon className="h-5 w-5" />
-                      </span>
-                      <div className="min-w-0 font-display text-sm sm:text-[15px] font-semibold text-white truncate">
-                        {opt.label}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+            <div className="mx-auto w-full max-w-5xl space-y-7 pb-6">
+              {/* Creation Categories */}
+              <section className="space-y-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="font-display text-sm font-semibold uppercase tracking-[0.14em] text-white">
+                    Creation Categories
+                  </h2>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {(
+                    [
+                      {
+                        key: "3d",
+                        title: "3D Creation",
+                        desc: "Generate, inspect, and manage 3D assets and holograms.",
+                        icon: Boxes,
+                        onOpen: () => setWorkspaceTab("3d-studio"),
+                      },
+                      {
+                        key: "games",
+                        title: "Game Creation",
+                        desc: "Build and preview interactive 2D/3D web games.",
+                        icon: Gamepad2,
+                        onOpen: () => {
+                          setStudioInitialCategory("games");
+                          setWorkspaceTab("creation-studio");
+                        },
+                      },
+                      {
+                        key: "apps",
+                        title: "App Creation",
+                        desc: "Prototype and assemble functional apps and tools.",
+                        icon: Smartphone,
+                        onOpen: () => {
+                          setStudioInitialCategory("apps");
+                          setWorkspaceTab("creation-studio");
+                        },
+                      },
+                      {
+                        key: "websites",
+                        title: "Website Creation",
+                        desc: "Design and export responsive web pages and starters.",
+                        icon: Globe,
+                        onOpen: () => {
+                          setStudioInitialCategory("apps");
+                          setWorkspaceTab("creation-studio");
+                        },
+                      },
+                      {
+                        key: "images",
+                        title: "Image Creation",
+                        desc: "Generate artwork, edits, and visual concepts.",
+                        icon: ImageIcon,
+                        onOpen: () => setWorkspaceTab("images"),
+                      },
+                      {
+                        key: "audio",
+                        title: "Audio Creation",
+                        desc: "Create soundscapes, music, and studio audio assets.",
+                        icon: Music,
+                        onOpen: () => {
+                          setStudioInitialCategory("audio");
+                          setWorkspaceTab("creation-studio");
+                        },
+                      },
+                      {
+                        key: "voice",
+                        title: "Voice Creation",
+                        desc: "Configure AI voices, speech speed, pitch, and language.",
+                        icon: AudioLines,
+                        onOpen: () => onOpenVoiceSettings(),
+                      },
+                      {
+                        key: "designs",
+                        title: "Design & Graphics",
+                        desc: "Craft layouts, visual assets, and graphic compositions.",
+                        icon: Palette,
+                        onOpen: () => {
+                          setStudioInitialCategory("designs");
+                          setWorkspaceTab("creation-studio");
+                        },
+                      },
+                      {
+                        key: "code",
+                        title: "Code & Development",
+                        desc: "Open the integrated code workspace and project editor.",
+                        icon: Code2,
+                        onOpen: () => setWorkspaceTab("ide"),
+                      },
+                    ] as const
+                  ).map((item) => {
+                    const Icon = item.icon;
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        data-testid={`more-card-${item.key}`}
+                        onClick={item.onOpen}
+                        className="group flex items-start gap-3.5 rounded-2xl border border-white/12 bg-[#0b0e14] p-4 text-left hover:border-white/35 hover:bg-white/[0.05] transition-colors cursor-pointer touch-manipulation"
+                      >
+                        <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/20 bg-white/[0.06] text-white shrink-0 group-hover:border-white/40">
+                          <Icon className="h-5 w-5" />
+                        </span>
+                        <div className="min-w-0 space-y-1">
+                          <div className="font-display text-sm font-semibold text-white truncate">
+                            {item.title}
+                          </div>
+                          <p className="text-xs leading-relaxed text-neutral-400 line-clamp-2">
+                            {item.desc}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              {/* Workspace & AI Tools */}
+              <section className="space-y-3.5">
+                <h2 className="font-display text-sm font-semibold uppercase tracking-[0.14em] text-white">
+                  Workspace &amp; AI Tools
+                </h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {(
+                    [
+                      {
+                        id: "creation-studio" as const,
+                        title: "Creation Studio",
+                        desc: "Unified studio hub for images, audio, apps, games, and designs.",
+                        icon: Sparkles,
+                      },
+                      {
+                        id: "agent" as const,
+                        title: "Autonomous Coding Agent",
+                        desc: "Plan, generate, and edit multi-file projects automatically.",
+                        icon: Layers,
+                      },
+                      {
+                        id: "cognitive" as const,
+                        title: "Cognitive OS",
+                        desc: "Inspect memory, reasoning workflows, and assistant modules.",
+                        icon: Brain,
+                      },
+                      {
+                        id: "acquisition" as const,
+                        title: "Acquisition & Training",
+                        desc: "Manage knowledge ingestion, sources, and learning pipelines.",
+                        icon: Library,
+                      },
+                      {
+                        id: "providers" as const,
+                        title: "Providers",
+                        desc: "Configure cloud, local, and self-hosted AI providers.",
+                        icon: Cpu,
+                      },
+                      {
+                        id: "integrations" as const,
+                        title: "Plugins & APIs",
+                        desc: "Connect external tools, integrations, and developer APIs.",
+                        icon: PluginsMenuIcon,
+                      },
+                      {
+                        id: "models" as const,
+                        title: "AI Models & Router",
+                        desc: "Choose active models, speed modes, and routing rules.",
+                        icon: SlidersNodeMenuIcon,
+                      },
+                      {
+                        id: "datacenter" as const,
+                        title: "Data Control Center",
+                        desc: "Review backups, exports, privacy controls, and local data.",
+                        icon: Database,
+                      },
+                    ] as const
+                  ).map((opt) => {
+                    const Icon = opt.icon;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`more-card-${opt.id}`}
+                        onClick={() => {
+                          if (opt.id === "creation-studio") {
+                            setStudioInitialCategory("images");
+                          }
+                          setWorkspaceTab(opt.id);
+                        }}
+                        className="group flex items-start gap-3.5 rounded-2xl border border-white/12 bg-[#0b0e14] p-4 text-left hover:border-white/35 hover:bg-white/[0.05] transition-colors cursor-pointer touch-manipulation"
+                      >
+                        <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/20 bg-white/[0.06] text-white shrink-0 group-hover:border-white/40">
+                          <Icon className="h-5 w-5" />
+                        </span>
+                        <div className="min-w-0 space-y-1">
+                          <div className="font-display text-sm font-semibold text-white truncate">
+                            {opt.title}
+                          </div>
+                          <p className="text-xs leading-relaxed text-neutral-400 line-clamp-2">
+                            {opt.desc}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
             </div>
           </div>
         )}
@@ -3217,17 +3476,10 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
               >
                 {messages.length === 0 ? (
                   <div className="flex h-full flex-col items-center justify-center text-center max-w-lg mx-auto px-4">
-                    <AetherLogo className="mb-4 h-11 w-11" animated />
-                    <h2 className="font-display text-2xl sm:text-3xl font-semibold text-white tracking-tight">
-                      Hello, I am AERIS
-                    </h2>
-                    <p className="mt-2 text-xs text-neutral-500">
-                      Ask anything or speak naturally.
-                    </p>
                     {proactiveCheckIn && (
                       <div className="mt-4 w-full rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-4 text-left space-y-2.5">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-sky-300">
+                          <span className="text-xs font-semibold text-white">
                             {proactiveCheckIn.title}
                           </span>
                           {onDismissProactiveCheckIn && (
@@ -3264,7 +3516,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                     {proactiveCheckIn && (
                       <div className="flex items-start justify-between gap-3 rounded-2xl border border-neutral-800 bg-[#0d0d0f] px-4 py-3 text-xs">
                         <div className="space-y-1">
-                          <div className="font-semibold text-sky-300">
+                          <div className="font-semibold text-white">
                             {proactiveCheckIn.title}
                           </div>
                           <p className="text-neutral-200">{proactiveCheckIn.message}</p>
@@ -3390,7 +3642,14 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                                   pending.lang,
                                   { setDeepThinking }
                                 );
-                                if (pending.command.type !== "clear_all_chats" || !res.ok) {
+                                if (onAppendCommandResult) {
+                                  onAppendCommandResult({
+                                    commandText: pending.rawText,
+                                    actionLabel: res.actionLabel || (res.ok ? "Confirmed" : "Failed"),
+                                    status: res.ok ? "executed" : "failed",
+                                    message: res.message,
+                                  });
+                                } else if (pending.command.type !== "clear_all_chats" || !res.ok) {
                                   onAppendCommandMessage?.("", res.message);
                                 }
                                 const bannerText = res.actionLabel || res.message.split("\n")[0];
@@ -3418,7 +3677,16 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                                   : pending.lang === "hinglish"
                                   ? "Theek hai, action cancel kar diya."
                                   : "Okay, action cancelled.";
-                              onAppendCommandMessage?.("", cancelledText);
+                              if (onAppendCommandResult) {
+                                onAppendCommandResult({
+                                  commandText: pending.rawText,
+                                  actionLabel: "Cancelled",
+                                  status: "cancelled",
+                                  message: cancelledText,
+                                });
+                              } else {
+                                onAppendCommandMessage?.("", cancelledText);
+                              }
                             }}
                             className="rounded-lg border border-neutral-700 bg-black px-3 py-1.5 text-xs font-medium text-neutral-300 hover:border-neutral-500 hover:text-white cursor-pointer"
                           >
@@ -3456,7 +3724,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
             <div className={`shrink-0 bg-black px-3 pt-1.5 pb-[calc(0.55rem+env(safe-area-inset-bottom))] ${isFullScreen ? "sm:px-10" : "sm:px-8"}`}>
               <div className={`mx-auto space-y-2 ${isFullScreen ? "max-w-4xl" : "max-w-3xl"}`}>
                 {speakingId && (
-                  <div className="flex items-center justify-between gap-2 rounded-xl border border-sky-500/30 bg-sky-950/20 px-3 py-1.5 text-xs text-sky-200">
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-sky-500/30 bg-sky-950/20 px-3 py-1.5 text-xs text-white">
                     <span className="truncate font-medium">
                       {playbackStatus === "paused" ? "Voice paused" : "Voice playback active"}
                     </span>
@@ -3500,7 +3768,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                         key={att.id}
                         className={`relative flex items-center gap-2 rounded-xl border px-2.5 py-1.5 text-xs ${
                           att.uploadStatus === "error"
-                            ? "border-rose-500/50 bg-rose-950/20 text-rose-200"
+                            ? "border-amber-500/50 bg-amber-950/25 text-amber-100"
                             : "border-neutral-800 bg-black text-neutral-200"
                         }`}
                       >
@@ -3528,7 +3796,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                             </div>
                           )}
                           {att.uploadStatus === "error" && att.uploadError && (
-                            <div className="truncate text-[10px] text-rose-300">
+                            <div className="truncate text-[10px] text-amber-200">
                               {att.uploadError}
                             </div>
                           )}
@@ -3552,7 +3820,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                             );
                           }}
                           aria-label={`Remove ${att.name}`}
-                          className="text-neutral-400 hover:text-rose-400 cursor-pointer"
+                          className="text-neutral-400 hover:text-white cursor-pointer"
                         >
                           <X className="h-3.5 w-3.5" />
                         </button>
@@ -3595,7 +3863,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                             stopActiveMicEngine(true);
                             if (!isStreaming) onActivityChange("idle");
                           }}
-                          className="rounded-lg border border-neutral-700 bg-black px-2.5 py-1 text-[11px] text-rose-300 hover:text-rose-200 cursor-pointer"
+                          className="rounded-lg border border-neutral-700 bg-black px-2.5 py-1 text-[11px] text-neutral-200 hover:text-white cursor-pointer"
                         >
                           Cancel
                         </button>
@@ -3618,7 +3886,8 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                   {(() => {
                     const hasActiveTool =
                       deepThinking || effectiveWebSearch || imageGenMode;
-                    const useStacked = isComposerMultiline || hasActiveTool;
+                    const useStacked = true;
+                    const normalIdentityLabel = activeCompanion === "aether" ? "AETHER" : "AERIS";
                     return (
                       <div
                         className={`relative flex flex-1 min-w-0 flex-wrap items-end rounded-[26px] border border-white/12 bg-[#212124] px-2.5 focus-within:border-white/28 transition-[border-color,box-shadow] duration-150 shadow-[0_8px_28px_rgba(0,0,0,0.65)] ${
@@ -3627,65 +3896,175 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                             : "gap-x-1 gap-y-0 py-1.5"
                         }`}
                       >
-                        {/* Active Selected Tool Chips inside the chat input area (clean white/monochrome) */}
-                        {hasActiveTool && (
-                          <div
-                            data-testid="active-tools-bar"
-                            className="order-0 basis-full flex flex-wrap items-center gap-1.5 px-1 pb-0.5"
-                          >
-                            {deepThinking && (
-                              <span
-                                data-testid="active-tool-thinking"
-                                className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-white/[0.13] pl-2.5 pr-1.5 py-1 text-[13px] font-medium text-white shadow-[0_2px_10px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.16)] whitespace-nowrap shrink-0 transition-colors hover:bg-white/[0.17]"
+                        {/* Blue-marked composer selection row: Agent Selector (Normal vs Coding Agent) + Active Tool Chips */}
+                        <div
+                          data-testid="active-tools-bar"
+                          className="order-0 basis-full flex flex-wrap items-center gap-1.5 px-1 pb-0.5"
+                        >
+                          <div ref={agentPickerRef} className="relative shrink-0">
+                            <button
+                              type="button"
+                              data-testid="composer-agent-selector"
+                              aria-haspopup="menu"
+                              aria-expanded={agentPickerOpen}
+                              onClick={() => setAgentPickerOpen((v) => !v)}
+                              className={`inline-flex items-center gap-2 rounded-full border pl-1.5 pr-2.5 py-1 text-[12.5px] font-medium whitespace-nowrap transition-all duration-150 cursor-pointer touch-manipulation ${
+                                composerAgentMode === "coding_agent"
+                                  ? "border-white/40 bg-white/[0.18] text-white shadow-[0_2px_12px_rgba(255,255,255,0.08)]"
+                                  : "border-white/22 bg-white/[0.1] text-white hover:bg-white/[0.16] hover:border-white/35"
+                              }`}
+                            >
+                              {composerAgentMode === "coding_agent" ? (
+                                <AgentCoreIcon className="h-[18px] w-[18px] shrink-0 grayscale brightness-[1.9] contrast-125" animated={false} />
+                              ) : (
+                                <AerisLogo className="h-[18px] w-[18px] shrink-0 ring-1 ring-white/30" />
+                              )}
+                              <span className="tracking-wide">
+                                {composerAgentMode === "coding_agent"
+                                  ? "Coding Agent"
+                                  : normalIdentityLabel}
+                              </span>
+                              <ChevronDown
+                                className={`h-3.5 w-3.5 text-white/75 transition-transform duration-150 ${
+                                  agentPickerOpen ? "rotate-180" : ""
+                                }`}
+                              />
+                            </button>
+
+                            {agentPickerOpen && (
+                              <div
+                                role="menu"
+                                data-testid="composer-agent-menu"
+                                className="aether-menu-enter absolute bottom-10 left-0 z-40 w-[248px] max-w-[80vw] rounded-2xl border border-white/15 bg-[#12141a]/98 backdrop-blur-xl p-1.5 shadow-[0_18px_48px_rgba(0,0,0,0.85)] space-y-1"
                               >
-                                <ThinkGaugeMenuIcon className="h-4 w-4 text-white shrink-0" />
-                                <span>Thinking</span>
                                 <button
                                   type="button"
-                                  onClick={() => setDeepThinking(false)}
-                                  aria-label="Turn off Deep Thinking"
-                                  className="ml-0.5 flex h-[18px] w-[18px] items-center justify-center rounded-full bg-white/10 text-white/90 hover:bg-white/25 hover:text-white transition-colors cursor-pointer touch-manipulation"
+                                  role="menuitemradio"
+                                  aria-checked={composerAgentMode === "normal"}
+                                  data-testid="agent-option-normal"
+                                  onClick={() => selectComposerAgentMode("normal")}
+                                  className={`w-full flex items-center justify-between gap-2.5 rounded-xl px-2.5 py-2.5 text-left transition-colors cursor-pointer touch-manipulation ${
+                                    composerAgentMode === "normal"
+                                      ? "bg-white/[0.12] border border-white/25 text-white"
+                                      : "border border-transparent text-neutral-200 hover:bg-white/[0.07]"
+                                  }`}
                                 >
-                                  <X className="h-3 w-3" />
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <AerisLogo className="h-7 w-7 shrink-0 ring-1 ring-white/25" />
+                                    <div className="min-w-0">
+                                      <div className="text-xs font-semibold text-white truncate">
+                                        {normalIdentityLabel} · Normal
+                                      </div>
+                                      <div className="text-[10.5px] text-neutral-400 truncate">
+                                        Chat, live web search &amp; reasoning
+                                      </div>
+                                    </div>
+                                  </div>
+                                  {composerAgentMode === "normal" && (
+                                    <Check className="h-4 w-4 shrink-0 text-white" />
+                                  )}
                                 </button>
-                              </span>
-                            )}
-                            {effectiveWebSearch && (
-                              <span
-                                data-testid="active-tool-web-search"
-                                className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-white/[0.13] pl-2.5 pr-1.5 py-1 text-[13px] font-medium text-white shadow-[0_2px_10px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.16)] whitespace-nowrap shrink-0 transition-colors hover:bg-white/[0.17]"
-                              >
-                                <GlobeMenuIcon className="h-4 w-4 text-white shrink-0" />
-                                <span>Web Search</span>
+
                                 <button
                                   type="button"
-                                  onClick={() => onToggleWebSearch?.(false)}
-                                  aria-label="Turn off Web Search"
-                                  className="ml-0.5 flex h-[18px] w-[18px] items-center justify-center rounded-full bg-white/10 text-white/90 hover:bg-white/25 hover:text-white transition-colors cursor-pointer touch-manipulation"
+                                  role="menuitemradio"
+                                  aria-checked={composerAgentMode === "coding_agent"}
+                                  data-testid="agent-option-coding"
+                                  onClick={() => selectComposerAgentMode("coding_agent")}
+                                  className={`w-full flex items-center justify-between gap-2.5 rounded-xl px-2.5 py-2.5 text-left transition-colors cursor-pointer touch-manipulation ${
+                                    composerAgentMode === "coding_agent"
+                                      ? "bg-white/[0.12] border border-white/25 text-white"
+                                      : "border border-transparent text-neutral-200 hover:bg-white/[0.07]"
+                                  }`}
                                 >
-                                  <X className="h-3 w-3" />
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/20 bg-white/[0.08]">
+                                      <AgentCoreIcon className="h-5 w-5 grayscale brightness-[1.9] contrast-125" animated={false} />
+                                    </span>
+                                    <div className="min-w-0">
+                                      <div className="text-xs font-semibold text-white truncate">
+                                        Coding Agent
+                                      </div>
+                                      <div className="text-[10.5px] text-neutral-400 truncate">
+                                        Open autonomous builder &amp; sandbox
+                                      </div>
+                                    </div>
+                                  </div>
+                                  {composerAgentMode === "coding_agent" && (
+                                    <Check className="h-4 w-4 shrink-0 text-white" />
+                                  )}
                                 </button>
-                              </span>
-                            )}
-                            {imageGenMode && (
-                              <span
-                                data-testid="active-tool-image"
-                                className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-white/[0.13] pl-2.5 pr-1.5 py-1 text-[13px] font-medium text-white shadow-[0_2px_10px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.16)] whitespace-nowrap shrink-0 transition-colors hover:bg-white/[0.17]"
-                              >
-                                <GenerateImageMenuIcon className="h-4 w-4 text-white shrink-0" />
-                                <span>Image</span>
-                                <button
-                                  type="button"
-                                  onClick={() => setImageGenMode(false)}
-                                  aria-label="Turn off Image Generation mode"
-                                  className="ml-0.5 flex h-[18px] w-[18px] items-center justify-center rounded-full bg-white/10 text-white/90 hover:bg-white/25 hover:text-white transition-colors cursor-pointer touch-manipulation"
-                                >
-                                  <X className="h-3 w-3" />
-                                </button>
-                              </span>
+                              </div>
                             )}
                           </div>
-                        )}
+
+                          {composerAgentMode === "coding_agent" && (
+                            <button
+                              type="button"
+                              data-testid="open-coding-agent-workspace-pill"
+                              onClick={() => setWorkspaceTab("agent")}
+                              className="inline-flex items-center gap-1 rounded-full border border-white/25 bg-white text-black px-2.5 py-1 text-[11.5px] font-semibold hover:bg-neutral-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                            >
+                              <span>Open Workspace</span>
+                            </button>
+                          )}
+
+                          {hasActiveTool && (
+                            <>
+                              {deepThinking && (
+                                <span
+                                  data-testid="active-tool-thinking"
+                                  className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-white/[0.13] pl-2.5 pr-1.5 py-1 text-[12.5px] font-medium text-white shadow-[0_2px_10px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.16)] whitespace-nowrap shrink-0 transition-colors hover:bg-white/[0.17]"
+                                >
+                                  <ThinkGaugeMenuIcon className="h-3.5 w-3.5 text-white shrink-0" />
+                                  <span>Thinking</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setDeepThinking(false)}
+                                    aria-label="Turn off Deep Thinking"
+                                    className="ml-0.5 flex h-[18px] w-[18px] items-center justify-center rounded-full bg-white/10 text-white/90 hover:bg-white/25 hover:text-white transition-colors cursor-pointer touch-manipulation"
+                                  >
+                                    <X className="h-3 w-3" />
+                                  </button>
+                                </span>
+                              )}
+                              {effectiveWebSearch && (
+                                <span
+                                  data-testid="active-tool-web-search"
+                                  className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-white/[0.13] pl-2.5 pr-1.5 py-1 text-[12.5px] font-medium text-white shadow-[0_2px_10px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.16)] whitespace-nowrap shrink-0 transition-colors hover:bg-white/[0.17]"
+                                >
+                                  <GlobeMenuIcon className="h-3.5 w-3.5 text-white shrink-0" />
+                                  <span>Web Search</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => onToggleWebSearch?.(false)}
+                                    aria-label="Turn off Web Search"
+                                    className="ml-0.5 flex h-[18px] w-[18px] items-center justify-center rounded-full bg-white/10 text-white/90 hover:bg-white/25 hover:text-white transition-colors cursor-pointer touch-manipulation"
+                                  >
+                                    <X className="h-3 w-3" />
+                                  </button>
+                                </span>
+                              )}
+                              {imageGenMode && (
+                                <span
+                                  data-testid="active-tool-image"
+                                  className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-white/[0.13] pl-2.5 pr-1.5 py-1 text-[12.5px] font-medium text-white shadow-[0_2px_10px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.16)] whitespace-nowrap shrink-0 transition-colors hover:bg-white/[0.17]"
+                                >
+                                  <GenerateImageMenuIcon className="h-3.5 w-3.5 text-white shrink-0" />
+                                  <span>Image</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setImageGenMode(false)}
+                                    aria-label="Turn off Image Generation mode"
+                                    className="ml-0.5 flex h-[18px] w-[18px] items-center justify-center rounded-full bg-white/10 text-white/90 hover:bg-white/25 hover:text-white transition-colors cursor-pointer touch-manipulation"
+                                  >
+                                    <X className="h-3 w-3" />
+                                  </button>
+                                </span>
+                              )}
+                            </>
+                          )}
+                        </div>
 
                         {/* Subtle top fade mask when scrolling inside a long message */}
                         {composerScrolledTop && useStacked && (
@@ -3771,10 +4150,10 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => setPlusSubmenu("root")}
-                                    className="flex w-full min-h-[42px] items-center gap-2.5 rounded-[14px] px-2.5 py-1.5 text-[13px] font-medium text-sky-200/90 hover:bg-white/10 hover:text-white transition-colors cursor-pointer touch-manipulation"
+                                    aria-label="Back to menu"
+                                    className="flex w-full min-h-[42px] items-center gap-2.5 rounded-[14px] px-2.5 py-1.5 text-[13px] font-medium text-white hover:bg-white/10 transition-colors cursor-pointer touch-manipulation"
                                   >
-                                    <ArrowLeft className="h-4 w-4 shrink-0" />
-                                    <span>Back</span>
+                                    <ArrowLeft className="h-4 w-4 shrink-0 text-white" />
                                   </button>
                                   {(
                                     [
@@ -3925,15 +4304,12 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                                 type="button"
                                 data-testid="plus-creation-studio-btn"
                                 onClick={() => setPlusSubmenu("creation-studio")}
-                                className="flex w-full min-h-[48px] sm:min-h-[50px] items-center justify-between gap-2 rounded-[15px] px-2.5 py-1.5 text-[14.5px] font-medium text-white hover:bg-white/10 active:bg-white/15 transition-colors cursor-pointer touch-manipulation"
+                                className="flex w-full min-h-[48px] sm:min-h-[50px] items-center gap-3 rounded-[15px] px-2.5 py-1.5 text-[14.5px] font-medium text-white hover:bg-white/10 active:bg-white/15 transition-colors cursor-pointer touch-manipulation"
                               >
-                                <span className="flex min-w-0 items-center gap-3">
-                                  <span className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full bg-[#242a38]">
-                                    <Sparkles className="h-[19px] w-[19px] text-sky-300" />
-                                  </span>
-                                  <span className="truncate">Creation Studio</span>
+                                <span className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full bg-[#35353a]">
+                                  <Sparkles className="h-[19px] w-[19px] text-white" />
                                 </span>
-                                <ChevronRight className="h-4 w-4 text-neutral-400 shrink-0 mr-1" />
+                                <span className="truncate">Creation Studio</span>
                               </button>
 
                               <button
@@ -3946,8 +4322,8 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                                 }}
                                 className="flex w-full min-h-[48px] sm:min-h-[50px] items-center gap-3 rounded-[15px] px-2.5 py-1.5 text-[14.5px] font-medium text-white hover:bg-white/10 active:bg-white/15 transition-colors cursor-pointer touch-manipulation"
                               >
-                                <span className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full bg-[#242a38]">
-                                  <Boxes className="h-[19px] w-[19px] text-sky-300" />
+                                <span className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full bg-[#35353a]">
+                                  <Boxes className="h-[19px] w-[19px] text-white" />
                                 </span>
                                 <span className="truncate">3D Creation</span>
                               </button>
@@ -3960,17 +4336,12 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                                   setPlusOpen(false);
                                   setWorkspaceTab("agent");
                                 }}
-                                className="flex w-full min-h-[48px] sm:min-h-[50px] items-center justify-between gap-2 rounded-[15px] px-2.5 py-1.5 text-[14.5px] font-medium text-sky-50 hover:bg-sky-500/15 active:bg-sky-500/20 transition-colors cursor-pointer touch-manipulation"
+                                className="flex w-full min-h-[48px] sm:min-h-[50px] items-center gap-3 rounded-[15px] px-2.5 py-1.5 text-[14.5px] font-medium text-white hover:bg-white/10 active:bg-white/15 transition-colors cursor-pointer touch-manipulation"
                               >
-                                <span className="flex min-w-0 items-center gap-3">
-                                  <span className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full bg-[#061d3a] ring-1 ring-sky-400/35">
-                                    <AgentCoreIcon className="h-[24px] w-[24px]" animated={false} />
-                                  </span>
-                                  <span className="truncate">Coding Agent</span>
+                                <span className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full bg-[#35353a]">
+                                  <AgentCoreIcon className="h-[24px] w-[24px] grayscale brightness-[1.9] contrast-125" animated={false} />
                                 </span>
-                                <span className="shrink-0 pr-1 text-[10.5px] font-medium text-sky-300/90">
-                                  Agent
-                                </span>
+                                <span className="truncate">Coding Agent</span>
                               </button>
 
                               <button
@@ -4318,23 +4689,25 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                     <span>{targetConv.locked ? "Unlock chat" : "Lock chat"}</span>
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (targetConv.locked) {
-                        setChatContextMenu((prev) =>
-                          prev ? { ...prev, lockedNotice: true } : null
-                        );
-                        return;
-                      }
-                      onDeleteConversation(targetConv.id);
-                      setChatContextMenu(null);
-                    }}
-                    className="flex w-full items-center gap-3.5 rounded-2xl px-3.5 py-2.5 text-left font-medium text-rose-500 hover:bg-rose-500/15 transition-colors cursor-pointer"
-                  >
-                    <Trash2 className="h-4 w-4 text-rose-500 shrink-0" />
-                    <span>Delete</span>
-                  </button>
+                  {targetConv.id !== PERMANENT_CMD_ID && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (targetConv.locked) {
+                          setChatContextMenu((prev) =>
+                            prev ? { ...prev, lockedNotice: true } : null
+                          );
+                          return;
+                        }
+                        onDeleteConversation(targetConv.id);
+                        setChatContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-3.5 rounded-2xl px-3.5 py-2.5 text-left font-medium text-neutral-200 hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="h-4 w-4 text-neutral-300 shrink-0" />
+                      <span>Delete</span>
+                    </button>
+                  )}
 
                   {chatContextMenu.lockedNotice && (
                     <div className="mt-1 rounded-xl border border-amber-500/35 bg-amber-950/35 px-3 py-2 text-[11px] text-amber-200">
@@ -4405,7 +4778,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                       setWorkspaceTab("projects");
                       setSidebarOpen(false);
                     }}
-                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 font-medium text-sky-300 hover:bg-sky-500/15 cursor-pointer"
+                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 font-medium text-white hover:bg-sky-500/15 cursor-pointer"
                   >
                     <FolderPlus className="h-3.5 w-3.5" />
                     <span>Create / Manage Projects</span>

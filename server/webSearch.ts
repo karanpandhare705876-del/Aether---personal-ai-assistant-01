@@ -4,6 +4,7 @@ import net from "node:net";
 import path from "node:path";
 import { getDecryptedSecret, getIntegrationRecord } from "./integrationsVault.ts";
 import { getServerOperatingMode } from "./modelRouter.ts";
+import { getAiClient, getGeminiApiKey } from "./gemini.ts";
 
 export type SearchSourceName =
   | "Wikipedia"
@@ -22,6 +23,7 @@ export type SearchSourceName =
   | "Tavily"
   | "Brave"
   | "Google Search"
+  | "Gemini Google Search"
   | "Web";
 
 export interface WebSearchResult {
@@ -290,8 +292,51 @@ export function detectQueryLanguage(
   return "en";
 }
 
+export function normalizeSearchQuery(rawQuery: string): string {
+  let q = rawQuery.trim().replace(/\s+/g, " ");
+  if (!q) return "";
+  // Strip explicit "search on web" framing so search engines receive the real topic
+  q = q
+    .replace(
+      /\b(web\s+par\s+search\s+karo|google\s+par\s+search\s+karo|search\s+on\s+the\s+web|search\s+on\s+web|web\s+search\s+karo|search\s+karo|online\s+search\s+karo)\b/gi,
+      " "
+    )
+    .replace(/\b(kya|kay|kye)\s+(he|hai|hain|hota|hoti|hote)\b/gi, "kya hai")
+    .replace(/\b(kon|kaun)\s+(he|hai|hain)\b/gi, "who is")
+    .replace(/\b(kese|kaise)\s+(he|hai|hain)\b/gi, "how")
+    .replace(/\bkonsa\b/gi, "kaunsa")
+    .replace(/\bkyu\b/gi, "kyon")
+    .replace(/\s+/g, " ")
+    .replace(/^[,\s:;!?-]+|[,\s:;!?-]+$/g, "")
+    .trim();
+  // Convert trailing "X kya hai" into crisp "what is X" for global English reference engines
+  const kyaHaiMatch = q.match(/^(.{2,80}?)\s+kya\s+hai$/i);
+  if (kyaHaiMatch && kyaHaiMatch[1]) {
+    return `what is ${kyaHaiMatch[1].trim()}`;
+  }
+  return q;
+}
+
+export function isSimpleDefinitionQuery(rawQuery: string): boolean {
+  const norm = normalizeSearchQuery(rawQuery).toLowerCase();
+  if (!norm) return false;
+  if (
+    /\b(github|repo|package|npm|pip|pypi|docs|documentation|api|sdk|tutorial|vs|versus|compare|comparison|best|top|latest|news|2025|2026|price|pricing|paper|arxiv|study|benchmark|cve|error|bug|install)\b/.test(
+      norm
+    )
+  ) {
+    return false;
+  }
+  return (
+    /^(what is|what are|define|definition of|meaning of|explain|who is|tell me about)\s+[a-z0-9\u0900-\u097F\s-]{2,60}$/i.test(
+      norm
+    ) ||
+    /\b(kya hai|kay he|kya hota hai|matlab kya|ka matlab)\b/i.test(rawQuery)
+  );
+}
+
 export function classifySearchIntent(query: string): SearchIntent {
-  const lower = query.toLowerCase();
+  const lower = normalizeSearchQuery(query).toLowerCase();
   if (
     /\b(arxiv|paper|research|study|journal|theorem|benchmark|citation|academic|phd|doi)\b/.test(
       lower
@@ -312,6 +357,9 @@ export function classifySearchIntent(query: string): SearchIntent {
     )
   ) {
     return "cybersecurity";
+  }
+  if (isSimpleDefinitionQuery(query)) {
+    return "general";
   }
   if (
     /\b(ai|llm|model|chatbot|copilot|agent|voice ai|image generator|gemini|openai|claude|ollama)\b/.test(
@@ -388,10 +436,10 @@ export function decomposeSearchQueries(
   rawQuery: string,
   intent?: SearchIntent
 ): string[] {
-  const cleaned = rawQuery.trim().replace(/\s+/g, " ");
+  const cleaned = normalizeSearchQuery(rawQuery) || rawQuery.trim().replace(/\s+/g, " ");
   if (!cleaned) return [];
 
-  const resolvedIntent = intent ?? classifySearchIntent(cleaned);
+  const resolvedIntent = intent ?? classifySearchIntent(rawQuery);
   const queries: string[] = [cleaned];
   const seen = new Set<string>([cleaned.toLowerCase()]);
 
@@ -460,13 +508,19 @@ export function decomposeSearchQueries(
       .replace(/[?!.]+$/, "")
       .trim();
 
-    if (coreTerms && coreTerms.split(/\s+/).length >= 2) {
-      if (isComparisonOrRecommendationQuery(cleaned)) {
+    if (coreTerms && coreTerms.split(/\s+/).length >= 1) {
+      if (isSimpleDefinitionQuery(rawQuery)) {
+        pushUnique(coreTerms);
+        if (coreTerms.split(/\s+/).length <= 3) {
+          pushUnique(`${coreTerms} overview definition`);
+        }
+      } else if (isComparisonOrRecommendationQuery(cleaned)) {
         pushUnique(`${coreTerms} comparison pros cons pricing`);
       } else if (
-        resolvedIntent === "software" ||
-        resolvedIntent === "code_repo" ||
-        resolvedIntent === "ai_tool"
+        coreTerms.split(/\s+/).length >= 2 &&
+        (resolvedIntent === "software" ||
+          resolvedIntent === "code_repo" ||
+          resolvedIntent === "ai_tool")
       ) {
         pushUnique(`${coreTerms} official docs github`);
       } else if (resolvedIntent === "news" || isFreshSearchRequested(cleaned)) {
@@ -1864,6 +1918,194 @@ export async function searchGoogleCustomSearch(
   return results;
 }
 
+/**
+ * Real-time Google Search Grounding via Gemini Interactions API (`{ type: "google_search" }`).
+ * Only runs when GEMINI_API_KEY is configured server-side; returns [] honestly otherwise.
+ */
+export async function searchGeminiGoogleGrounding(
+  query: string,
+  options?: { signal?: AbortSignal }
+): Promise<WebSearchResult[]> {
+  if (isProviderInCooldown("gemini-google-search")) return [];
+  if (!getGeminiApiKey()) return [];
+  const geminiRec = getIntegrationRecord("gemini");
+  if (geminiRec && !geminiRec.enabled) return [];
+
+  try {
+    const ai = getAiClient();
+    const interaction = await ai.interactions.create({
+      model: "gemini-helium",
+      input: `Search the web and provide concise, verified, factual key points with accurate dates and figures for: ${query}`,
+      tools: [{ type: "google_search" }],
+      store: false,
+    });
+    if (options?.signal?.aborted) return [];
+
+    const retrievedAt = Date.now();
+    const summaryText = sanitizeUntrustedWebText(interaction.output_text ?? "").trim();
+    const results: WebSearchResult[] = [];
+    const seenUrls = new Set<string>();
+
+    for (const step of interaction.steps ?? []) {
+      if (step.type !== "model_output") continue;
+      for (const block of step.content ?? []) {
+        if (block.type !== "text") continue;
+        for (const ann of block.annotations ?? []) {
+          if (ann.type === "url_citation" && ann.url && /^https?:\/\//i.test(ann.url)) {
+            const cleanUrl = ann.url.split("#")[0];
+            if (seenUrls.has(cleanUrl)) continue;
+            seenUrls.add(cleanUrl);
+            results.push({
+              title: sanitizeUntrustedWebText(ann.title || cleanUrl).slice(0, 140),
+              url: ann.url,
+              snippet: summaryText.slice(0, 280),
+              excerpt: summaryText.slice(0, 600),
+              source: "Gemini Google Search",
+              retrievedAt,
+            });
+          }
+        }
+      }
+    }
+    return results.slice(0, 8);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/429|RESOURCE_EXHAUSTED|quota/i.test(msg)) {
+      markProviderRateLimited("gemini-google-search", 429);
+    }
+    throw new Error(`Gemini Google Search grounding failed: ${msg}`);
+  }
+}
+
+export interface GoogleServiceCatalogEntry {
+  id: string;
+  name: string;
+  category: "search" | "knowledge" | "maps" | "workspace" | "trends" | "translate";
+  pricingTier: "free_tier_with_limits" | "paid_quota" | "oauth_free" | "no_official_public_api";
+  configured: boolean;
+  availableInApp: boolean;
+  requirement: string;
+  envVars: string[];
+  quotaNote: string;
+  statusLabel: string;
+  docsUrl?: string;
+}
+
+/**
+ * Honest live status & availability catalog of Google services evaluated for AETHER.
+ * Never claims an unconfigured or unofficial service is active.
+ */
+export function getGoogleServicesCatalog(): GoogleServiceCatalogEntry[] {
+  const hasGemini = Boolean(getGeminiApiKey());
+  const cseSecret = getDecryptedSecret("google_search");
+  const hasCse = Boolean(
+    (cseSecret?.apiKey?.trim() || process.env.GOOGLE_SEARCH_API_KEY?.trim()) &&
+      (cseSecret?.apiSecret?.trim() || process.env.GOOGLE_SEARCH_CX?.trim())
+  );
+  const hasKg = Boolean(process.env.GOOGLE_KNOWLEDGE_GRAPH_API_KEY?.trim());
+  const hasMaps = Boolean(process.env.GOOGLE_MAPS_API_KEY?.trim());
+  const hasTranslate = Boolean(process.env.GOOGLE_TRANSLATE_API_KEY?.trim());
+  const calRec = getIntegrationRecord("google_calendar");
+  const gmailRec = getIntegrationRecord("gmail_api");
+  const hasWorkspace = Boolean(calRec?.connected || gmailRec?.connected);
+
+  return [
+    {
+      id: "gemini_google_search_grounding",
+      name: "Gemini Google Search Grounding",
+      category: "search",
+      pricingTier: "free_tier_with_limits",
+      configured: hasGemini,
+      availableInApp: true,
+      requirement: "Server-side GEMINI_API_KEY (automatically used by Live Web Search when present).",
+      envVars: ["GEMINI_API_KEY"],
+      quotaNote: "Free tier available with strict rate/grounding quotas; higher limits require billing.",
+      statusLabel: hasGemini ? "Active (Server Key Set)" : "Not Configured (Missing GEMINI_API_KEY)",
+      docsUrl: "https://ai.google.dev/gemini-api/docs/grounding",
+    },
+    {
+      id: "google_custom_search",
+      name: "Google Custom Search JSON API",
+      category: "search",
+      pricingTier: "paid_quota",
+      configured: hasCse,
+      availableInApp: true,
+      requirement: "GOOGLE_SEARCH_API_KEY + Programmable Search Engine ID (GOOGLE_SEARCH_CX).",
+      envVars: ["GOOGLE_SEARCH_API_KEY", "GOOGLE_SEARCH_CX"],
+      quotaNote: "100 queries/day free; $5 per 1,000 additional queries (max 10,000/day).",
+      statusLabel: hasCse ? "Configured" : "Not Configured (API Key + CX Required)",
+      docsUrl: "https://developers.google.com/custom-search/v1/overview",
+    },
+    {
+      id: "google_knowledge_graph",
+      name: "Google Knowledge Graph Search API",
+      category: "knowledge",
+      pricingTier: "free_tier_with_limits",
+      configured: hasKg,
+      availableInApp: false,
+      requirement: "GOOGLE_KNOWLEDGE_GRAPH_API_KEY from Google Cloud Console.",
+      envVars: ["GOOGLE_KNOWLEDGE_GRAPH_API_KEY"],
+      quotaNote: "Generous free quota (subject to Google Cloud project limits). Not yet connected.",
+      statusLabel: hasKg ? "Key Detected (Adapter Pending)" : "Not Configured",
+      docsUrl: "https://developers.google.com/knowledge-graph",
+    },
+    {
+      id: "google_maps_grounding",
+      name: "Google Maps & Places Platform",
+      category: "maps",
+      pricingTier: "paid_quota",
+      configured: hasMaps || hasGemini,
+      availableInApp: false,
+      requirement: "GOOGLE_MAPS_API_KEY (or Gemini Maps Grounding tool with billing enabled).",
+      envVars: ["GOOGLE_MAPS_API_KEY"],
+      quotaNote: "Requires billing-enabled Cloud project with monthly free usage cap per SKU.",
+      statusLabel: hasMaps
+        ? "Key Detected (Maps UI Not Enabled)"
+        : "Optional · Billing/Key Required",
+      docsUrl: "https://developers.google.com/maps/documentation",
+    },
+    {
+      id: "google_translate",
+      name: "Google Cloud Translation API",
+      category: "translate",
+      pricingTier: "paid_quota",
+      configured: hasTranslate,
+      availableInApp: false,
+      requirement: "GOOGLE_TRANSLATE_API_KEY (Cloud Translation Basic/Advanced).",
+      envVars: ["GOOGLE_TRANSLATE_API_KEY"],
+      quotaNote: "First 500,000 chars/month free on billing-enabled Cloud project.",
+      statusLabel: hasTranslate ? "Key Detected (Adapter Pending)" : "Optional · Not Configured",
+      docsUrl: "https://cloud.google.com/translate/docs",
+    },
+    {
+      id: "google_workspace",
+      name: "Google Workspace (Gmail, Calendar, Drive)",
+      category: "workspace",
+      pricingTier: "oauth_free",
+      configured: hasWorkspace,
+      availableInApp: true,
+      requirement: "Google OAuth 2.0 client consent inside Plugins & APIs → Google Workspace.",
+      envVars: [],
+      quotaNote: "Free with user OAuth consent; subject to Google Workspace API rate limits.",
+      statusLabel: hasWorkspace ? "Connected via Vault" : "Not Connected (OAuth Required)",
+      docsUrl: "https://developers.google.com/workspace",
+    },
+    {
+      id: "google_trends",
+      name: "Google Trends",
+      category: "trends",
+      pricingTier: "no_official_public_api",
+      configured: false,
+      availableInApp: false,
+      requirement: "No official general-availability public REST API (alpha/waitlist only).",
+      envVars: [],
+      quotaNote: "Skipped intentionally to avoid brittle unofficial scraping.",
+      statusLabel: "Unavailable (No Official Public API)",
+      docsUrl: "https://trends.google.com/trends/",
+    },
+  ];
+}
+
 export function scoreSourceReliability(
   url: string,
   source: SearchSourceName
@@ -1922,6 +2164,13 @@ export function scoreSourceReliability(
       reason: "Engineering repository, package registry, or technical Q&A source",
     };
   }
+  if (source === "Gemini Google Search") {
+    return {
+      score: 86,
+      tier: "Technical / Verified",
+      reason: "Google Search grounded citation returned via Gemini Interactions API",
+    };
+  }
   if (source === "Google Search") {
     return {
       score: 80,
@@ -1969,6 +2218,150 @@ function computeFreshnessScore(publishedAt?: string): number {
   return 40;
 }
 
+export interface NumericSourceFinding {
+  unit: string;
+  label: string;
+  count: number;
+  min: number;
+  max: number;
+  mean: number;
+  median: number;
+  spread: number;
+  percentDifference: number;
+  values: Array<{ value: number; raw: string; sourceTitle: string; url: string }>;
+  hasDisagreement: boolean;
+  uncertaintyNote: string;
+}
+
+export interface NumericAnalysisSummary {
+  groups: NumericSourceFinding[];
+  highlights: string[];
+}
+
+function normalizeNumericValue(rawNum: string): number {
+  const cleaned = rawNum.replace(/,/g, "").trim();
+  return Number(cleaned);
+}
+
+/**
+ * Extract comparable currency prices, percentages, and key spec units across multiple
+ * web sources and compute exact deterministic statistics (min, max, mean, median, spread, % diff).
+ */
+export function analyzeNumericFindingsFromSources(
+  results: WebSearchResult[]
+): NumericAnalysisSummary {
+  const buckets = new Map<
+    string,
+    { label: string; values: Array<{ value: number; raw: string; sourceTitle: string; url: string }> }
+  >();
+
+  const addSample = (
+    unitKey: string,
+    label: string,
+    raw: string,
+    num: number,
+    sourceTitle: string,
+    url: string
+  ) => {
+    if (!Number.isFinite(num) || num <= 0) return;
+    // Skip obvious calendar years when captured accidentally
+    if (unitKey === "%" && num > 1000) return;
+    let bucket = buckets.get(unitKey);
+    if (!bucket) {
+      bucket = { label, values: [] };
+      buckets.set(unitKey, bucket);
+    }
+    // Keep at most one distinct reading per source per value to avoid double counting snippet + excerpt
+    if (
+      bucket.values.some(
+        (v) => v.sourceTitle === sourceTitle && Math.abs(v.value - num) < 1e-6
+      )
+    ) {
+      return;
+    }
+    bucket.values.push({ value: num, raw: raw.trim(), sourceTitle, url });
+  };
+
+  for (const r of results.slice(0, 8)) {
+    const text = `${r.title} ${r.snippet ?? ""} ${r.excerpt ?? ""}`.slice(0, 1400);
+
+    for (const m of text.matchAll(/(?:₹|Rs\.?\s*|INR\s*)([\d,]+(?:\.\d+)?)/gi)) {
+      addSample("INR", "INR (₹)", m[0], normalizeNumericValue(m[1]), r.title, r.url);
+    }
+    for (const m of text.matchAll(/(?:\$|USD\s*)([\d,]+(?:\.\d+)?)/gi)) {
+      addSample("USD", "USD ($)", m[0], normalizeNumericValue(m[1]), r.title, r.url);
+    }
+    for (const m of text.matchAll(/(?:€|EUR\s*)([\d,]+(?:\.\d+)?)/gi)) {
+      addSample("EUR", "EUR (€)", m[0], normalizeNumericValue(m[1]), r.title, r.url);
+    }
+    for (const m of text.matchAll(/\b(\d+(?:\.\d+)?)\s*%/g)) {
+      addSample("%", "Percentage (%)", m[0], normalizeNumericValue(m[1]), r.title, r.url);
+    }
+    for (const m of text.matchAll(/\b(\d+(?:\.\d+)?)\s*(GB|TB|mAh|Hz|W|km|kg)\b/gi)) {
+      const unit = m[2].toUpperCase() === "MAH" ? "mAh" : m[2].toUpperCase() === "HZ" ? "Hz" : m[2].toUpperCase() === "KM" ? "km" : m[2].toUpperCase() === "KG" ? "kg" : m[2].toUpperCase();
+      addSample(unit, `Spec (${unit})`, m[0], normalizeNumericValue(m[1]), r.title, r.url);
+    }
+  }
+
+  const groups: NumericSourceFinding[] = [];
+  const highlights: string[] = [];
+
+  for (const [unit, bucket] of buckets.entries()) {
+    const distinctSources = new Set(bucket.values.map((v) => v.sourceTitle));
+    if (bucket.values.length < 2 || distinctSources.size < 2) continue;
+    const sortedVals = bucket.values.map((v) => v.value).sort((a, b) => a - b);
+    const min = sortedVals[0];
+    const max = sortedVals[sortedVals.length - 1];
+    const mean = sortedVals.reduce((acc, v) => acc + v, 0) / sortedVals.length;
+    const mid = Math.floor(sortedVals.length / 2);
+    const median =
+      sortedVals.length % 2 === 0
+        ? (sortedVals[mid - 1] + sortedVals[mid]) / 2
+        : sortedVals[mid];
+    const spread = max - min;
+    const percentDifference = min > 0 ? (spread / min) * 100 : 0;
+    const hasDisagreement = spread > 0 && percentDifference >= 5;
+    const uncertaintyNote =
+      distinctSources.size < 3
+        ? "Small sample across 2 sources — treat average/range as indicative, not final market consensus."
+        : hasDisagreement
+        ? "Noticeable variance across sources — verify variant, region, or date before deciding."
+        : "Figures align closely across retrieved sources.";
+
+    const fmt = (n: number) =>
+      unit === "INR" || unit === "USD" || unit === "EUR"
+        ? Number(n.toFixed(2)).toLocaleString("en-IN")
+        : String(Number(n.toFixed(2)));
+
+    groups.push({
+      unit,
+      label: bucket.label,
+      count: bucket.values.length,
+      min: Number(min.toFixed(4)),
+      max: Number(max.toFixed(4)),
+      mean: Number(mean.toFixed(4)),
+      median: Number(median.toFixed(4)),
+      spread: Number(spread.toFixed(4)),
+      percentDifference: Number(percentDifference.toFixed(2)),
+      values: bucket.values.slice(0, 6),
+      hasDisagreement,
+      uncertaintyNote,
+    });
+
+    if (spread > 0) {
+      highlights.push(
+        `${bucket.label}: range ${fmt(min)}–${fmt(max)} (avg ${fmt(mean)}, median ${fmt(median)}, diff ${Number(percentDifference.toFixed(1))}%) across ${distinctSources.size} sources.`
+      );
+    } else {
+      highlights.push(
+        `${bucket.label}: consistent value ${fmt(min)} across ${distinctSources.size} sources.`
+      );
+    }
+  }
+
+  return { groups, highlights };
+}
+
 export function detectSourceConflicts(results: WebSearchResult[]): string[] {
   const notes: string[] = [];
   const yearMentions = new Map<string, number>();
@@ -2006,6 +2399,19 @@ export function detectSourceConflicts(results: WebSearchResult[]): string[] {
     ) {
       positiveSignals++;
     }
+  }
+
+  // Detect actual numeric disagreements across comparable units/currencies
+  const numericSummary = analyzeNumericFindingsFromSources(results);
+  for (const grp of numericSummary.groups) {
+    if (!grp.hasDisagreement) continue;
+    const samplePairs = grp.values
+      .slice(0, 3)
+      .map((v) => `${v.raw} (${v.sourceTitle})`)
+      .join(" vs ");
+    notes.push(
+      `Numeric discrepancy in ${grp.label}: ${samplePairs} (spread ${grp.spread}, ${grp.percentDifference}% difference).`
+    );
   }
 
   if (yearMentions.size >= 3) {
@@ -2184,6 +2590,11 @@ const QUERY_STOPWORDS = new Set([
   "guide",
   "tutorial",
   "hai",
+  "hain",
+  "he",
+  "kay",
+  "kye",
+  "kese",
   "kaun",
   "konsa",
   "kaunsa",
@@ -2705,9 +3116,10 @@ export async function performLiveWebSearch(
       ? { signal: signalOrOptions }
       : (signalOrOptions ?? {});
 
-  const query = rawQuery.trim();
-  const intent = classifySearchIntent(query);
-  const language = detectQueryLanguage(query);
+  const query = normalizeSearchQuery(rawQuery) || rawQuery.trim();
+  const isDefinition = isSimpleDefinitionQuery(rawQuery);
+  const intent = classifySearchIntent(rawQuery);
+  const language = detectQueryLanguage(rawQuery);
   const freshRequested = opts.bypassCache || isFreshSearchRequested(query);
 
   if (opts.forceOffline || getServerOperatingMode() === "offline") {
@@ -2776,8 +3188,15 @@ export async function performLiveWebSearch(
     tasks.push({ provider, subQuery, promise });
   };
 
-  // Run primary query across official Google Custom Search + broad independent engines simultaneously
+  // Run real-time Gemini Google Search Grounding (when GEMINI_API_KEY is configured) + Custom Search + broad independent engines
   const googleStart = (pageNum - 1) * 8 + 1;
+  if (getGeminiApiKey()) {
+    addTask(
+      "Gemini Google Search",
+      primaryQuery,
+      searchGeminiGoogleGrounding(rawQuery.trim(), { signal: opts.signal })
+    );
+  }
   addTask(
     "Google Search",
     primaryQuery,
@@ -2799,22 +3218,31 @@ export async function performLiveWebSearch(
     primaryQuery,
     searchDuckDuckGoHtml(primaryQuery, opts.signal)
   );
+  const cleanEntityQuery =
+    primaryQuery
+      .replace(
+        /^(what\s+is|what\s+are|who\s+is|define|definition\s+of|meaning\s+of|explain|tell\s+me\s+about)\s+(an?\s+|the\s+)?/i,
+        ""
+      )
+      .replace(/[?!.,]+$/g, "")
+      .trim() || primaryQuery;
+
   addTask(
     "DuckDuckGo Instant",
-    primaryQuery,
-    searchDuckDuckGoInstant(primaryQuery, opts.signal)
+    cleanEntityQuery,
+    searchDuckDuckGoInstant(cleanEntityQuery, opts.signal)
   );
   addTask(
     "Wikipedia (EN)",
-    primaryQuery,
-    searchWikipedia(primaryQuery, "en", opts.signal)
+    cleanEntityQuery,
+    searchWikipedia(cleanEntityQuery, "en", opts.signal)
   );
 
   if (language === "hi" || language === "multilingual") {
     addTask(
       "Wikipedia (HI)",
-      primaryQuery,
-      searchWikipedia(primaryQuery, "hi", opts.signal)
+      cleanEntityQuery,
+      searchWikipedia(cleanEntityQuery, "hi", opts.signal)
     );
   }
 
@@ -2832,63 +3260,66 @@ export async function performLiveWebSearch(
     );
   }
 
-  if (
-    intent === "software" ||
-    intent === "code_repo" ||
-    intent === "ai_tool" ||
-    intent === "tutorial" ||
-    intent === "cybersecurity"
-  ) {
-    addTask(
-      "GitHub",
-      primaryQuery,
-      searchGitHubRepos(primaryQuery, opts.signal)
-    );
-    addTask(
-      "Stack Overflow",
-      primaryQuery,
-      searchStackOverflow(primaryQuery, opts.signal)
-    );
-    addTask(
-      "npm Registry",
-      primaryQuery,
-      searchNpmRegistry(primaryQuery, opts.signal)
-    );
+  if (!isDefinition) {
     if (
-      /\b(html|css|js|javascript|typescript|dom|web api|fetch|browser|mdn)\b/i.test(
-        primaryQuery
-      )
+      intent === "software" ||
+      intent === "code_repo" ||
+      intent === "ai_tool" ||
+      intent === "tutorial" ||
+      intent === "cybersecurity"
     ) {
       addTask(
-        "MDN Web Docs",
+        "GitHub",
         primaryQuery,
-        searchMdnDocs(primaryQuery, opts.signal)
+        searchGitHubRepos(primaryQuery, opts.signal)
+      );
+      addTask(
+        "Stack Overflow",
+        primaryQuery,
+        searchStackOverflow(primaryQuery, opts.signal)
+      );
+      addTask(
+        "npm Registry",
+        primaryQuery,
+        searchNpmRegistry(primaryQuery, opts.signal)
+      );
+      if (
+        /\b(html|css|js|javascript|typescript|dom|web api|fetch|browser|mdn)\b/i.test(
+          primaryQuery
+        )
+      ) {
+        addTask(
+          "MDN Web Docs",
+          primaryQuery,
+          searchMdnDocs(primaryQuery, opts.signal)
+        );
+      }
+      if (intent === "code_repo" || /\b(python|pip)\b/i.test(primaryQuery)) {
+        addTask("PyPI", primaryQuery, searchPyPiPackage(primaryQuery, opts.signal));
+      }
+    } else {
+      // Still include GitHub for broad technical awareness when not a simple definition question
+      addTask(
+        "GitHub",
+        primaryQuery,
+        searchGitHubRepos(primaryQuery, opts.signal)
       );
     }
-    if (intent === "code_repo" || /\b(python|pip)\b/i.test(primaryQuery)) {
-      addTask("PyPI", primaryQuery, searchPyPiPackage(primaryQuery, opts.signal));
-    }
-  } else {
-    // Still include GitHub & Hacker News for broad technical awareness
+
     addTask(
-      "GitHub",
+      "Hacker News",
       primaryQuery,
-      searchGitHubRepos(primaryQuery, opts.signal)
+      searchHackerNews(primaryQuery, opts.signal)
     );
   }
 
-  addTask(
-    "Hacker News",
-    primaryQuery,
-    searchHackerNews(primaryQuery, opts.signal)
-  );
-
   if (
-    intent === "product" ||
-    intent === "software" ||
-    intent === "gaming" ||
-    intent === "ai_tool" ||
-    isComparisonOrRecommendationQuery(primaryQuery)
+    !isDefinition &&
+    (intent === "product" ||
+      intent === "software" ||
+      intent === "gaming" ||
+      intent === "ai_tool" ||
+      isComparisonOrRecommendationQuery(primaryQuery))
   ) {
     addTask(
       "Reddit",
@@ -2898,10 +3329,11 @@ export async function performLiveWebSearch(
   }
 
   if (
-    intent === "paper" ||
-    intent === "ai_tool" ||
-    intent === "education" ||
-    intent === "general"
+    !isDefinition &&
+    (intent === "paper" ||
+      intent === "ai_tool" ||
+      intent === "education" ||
+      intent === "general")
   ) {
     addTask("arXiv", primaryQuery, searchArxivPapers(primaryQuery, opts.signal));
     addTask(
@@ -3000,11 +3432,11 @@ export async function performLiveWebSearch(
           !/news\.google\.com\/rss\/articles/i.test(r.url) &&
           !/api\.github\.com/i.test(r.url)
       )
-      .slice(0, 2);
+      .slice(0, 4);
 
     if (readTargets.length > 0) {
       const readBudget = new AbortController();
-      const budgetTimer = setTimeout(() => readBudget.abort(), 2200);
+      const budgetTimer = setTimeout(() => readBudget.abort(), 3200);
       const onOuterAbort = () => readBudget.abort();
       opts.signal?.addEventListener("abort", onOuterAbort, { once: true });
       const reads = await Promise.allSettled(

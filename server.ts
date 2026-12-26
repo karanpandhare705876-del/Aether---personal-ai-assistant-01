@@ -12,6 +12,7 @@ import {
   buildStructuredResearchReport,
   clearSearchHistory,
   compareAndRecommendOptions,
+  getGoogleServicesCatalog,
   getSearchHistoryState,
   performLiveWebSearch,
   readPublicWebpage,
@@ -2532,6 +2533,10 @@ async function createApp(): Promise<express.Express> {
   // Plugins & Integrations Secure Vault API
   app.get("/api/integrations", (_req, res) => {
     res.json({ integrations: listIntegrations() });
+  });
+
+  app.get("/api/google-services/status", (_req, res) => {
+    res.json({ ok: true, services: getGoogleServicesCatalog() });
   });
 
   app.get("/api/integrations/portability", (_req, res) => {
