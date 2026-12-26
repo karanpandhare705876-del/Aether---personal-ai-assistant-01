@@ -34,8 +34,12 @@ test("Android Companion Gradle, AGP, Kotlin, SDK, ProGuard, and Release Guard co
   );
   assert.match(manifest, /\$\{usesCleartextTraffic\}/);
   assert.match(manifest, /android\.permission\.BIND_ACCESSIBILITY_SERVICE/);
+  assert.match(manifest, /android\.permission\.BIND_NOTIFICATION_LISTENER_SERVICE/);
   assert.match(manifest, /AetherAccessibilityService/);
+  assert.match(manifest, /AetherNotificationListenerService/);
   assert.match(manifest, /AetherOverlayService/);
+  assert.ok(fs.existsSync(path.join(ANDROID_DIR, "app/src/main/java/ai/aether/companion/AetherBridgeClient.kt")));
+  assert.ok(fs.existsSync(path.join(ANDROID_DIR, "app/src/main/java/ai/aether/companion/AetherNotificationListenerService.kt")));
 
   const proguard = fs.readFileSync(path.join(ANDROID_DIR, "app/proguard-rules.pro"), "utf8");
   assert.match(proguard, /@android\.webkit\.JavascriptInterface/);

@@ -9,6 +9,7 @@ import {
   synthesizeWebSearchAnswer,
   tryAdvancedDeterministicTools,
 } from "./extractiveNlgEngine.ts";
+import { searchDatasetAndKnowledgeFts } from "./knowledgeDatasetSync.ts";
 
 function tryLinearEquation(input: string): string | null {
   const cleaned = input
@@ -320,6 +321,39 @@ export function tryDeterministicLocalUtility(
     }
   }
 
+  // 2b. Deterministic date arithmetic & digital storage conversion
+  const dataSizeMatch = lower.match(/^(\d+(?:\.\d+)?)\s*(b|bytes|kb|mb|gb|tb|kib|mib|gib)\s+(?:to|in|into)\s+(b|bytes|kb|mb|gb|tb|kib|mib|gib)\??$/i);
+  if (dataSizeMatch) {
+    const units: Record<string, number> = {
+      b: 1, bytes: 1, kb: 1000, mb: 1e6, gb: 1e9, tb: 1e12,
+      kib: 1024, mib: 1024 ** 2, gib: 1024 ** 3,
+    };
+    const val = Number(dataSizeMatch[1]);
+    const fromU = dataSizeMatch[2].toLowerCase();
+    const toU = dataSizeMatch[3].toLowerCase();
+    const out = (val * units[fromU]) / units[toU];
+    if (Number.isFinite(out)) {
+      return {
+        kind: "utility",
+        origin: "deterministic_tool",
+        content: `**${val} ${fromU.toUpperCase()}** = **${Number(out.toPrecision(6))} ${toU.toUpperCase()}**`,
+      };
+    }
+  }
+  const daysDiffMatch = lower.match(/days?\s+(?:between|from)\s+(\d{4}-\d{2}-\d{2})\s+(?:and|to)\s+(\d{4}-\d{2}-\d{2})/i);
+  if (daysDiffMatch) {
+    const d1 = Date.parse(daysDiffMatch[1] + "T00:00:00Z");
+    const d2 = Date.parse(daysDiffMatch[2] + "T00:00:00Z");
+    if (Number.isFinite(d1) && Number.isFinite(d2)) {
+      const days = Math.round(Math.abs(d2 - d1) / 86_400_000);
+      return {
+        kind: "utility",
+        origin: "deterministic_tool",
+        content: `Between **${daysDiffMatch[1]}** and **${daysDiffMatch[2]}**: **${days} day${days === 1 ? "" : "s"}** (${Math.round((days / 7) * 10) / 10} weeks).`,
+      };
+    }
+  }
+
   // 3. Live web search TextRank + BM25 synthesis when web results are available
   if (webResults && webResults.length > 0) {
     return {
@@ -419,6 +453,43 @@ export function tryDeterministicLocalUtility(
     memoryContext: options?.memoryContext,
     knowledgeContext: options?.knowledgeContext,
   });
+
+  // 7b. Enrich or replace generic extractive fallback with high-confidence hits from SQLite FTS5 + Fuse.js datasets
+  if (
+    !commReply.usedWeb &&
+    prompt.trim().length >= 4 &&
+    /Extractive Context Synthesis|couldn't find an exact|I don't have enough|Sources: Relevant Personal Knowledge/i.test(
+      commReply.content
+    )
+  ) {
+    try {
+      const fts = searchDatasetAndKnowledgeFts({ query: prompt, limit: 4 });
+      if (fts.ok && fts.hits.length > 0 && fts.hits[0].score >= 0.12) {
+        const top = fts.hits[0];
+        const extras = fts.hits.slice(1, 3);
+        const attr = top.sourceUrl
+          ? `_Source: ${top.datasetId || "local"} (${top.license || "permissive"}) — ${top.sourceUrl}_`
+          : `_Source: ${top.datasetId || "AETHER Local KB"}_`;
+        const lines = [
+          `**${top.title}**`,
+          top.snippet,
+          "",
+          attr,
+          ...(extras.length > 0
+            ? ["", "**Related Offline Facts:**", ...extras.map((h) => `- **${h.title}** — ${h.snippet.slice(0, 140)}`)]
+            : []),
+        ];
+        return {
+          kind: "utility",
+          origin: "knowledge_lesson",
+          content: lines.join("\n"),
+        };
+      }
+    } catch {
+      // Keep original communication reply if DB search unavailable
+    }
+  }
+
   return {
     kind: commReply.usedWeb ? "web" : "utility",
     origin: commReply.replyOrigin,

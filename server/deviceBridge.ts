@@ -11,6 +11,9 @@ export type BridgeActionType =
   | "native_hardware"
   | "clipboard_copy"
   | "browser_task"
+  | "desktop_gui"
+  | "android_automation"
+  | "workflow_webhook"
   | "n8n_webhook";
 
 export type BridgeCommandStatus =
@@ -34,6 +37,9 @@ export interface BridgeDeviceRecord {
   platform?: string;
   capabilities: string[];
   tokenHash: string;
+  tokenExpiresAt?: number;
+  reconnectCount?: number;
+  lastError?: string;
   createdAt: number;
   lastSeenAt: number;
 }
@@ -44,6 +50,9 @@ export interface BridgeDevicePublic {
   type: BridgeDeviceType;
   platform?: string;
   capabilities: string[];
+  tokenExpiresAt?: number;
+  reconnectCount?: number;
+  lastError?: string;
   createdAt: number;
   lastSeenAt: number;
   online: boolean;
@@ -71,6 +80,22 @@ export interface BridgeCommandPayload {
   clipboardText?: string;
   instruction?: string;
   workflowLabel?: string;
+  desktopAction?: string;
+  androidAction?: string;
+  scriptId?: string;
+  steps?: unknown[];
+  x?: number;
+  y?: number;
+  value?: string;
+  provider?: string;
+  eventPayload?: Record<string, unknown>;
+}
+
+export interface BridgeProgressEvent {
+  stage: string;
+  pct: number;
+  note: string;
+  at: number;
 }
 
 export interface BridgeCommandRecord {
@@ -89,6 +114,12 @@ export interface BridgeCommandRecord {
   completedAt?: number;
   resultNote?: string;
   screenSummary?: string;
+  requiresUserAction?: boolean;
+  challengeKind?: string;
+  progressStage?: string;
+  progressPct?: number;
+  progressNote?: string;
+  progressEvents?: BridgeProgressEvent[];
 }
 
 interface BridgeDiskState {
@@ -105,7 +136,53 @@ const VALID_ACTION_TYPES = new Set<BridgeActionType>([
   "native_hardware",
   "clipboard_copy",
   "browser_task",
+  "desktop_gui",
+  "android_automation",
+  "workflow_webhook",
   "n8n_webhook",
+]);
+const ALLOWED_DESKTOP_ACTIONS = new Set<string>([
+  "mouse_move",
+  "mouse_click",
+  "key_type",
+  "key_shortcut",
+  "screen_capture",
+  "active_window",
+  "app_open",
+  "app_switch",
+  "app_close",
+  "clipboard_read",
+  "clipboard_write",
+  "system_volume",
+  "system_brightness",
+  "system_media",
+  "system_lock",
+  "system_sleep",
+  "allowlisted_script",
+  "monitors",
+  "window_manage",
+  "file_manager_open",
+  "device_health",
+  "capabilities",
+]);
+const ALLOWED_ANDROID_ACTIONS = new Set<string>([
+  "inspect_screen",
+  "click_text",
+  "scroll_and_click",
+  "scroll_down",
+  "scroll_up",
+  "swipe",
+  "tap_xy",
+  "type_text",
+  "type_into",
+  "notification_list",
+  "notification_reply",
+  "set_alarm",
+  "set_timer",
+  "add_calendar_event",
+  "settings_open",
+  "multi_step_plan",
+  "device_health",
 ]);
 const ALLOWED_HARDWARE_ACTIONS = new Set<string>([
   "volume:up",
@@ -123,15 +200,48 @@ const ONLINE_WINDOW_MS = 45 * 1000;
 const MAX_COMMANDS_HISTORY = 120;
 const PAIRING_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
-const BRIDGE_HMAC_KEY = (() => {
+const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const keyCacheByDir = new Map<string, Buffer>();
+
+function getBridgeKeyPath(): string {
+  const baseDir = path.resolve(process.env.AETHER_DATA_DIR?.trim() || ".aether-data");
+  return path.join(baseDir, ".bridge-key");
+}
+
+function getBridgeHmacKey(): Buffer {
   const envSecret =
     process.env.AETHER_BRIDGE_SECRET?.trim() ||
     process.env.AETHER_SESSION_SECRET?.trim();
   if (envSecret && envSecret.length >= 16) {
     return crypto.createHash("sha256").update(envSecret).digest();
   }
-  return crypto.randomBytes(32);
-})();
+  const keyPath = getBridgeKeyPath();
+  const cached = keyCacheByDir.get(keyPath);
+  if (cached) return cached;
+
+  try {
+    const dir = path.dirname(keyPath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    if (fs.existsSync(keyPath)) {
+      const hex = fs.readFileSync(keyPath, "utf8").trim();
+      if (/^[0-9a-f]{64}$/i.test(hex)) {
+        const buf = Buffer.from(hex, "hex");
+        keyCacheByDir.set(keyPath, buf);
+        return buf;
+      }
+    }
+    const generated = crypto.randomBytes(32);
+    fs.writeFileSync(keyPath, generated.toString("hex"), { encoding: "utf8", mode: 0o600 });
+    keyCacheByDir.set(keyPath, generated);
+    return generated;
+  } catch {
+    const mem = crypto.randomBytes(32);
+    keyCacheByDir.set(keyPath, mem);
+    return mem;
+  }
+}
 
 function getBridgeFilePath(): string {
   const baseDir = path.resolve(process.env.AETHER_DATA_DIR?.trim() || ".aether-data");
@@ -139,7 +249,13 @@ function getBridgeFilePath(): string {
 }
 
 function hmacHex(value: string): string {
-  return crypto.createHmac("sha256", BRIDGE_HMAC_KEY).update(value).digest("hex");
+  return crypto.createHmac("sha256", getBridgeHmacKey()).update(value).digest("hex");
+}
+
+export function verifyBridgePayloadHmac(rawBody: string, signatureHex?: string): boolean {
+  if (!signatureHex || typeof signatureHex !== "string") return false;
+  const expected = hmacHex(rawBody);
+  return timingSafeHexEqual(expected, signatureHex.trim().toLowerCase());
 }
 
 function timingSafeHexEqual(a: string, b: string): boolean {
@@ -193,6 +309,9 @@ function toPublicDevice(d: BridgeDeviceRecord, now = Date.now()): BridgeDevicePu
     type: d.type,
     platform: d.platform,
     capabilities: d.capabilities,
+    tokenExpiresAt: d.tokenExpiresAt,
+    reconnectCount: d.reconnectCount ?? 0,
+    lastError: d.lastError,
     createdAt: d.createdAt,
     lastSeenAt: d.lastSeenAt,
     online: now - d.lastSeenAt <= ONLINE_WINDOW_MS,
@@ -205,9 +324,9 @@ function isSafeHttpUrl(raw: string, allowLoopback = false): boolean {
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
       return false;
     }
-    const host = parsed.hostname.toLowerCase();
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
     // Always block cloud metadata endpoints
-    if (host === "169.254.169.254" || host === "metadata.google.internal") {
+    if (host === "169.254.169.254" || host === "metadata.google.internal" || host.endsWith(".internal")) {
       return false;
     }
     if (!allowLoopback) {
@@ -215,7 +334,11 @@ function isSafeHttpUrl(raw: string, allowLoopback = false): boolean {
         host === "localhost" ||
         host === "127.0.0.1" ||
         host === "0.0.0.0" ||
-        host === "::1"
+        host === "::1" ||
+        host.startsWith("10.") ||
+        host.startsWith("192.168.") ||
+        host.startsWith("169.254.") ||
+        /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
       ) {
         return false;
       }
@@ -329,6 +452,8 @@ export function registerPairedDevice(input: {
     platform: input.platform ? String(input.platform).trim().slice(0, 40) : undefined,
     capabilities: sanitizeCapabilities(input.capabilities),
     tokenHash: hmacHex(deviceToken),
+    tokenExpiresAt: now + TOKEN_TTL_MS,
+    reconnectCount: 0,
     createdAt: now,
     lastSeenAt: now,
   };
@@ -384,7 +509,15 @@ export function authenticateBridgeDevice(
   if (!device) return null;
 
   const now = Date.now();
+  if (device.tokenExpiresAt && device.tokenExpiresAt < now) {
+    return null;
+  }
+  const wasOffline = now - device.lastSeenAt > ONLINE_WINDOW_MS;
+  if (wasOffline) {
+    device.reconnectCount = (device.reconnectCount ?? 0) + 1;
+  }
   device.lastSeenAt = now;
+  device.tokenExpiresAt = now + TOKEN_TTL_MS;
   writeState(state);
   return toPublicDevice(device, now);
 }
@@ -433,10 +566,88 @@ function sanitizePayload(
       return { ok: false, error: "browser_task targetUrl must use http:// or https://." };
     }
     const instruction = str("instruction", 500);
-    if (!url && !instruction) {
-      return { ok: false, error: "browser_task requires a targetUrl or instruction." };
+    const steps = Array.isArray(p.steps) ? p.steps.slice(0, 20) : undefined;
+    if (!url && !instruction && (!steps || steps.length === 0)) {
+      return { ok: false, error: "browser_task requires a targetUrl, instruction, or steps." };
     }
-    return { ok: true, payload: { targetUrl: url, instruction, workflowLabel: str("workflowLabel", 80) } };
+    return { ok: true, payload: { targetUrl: url, instruction, steps, workflowLabel: str("workflowLabel", 80) } };
+  }
+
+  if (actionType === "desktop_gui") {
+    const desktopAction = str("desktopAction", 40)?.toLowerCase();
+    if (!desktopAction || !ALLOWED_DESKTOP_ACTIONS.has(desktopAction)) {
+      return {
+        ok: false,
+        error: `Unsupported desktopAction. Allowed: ${Array.from(ALLOWED_DESKTOP_ACTIONS).join(", ")}`,
+      };
+    }
+    const scriptId = str("scriptId", 60);
+    if (scriptId && !/^[a-zA-Z0-9._-]+$/.test(scriptId)) {
+      return { ok: false, error: "Invalid scriptId format." };
+    }
+    const xNum = typeof p.x === "number" && Number.isFinite(p.x) ? Math.max(0, Math.min(10000, Math.round(p.x))) : undefined;
+    const yNum = typeof p.y === "number" && Number.isFinite(p.y) ? Math.max(0, Math.min(10000, Math.round(p.y))) : undefined;
+    return {
+      ok: true,
+      payload: {
+        desktopAction,
+        appName: str("appName", 80),
+        value: str("value", 1000),
+        instruction: str("instruction", 500),
+        scriptId,
+        x: xNum,
+        y: yNum,
+        workflowLabel: str("workflowLabel", 80),
+      },
+    };
+  }
+
+  if (actionType === "android_automation") {
+    const androidAction = str("androidAction", 40)?.toLowerCase();
+    if (!androidAction || !ALLOWED_ANDROID_ACTIONS.has(androidAction)) {
+      return {
+        ok: false,
+        error: `Unsupported androidAction. Allowed: ${Array.from(ALLOWED_ANDROID_ACTIONS).join(", ")}`,
+      };
+    }
+    const steps = Array.isArray(p.steps) ? p.steps.slice(0, 15) : undefined;
+    return {
+      ok: true,
+      payload: {
+        androidAction,
+        value: str("value", 1000),
+        recipientName: str("recipientName", 80),
+        messageText: str("messageText", 1000),
+        instruction: str("instruction", 500),
+        packageName:
+          str("packageName", 120) && /^[a-zA-Z0-9._-]+$/.test(str("packageName", 120)!)
+            ? str("packageName", 120)
+            : undefined,
+        steps,
+        workflowLabel: str("workflowLabel", 80),
+      },
+    };
+  }
+
+  if (actionType === "workflow_webhook") {
+    const url = str("targetUrl", 1000);
+    if (!url || !isSafeHttpUrl(url, false)) {
+      return { ok: false, error: "workflow_webhook requires a valid external http(s) URL." };
+    }
+    const provider = str("provider", 32) || "n8n";
+    return {
+      ok: true,
+      payload: {
+        targetUrl: url,
+        provider,
+        instruction: str("instruction", 500),
+        workflowLabel: str("workflowLabel", 80),
+        eventPayload:
+          p.eventPayload && typeof p.eventPayload === "object" && !Array.isArray(p.eventPayload)
+            ? (p.eventPayload as Record<string, unknown>)
+            : undefined,
+      },
+    };
   }
 
   if (actionType === "open_app") {
@@ -625,10 +836,64 @@ export function pollNextBridgeCommand(deviceId: string): BridgeCommandRecord | n
   return next;
 }
 
+interface BridgeLifecycleListeners {
+  onProgress?: (cmd: BridgeCommandRecord, event: BridgeProgressEvent) => void;
+  onComplete?: (cmd: BridgeCommandRecord) => void;
+}
+
+const lifecycleListeners: BridgeLifecycleListeners[] = [];
+
+export function registerBridgeLifecycleListeners(listener: BridgeLifecycleListeners): void {
+  lifecycleListeners.push(listener);
+}
+
+export function updateBridgeCommandProgress(
+  deviceId: string,
+  commandId: string,
+  evt: { stage?: string; pct?: number; note?: string }
+): BridgeCommandRecord | null {
+  const state = readState();
+  const cmd = state.commands.find(
+    (c) => c.id === commandId.trim() && c.deviceId === deviceId
+  );
+  if (!cmd) return null;
+  if (cmd.status === "cancelled" || cmd.status === "completed" || cmd.status === "failed") {
+    return cmd;
+  }
+
+  const now = Date.now();
+  const stage = String(evt.stage || "executing_actions").trim().slice(0, 48);
+  const pct = Math.max(0, Math.min(99, Math.round(Number(evt.pct ?? cmd.progressPct ?? 10))));
+  const note = String(evt.note || "").trim().slice(0, 300);
+  const eventObj: BridgeProgressEvent = { stage, pct, note, at: now };
+
+  cmd.progressStage = stage;
+  cmd.progressPct = pct;
+  cmd.progressNote = note;
+  cmd.progressEvents = [...(cmd.progressEvents || []).slice(-19), eventObj];
+  cmd.updatedAt = now;
+  writeState(state);
+
+  for (const listener of lifecycleListeners) {
+    try {
+      listener.onProgress?.(cmd, eventObj);
+    } catch {
+      // Non-fatal listener error
+    }
+  }
+  return cmd;
+}
+
 export function completeBridgeCommand(
   deviceId: string,
   commandId: string,
-  result: { ok: boolean; note?: string; screenSummary?: string }
+  result: {
+    ok: boolean;
+    note?: string;
+    screenSummary?: string;
+    requiresUserAction?: boolean;
+    challengeKind?: string;
+  }
 ): BridgeCommandRecord | null {
   const state = readState();
   const cmd = state.commands.find(
@@ -641,10 +906,70 @@ export function completeBridgeCommand(
   cmd.status = result.ok ? "completed" : "failed";
   cmd.completedAt = now;
   cmd.updatedAt = now;
+  cmd.requiresUserAction = Boolean(result.requiresUserAction);
+  cmd.challengeKind = result.challengeKind ? String(result.challengeKind).slice(0, 32) : undefined;
+  cmd.progressStage = result.requiresUserAction
+    ? "paused_user_action"
+    : result.ok
+    ? "completed"
+    : "failed";
+  cmd.progressPct = result.ok ? 100 : cmd.progressPct ?? 0;
   cmd.resultNote = result.note ? String(result.note).trim().slice(0, 400) : undefined;
+  cmd.progressNote = cmd.resultNote;
   cmd.screenSummary = result.screenSummary
     ? String(result.screenSummary).trim().slice(0, 600)
     : undefined;
   writeState(state);
+
+  for (const listener of lifecycleListeners) {
+    try {
+      listener.onComplete?.(cmd);
+    } catch {
+      // Non-fatal listener error
+    }
+  }
   return cmd;
 }
+
+export function updateBridgeDeviceCapabilities(
+  deviceId: string,
+  capabilities: unknown,
+  platform?: string
+): BridgeDevicePublic | null {
+  const state = readState();
+  const device = state.devices.find((d) => d.id === deviceId);
+  if (!device) return null;
+  device.capabilities = sanitizeCapabilities(capabilities);
+  if (platform && typeof platform === "string") {
+    device.platform = platform.trim().slice(0, 40);
+  }
+  device.lastSeenAt = Date.now();
+  device.lastError = undefined;
+  writeState(state);
+  return toPublicDevice(device);
+}
+
+export function transferBridgeCommand(
+  commandId: string,
+  targetDeviceId: string
+): { ok: true; command: BridgeCommandRecord } | { ok: false; error: string } {
+  const state = readState();
+  const cmd = state.commands.find((c) => c.id === commandId.trim());
+  if (!cmd) return { ok: false, error: "Command not found." };
+  if (cmd.status !== "queued" && cmd.status !== "failed") {
+    return { ok: false, error: "Only queued or failed commands can be transferred." };
+  }
+  const target = state.devices.find((d) => d.id === targetDeviceId.trim());
+  if (!target) return { ok: false, error: "Target device not found." };
+  if (target.type !== cmd.deviceType) {
+    return { ok: false, error: `Cannot transfer ${cmd.deviceType} command to ${target.type} device.` };
+  }
+  cmd.deviceId = target.id;
+  cmd.deviceName = target.name;
+  cmd.status = "queued";
+  cmd.updatedAt = Date.now();
+  cmd.resultNote = `Transferred to ${target.name}.`;
+  writeState(state);
+  return { ok: true, command: cmd };
+}
+

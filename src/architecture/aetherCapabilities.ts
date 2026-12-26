@@ -177,9 +177,11 @@ export function searchPersonalKnowledgeBase(params: {
   libraryItems: LibraryItem[];
   chatProjects: ChatProject[];
   conversations: ChatConversation[];
+  excludeQueryEcho?: string;
 }): KnowledgeMatch[] {
   const q = params.query.trim().toLowerCase();
   if (!q) return [];
+  const echoNorm = (params.excludeQueryEcho ?? q).trim().toLowerCase().replace(/[^a-z0-9\u0900-\u097F]+/g, " ").trim();
   const matches: KnowledgeMatch[] = [];
 
   for (const item of params.libraryItems) {
@@ -215,13 +217,20 @@ export function searchPersonalKnowledgeBase(params: {
   }
 
   for (const conv of params.conversations) {
-    const msg = conv.messages.find((m) => m.content.toLowerCase().includes(q));
-    if (conv.title.toLowerCase().includes(q) || msg) {
+    const msg = conv.messages.find((m) => {
+      if (m.role !== "assistant") return false;
+      const content = m.content.trim().toLowerCase();
+      if (content.length < 36) return false;
+      const norm = content.replace(/[^a-z0-9\u0900-\u097F]+/g, " ").trim();
+      if (echoNorm && (norm === echoNorm || norm.length <= echoNorm.length + 12)) return false;
+      return content.includes(q);
+    });
+    if (msg) {
       matches.push({
         sourceType: "Conversation",
         sourceId: conv.id,
         title: conv.title,
-        snippet: (msg?.content || conv.title).slice(0, 180),
+        snippet: msg.content.slice(0, 180),
       });
     }
   }

@@ -350,6 +350,8 @@ import {
   executeControlledRepair,
   getSelfHealingSnapshot,
   recordSystemError,
+  rollbackRepairCheckpoint,
+  runEcosystemSelfRepairAudit,
   runLiveTypecheckVerification,
   runModuleHealthDiagnostics,
 } from "./server/selfHealing.ts";
@@ -371,10 +373,132 @@ import {
   pollNextBridgeCommand,
   registerPairedDevice,
   revokeBridgeDevice,
+  transferBridgeCommand,
+  updateBridgeCommandProgress,
+  updateBridgeDeviceCapabilities,
   type BridgeActionType,
   type BridgeDeviceType,
   type BridgeSafetyRisk,
 } from "./server/deviceBridge.ts";
+import {
+  WORKFLOW_TEMPLATES,
+  approveAutomationTask,
+  cancelAutomationTask,
+  createAutomationSchedule,
+  createAutomationTask,
+  deleteAutomationSchedule,
+  exportAutomationBackup,
+  getAutomationConfig,
+  getAutomationEcosystemHealth,
+  getAutomationTask,
+  getLiveAutomationReadiness,
+  listAutomationAudit,
+  listAutomationSchedules,
+  listAutomationTasks,
+  pauseAutomationTask,
+  recoverInterruptedAutomationTasks,
+  restoreAutomationBackup,
+  resumeAutomationTask,
+  retryAutomationTask,
+  runDueSchedules,
+  startAutomationScheduler,
+  updateAutomationConfig,
+  type AutomationRouteKind,
+  type AutomationTaskPriority,
+} from "./server/automationOrchestrator.ts";
+import {
+  deleteBrowserProfile,
+  listBrowserArtifacts,
+  listBrowserProfiles,
+  resolveBrowserArtifactForDownload,
+} from "./server/browserAutomation.ts";
+import {
+  getNodeRedStatus,
+  listNodeRedFlows,
+  mountNodeRedEngine,
+  triggerLocalNodeRedFlow,
+} from "./server/nodeRedEngine.ts";
+import {
+  deleteSmartHomeEntity,
+  getMqttEngineStatus,
+  listSmartHomeEntities,
+  listSmartHomeScenes,
+  publishLocalMqtt,
+  runSmartHomeScene,
+  setSmartHomeEntityState,
+  upsertSmartHomeEntity,
+} from "./server/smartHomeMqttEngine.ts";
+import {
+  deleteLocalWorkflow,
+  listLocalWorkflowRuns,
+  listLocalWorkflows,
+  runLocalWorkflow,
+  saveLocalWorkflow,
+} from "./server/localWorkflowEngine.ts";
+import {
+  getAllLocalEngineStatuses,
+  getEnginesManifest,
+  getLocalEngineLogs,
+  installOptionalEngine,
+  repairLocalEngine,
+  startEnabledEmbeddedEngines,
+  toggleLocalEngine,
+  uninstallOptionalEngine,
+  verifyEngineIntegrity,
+} from "./server/localEngineManager.ts";
+import {
+  SPECIALIST_REGISTRY,
+  type SpecialistId,
+  executeMultiAgentPipeline,
+  executeSpecialistAgent,
+  listSpecialistHistory,
+  routeToSpecialists,
+} from "./server/specialistAgents.ts";
+import {
+  analyzeRepositoryArchitecture,
+  getGitRepositoryDiff,
+  getGitRepositoryStatus,
+  getIdeProjectsSummary,
+  listCodingEngineCatalog,
+} from "./server/codingAgentManager.ts";
+import {
+  compareScreenshotsVisually,
+  detectUiElementsFromScreenshot,
+  extractTextWithOcr,
+  inspectImageMetadata,
+  observeAndUnderstandScreen,
+} from "./server/visualVisionEngine.ts";
+import { getComputerTelemetry, readHostClipboardSafe } from "./server/computerTelemetry.ts";
+import {
+  CURATED_PERMISSIVE_DATASETS,
+  createDatabaseBackup as createSnapshotBackup,
+  downloadAllCuratedDatasets,
+  downloadAndIndexOpenDataset,
+  downloadDeepTechCatalogBatch,
+  getKnowledgePersistenceSummary,
+  getKnowledgeQualityAudit,
+  listDatabaseBackups as listSnapshotBackups,
+  searchDatasetAndKnowledgeFts,
+  syncBuiltInKnowledgeToFts,
+} from "./server/knowledgeDatasetSync.ts";
+import { DEEP_TECH_KNOWLEDGE_CATALOG } from "./server/knowledgeExpansionCatalog.ts";
+import { exportVerticesToObj, validate3DMeshBuffer } from "./server/threeDValidator.ts";
+import {
+  cleanTemporaryCaches,
+  getResourceManagerSnapshot,
+  setEngineLoadedPreference,
+} from "./server/resourceManager.ts";
+import {
+  answerOfflineWithMultiDoc,
+  exportPortableKnowledgeBundle,
+  getOfflineStatusSnapshot,
+  isStrictOfflineModeNow,
+  listPortableExports,
+  runZeroNetworkOfflineProof,
+  setOfflineMode,
+  verifyPortableDatabaseIntegrity,
+  type OfflineOperatingMode,
+} from "./server/offlineEcosystem.ts";
 import {
   CUSTOM_PLUGIN_TEMPLATES,
   createCustomPlugin,
@@ -677,8 +801,10 @@ function saveSharedSession(patch: Record<string, unknown>): SharedSessionSnapsho
   return next;
 }
 
-async function createApp(): Promise<express.Express> {
-  const app = express();
+async function createApp(
+  app: express.Express,
+  httpServer: http.Server
+): Promise<express.Express> {
   app.use(express.json({ limit: "25mb" }));
 
   // CORS support for Web, Capacitor, and Android APK companion builds
@@ -716,6 +842,10 @@ async function createApp(): Promise<express.Express> {
   const authLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 25, bucketName: "auth" });
   const execLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 45, bucketName: "exec" });
   app.use("/api", apiLimiter);
+
+  // Recover any automation tasks interrupted during a previous server restart
+  recoverInterruptedAutomationTasks();
+  startAutomationScheduler();
 
   // Health & Provider Status
   app.get("/api/health", (_req, res) => {
@@ -1173,6 +1303,7 @@ async function createApp(): Promise<express.Express> {
         forceOffline = false,
         voiceIdentity = "aeris",
         activeCompanion = "aeris",
+        codingAgentMode = false,
       } = req.body as {
         requestId?: string;
         messages?: ChatMessageInput[];
@@ -1188,6 +1319,7 @@ async function createApp(): Promise<express.Express> {
         forceOffline?: boolean;
         voiceIdentity?: VoiceIdentityId;
         activeCompanion?: "aether" | "aeris";
+        codingAgentMode?: boolean;
       };
 
       if (!Array.isArray(messages) || messages.length === 0) {
@@ -1232,6 +1364,7 @@ async function createApp(): Promise<express.Express> {
         forceOffline,
         voiceIdentity,
         activeCompanion,
+        codingAgentMode: Boolean(codingAgentMode),
         signal: requestAbort.signal,
         onState: (state) => {
           if (!requestAbort.signal.aborted) {
@@ -4901,6 +5034,20 @@ async function createApp(): Promise<express.Express> {
     res.json({ ok: true, command: cmd });
   });
 
+  app.post("/api/bridge/commands/:id/transfer", requireAuthIfEnabled, (req, res) => {
+    const targetDeviceId = String((req.body as { targetDeviceId?: unknown })?.targetDeviceId ?? "").trim();
+    if (!targetDeviceId) {
+      res.status(400).json({ ok: false, error: "targetDeviceId is required." });
+      return;
+    }
+    const result = transferBridgeCommand(String(req.params.id ?? ""), targetDeviceId);
+    if (!result.ok) {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  });
+
   app.get("/api/bridge/agent/poll", (req, res) => {
     const device = authenticateBridgeDevice(req.headers.authorization);
     if (!device) {
@@ -4911,27 +5058,68 @@ async function createApp(): Promise<express.Express> {
     res.json({ ok: true, device, command });
   });
 
-  app.post("/api/bridge/agent/commands/:id/result", (req, res) => {
+  app.post("/api/bridge/agent/commands/:id/progress", (req, res) => {
     const device = authenticateBridgeDevice(req.headers.authorization);
     if (!device) {
       res.status(401).json({ ok: false, error: "Invalid or missing device Bearer token." });
       return;
     }
-    const { ok, note, screenSummary } = (req.body ?? {}) as {
-      ok?: boolean;
+    const { stage, pct, note } = (req.body ?? {}) as {
+      stage?: string;
+      pct?: number;
       note?: string;
-      screenSummary?: string;
     };
-    const updated = completeBridgeCommand(device.id, String(req.params.id ?? ""), {
-      ok: Boolean(ok),
+    const updated = updateBridgeCommandProgress(device.id, String(req.params.id ?? ""), {
+      stage: stage ? String(stage) : undefined,
+      pct: Number.isFinite(Number(pct)) ? Number(pct) : undefined,
       note: note ? String(note) : undefined,
-      screenSummary: screenSummary ? String(screenSummary) : undefined,
     });
     if (!updated) {
       res.status(404).json({ ok: false, error: "Command not found for this device." });
       return;
     }
     res.json({ ok: true, command: updated });
+  });
+
+  app.post("/api/bridge/agent/commands/:id/result", (req, res) => {
+    const device = authenticateBridgeDevice(req.headers.authorization);
+    if (!device) {
+      res.status(401).json({ ok: false, error: "Invalid or missing device Bearer token." });
+      return;
+    }
+    const { ok, note, screenSummary, requiresUserAction, challengeKind } = (req.body ?? {}) as {
+      ok?: boolean;
+      note?: string;
+      screenSummary?: string;
+      requiresUserAction?: boolean;
+      challengeKind?: string;
+    };
+    const updated = completeBridgeCommand(device.id, String(req.params.id ?? ""), {
+      ok: Boolean(ok),
+      note: note ? String(note) : undefined,
+      screenSummary: screenSummary ? String(screenSummary) : undefined,
+      requiresUserAction: Boolean(requiresUserAction),
+      challengeKind: challengeKind ? String(challengeKind) : undefined,
+    });
+    if (!updated) {
+      res.status(404).json({ ok: false, error: "Command not found for this device." });
+      return;
+    }
+    res.json({ ok: true, command: updated });
+  });
+
+  app.post("/api/bridge/agent/heartbeat", (req, res) => {
+    const device = authenticateBridgeDevice(req.headers.authorization);
+    if (!device) {
+      res.status(401).json({ ok: false, error: "Invalid or missing device Bearer token." });
+      return;
+    }
+    const { capabilities, platform } = (req.body ?? {}) as {
+      capabilities?: unknown;
+      platform?: string;
+    };
+    const updated = updateBridgeDeviceCapabilities(device.id, capabilities, platform);
+    res.json({ ok: true, device: updated || device });
   });
 
   app.get("/api/bridge/agent/download/laptop-agent.mjs", (_req, res) => {
@@ -4944,6 +5132,888 @@ async function createApp(): Promise<express.Express> {
     res.setHeader("Content-Type", "application/javascript; charset=utf-8");
     res.setHeader("Content-Disposition", 'attachment; filename="aether-laptop-agent.mjs"');
     res.sendFile(scriptPath);
+  });
+
+  const ALLOWED_LAPTOP_AGENT_FILES = new Map<string, string>([
+    ["aether-laptop-agent.mjs", "application/javascript; charset=utf-8"],
+    ["browser-runner.mjs", "application/javascript; charset=utf-8"],
+    ["desktop-control.mjs", "application/javascript; charset=utf-8"],
+    ["setup.mjs", "application/javascript; charset=utf-8"],
+    ["package.json", "application/json; charset=utf-8"],
+    ["README.md", "text/markdown; charset=utf-8"],
+  ]);
+
+  app.get("/api/bridge/agent/download/:fileName", (req, res) => {
+    const fileName = String(req.params.fileName ?? "");
+    const contentType = ALLOWED_LAPTOP_AGENT_FILES.get(fileName);
+    if (!contentType) {
+      res.status(404).json({ ok: false, error: "Requested laptop agent file is not allowlisted." });
+      return;
+    }
+    const allowedBase = path.resolve(process.cwd(), "laptop-agent");
+    const filePath = path.resolve(allowedBase, fileName);
+    if (!filePath.startsWith(allowedBase + path.sep) || !fs.existsSync(filePath)) {
+      res.status(404).json({ ok: false, error: "File not found." });
+      return;
+    }
+    res.setHeader("Content-Type", contentType);
+    res.setHeader("Content-Disposition", `attachment; filename="${fileName}"`);
+    res.sendFile(filePath);
+  });
+
+  // ── Unified Automation Ecosystem Orchestrator (Playwright + Desktop + Android + Workflows) ──
+  app.get("/api/automation/health", requireAuthIfEnabled, async (_req, res) => {
+    try {
+      const health = await getAutomationEcosystemHealth();
+      res.json(health);
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Health check failed." });
+    }
+  });
+
+  app.get("/api/automation/config", requireAuthIfEnabled, (_req, res) => {
+    res.json({ ok: true, config: getAutomationConfig() });
+  });
+
+  app.put("/api/automation/config", requireAuthIfEnabled, (req, res) => {
+    try {
+      const config = updateAutomationConfig((req.body ?? {}) as Record<string, unknown>);
+      res.json({ ok: true, config });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : "Invalid config." });
+    }
+  });
+
+  app.get("/api/automation/tasks", requireAuthIfEnabled, (req, res) => {
+    const limit = Number(req.query.limit ?? 40);
+    res.json({ ok: true, tasks: listAutomationTasks(Number.isFinite(limit) ? limit : 40) });
+  });
+
+  app.get("/api/automation/tasks/:id", requireAuthIfEnabled, (req, res) => {
+    const task = getAutomationTask(String(req.params.id ?? ""));
+    if (!task) {
+      res.status(404).json({ ok: false, error: "Task not found." });
+      return;
+    }
+    res.json({ ok: true, task });
+  });
+
+  app.post("/api/automation/tasks", requireAuthIfEnabled, execLimiter, (req, res) => {
+    const body = (req.body ?? {}) as {
+      prompt?: string;
+      agent?: "aether" | "aeris";
+      route?: AutomationRouteKind;
+      priority?: AutomationTaskPriority;
+      title?: string;
+      steps?: unknown[];
+      targetUrl?: string;
+      profileId?: string;
+      targetFolderName?: string;
+      targetFileName?: string;
+      deviceId?: string;
+      explicitDesktopPayload?: unknown;
+      explicitAndroidPayload?: unknown;
+    };
+    const prompt = String(body.prompt ?? "").trim();
+    const isPlainObj = (v: unknown): v is Record<string, unknown> =>
+      Boolean(v) && typeof v === "object" && !Array.isArray(v);
+    const desktopPayload = isPlainObj(body.explicitDesktopPayload)
+      ? body.explicitDesktopPayload
+      : undefined;
+    const androidPayload = isPlainObj(body.explicitAndroidPayload)
+      ? body.explicitAndroidPayload
+      : undefined;
+    if (
+      !prompt &&
+      (!Array.isArray(body.steps) || body.steps.length === 0) &&
+      !desktopPayload &&
+      !androidPayload
+    ) {
+      res.status(400).json({ ok: false, error: "prompt or steps is required." });
+      return;
+    }
+    try {
+      const safePriority: AutomationTaskPriority =
+        body.priority === "high" || body.priority === "low" ? body.priority : "normal";
+      const agent: "aether" | "aeris" = body.agent === "aeris" ? "aeris" : "aether";
+      const specialistRouting = routeToSpecialists(prompt || "Multi-step automation task", agent);
+      // Never accept allowLoopbackForTest from public HTTP requests
+      const task = createAutomationTask({
+        prompt: prompt || "Multi-step automation task",
+        agent,
+        route: body.route,
+        priority: safePriority,
+        title: body.title,
+        steps: Array.isArray(body.steps) ? (body.steps as any[]) : undefined,
+        targetUrl: body.targetUrl,
+        profileId: body.profileId ? String(body.profileId).trim() : undefined,
+        targetFolderName: body.targetFolderName,
+        targetFileName: body.targetFileName,
+        deviceId: body.deviceId,
+        explicitDesktopPayload: desktopPayload,
+        explicitAndroidPayload: androidPayload,
+      });
+      res.status(201).json({ ok: true, task, specialistRouting });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : "Failed to create task." });
+    }
+  });
+
+  app.post("/api/automation/tasks/:id/approve", requireAuthIfEnabled, (req, res) => {
+    const task = approveAutomationTask(String(req.params.id ?? ""));
+    if (!task) {
+      res.status(404).json({ ok: false, error: "Task not found or not awaiting approval." });
+      return;
+    }
+    res.json({ ok: true, task });
+  });
+
+  app.post("/api/automation/tasks/:id/cancel", requireAuthIfEnabled, (req, res) => {
+    const task = cancelAutomationTask(String(req.params.id ?? ""));
+    if (!task) {
+      res.status(404).json({ ok: false, error: "Task not found or already finished." });
+      return;
+    }
+    res.json({ ok: true, task });
+  });
+
+  app.post("/api/automation/tasks/:id/retry", requireAuthIfEnabled, (req, res) => {
+    const task = retryAutomationTask(String(req.params.id ?? ""));
+    if (!task) {
+      res.status(404).json({ ok: false, error: "Task cannot be retried in its current state." });
+      return;
+    }
+    res.json({ ok: true, task });
+  });
+
+  app.post("/api/automation/tasks/:id/pause", requireAuthIfEnabled, (req, res) => {
+    const task = pauseAutomationTask(String(req.params.id ?? ""));
+    if (!task) {
+      res.status(404).json({ ok: false, error: "Task cannot be paused in its current state." });
+      return;
+    }
+    res.json({ ok: true, task });
+  });
+
+  app.post("/api/automation/tasks/:id/resume", requireAuthIfEnabled, (req, res) => {
+    const task = resumeAutomationTask(String(req.params.id ?? ""));
+    if (!task) {
+      res.status(404).json({ ok: false, error: "Task is not paused." });
+      return;
+    }
+    res.json({ ok: true, task });
+  });
+
+  app.get("/api/automation/live-readiness", requireAuthIfEnabled, async (_req, res) => {
+    try {
+      res.json(await getLiveAutomationReadiness());
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Readiness check failed." });
+    }
+  });
+
+  app.post("/api/automation/voice-command", requireAuthIfEnabled, execLimiter, async (req, res) => {
+    const body = (req.body ?? {}) as { command?: string; agent?: "aether" | "aeris" };
+    const command = String(body.command || "").trim();
+    if (!command) {
+      res.status(400).json({ ok: false, error: "Voice command text is required." });
+      return;
+    }
+    const agent = body.agent === "aeris" ? "aeris" : "aether";
+    const readiness = await getLiveAutomationReadiness();
+    const task = createAutomationTask({ prompt: command, agent });
+    const needsDevice = task.route === "desktop_os" || task.route === "android_companion";
+    let spokenReply: string;
+    if (task.status === "awaiting_approval") {
+      spokenReply = `Security check: "${task.title}" (${task.risk}) chalane se pehle aapki approval zaroori hai.`;
+    } else if (task.route === "desktop_os" && !readiness.laptop.connected) {
+      spokenReply = "Abhi koi real Laptop Agent connected nahi hai, isliye main aapke PC par ye action execute nahi kar sakta. Pehle Laptop Agent pair karein.";
+    } else if (task.route === "android_companion" && !readiness.android.connected) {
+      spokenReply = "Abhi koi real Android phone connected nahi hai. Pehle Android Companion APK pair karke permissions grant karein.";
+    } else if (task.route === "playwright_browser" && !readiness.laptop.connected) {
+      spokenReply = `Aapka physical laptop connected nahi hai, isliye main ye browser task Server Headless Chromium preview par chala raha hoon (${task.plan.length} steps).`;
+    } else {
+      spokenReply = `${agent.toUpperCase()} ne "${task.title}" plan kar diya hai (${task.plan.length} steps) aur execute kar raha hai.`;
+    }
+    res.json({ ok: true, task, readiness, spokenReply, needsDevice });
+  });
+
+  app.get("/api/automation/audit", requireAuthIfEnabled, (req, res) => {
+    const limit = Number(req.query.limit ?? 50);
+    res.json({ ok: true, audit: listAutomationAudit(Number.isFinite(limit) ? limit : 50) });
+  });
+
+  app.get("/api/automation/artifacts", requireAuthIfEnabled, (req, res) => {
+    const limit = Number(req.query.limit ?? 30);
+    res.json({ ok: true, artifacts: listBrowserArtifacts(Number.isFinite(limit) ? limit : 30) });
+  });
+
+  app.get("/api/automation/artifacts/:id", requireAuthIfEnabled, (req, res) => {
+    const resolved = resolveBrowserArtifactForDownload(String(req.params.id ?? ""));
+    if (!resolved) {
+      res.status(404).json({ ok: false, error: "Artifact not found." });
+      return;
+    }
+    res.setHeader("Content-Type", resolved.mimeType);
+    res.setHeader("Content-Disposition", `inline; filename="${resolved.fileName}"`);
+    if (resolved.sha256) {
+      res.setHeader("X-Content-SHA256", resolved.sha256);
+    }
+    res.sendFile(resolved.filePath);
+  });
+
+  app.get("/api/automation/profiles", requireAuthIfEnabled, (_req, res) => {
+    res.json({ ok: true, profiles: listBrowserProfiles() });
+  });
+
+  app.delete("/api/automation/profiles/:id", requireAuthIfEnabled, (req, res) => {
+    const deleted = deleteBrowserProfile(String(req.params.id ?? ""));
+    if (!deleted) {
+      res.status(404).json({ ok: false, error: "Browser profile not found." });
+      return;
+    }
+    res.json({ ok: true, deleted: true });
+  });
+
+  app.get("/api/automation/workflows/templates", requireAuthIfEnabled, (_req, res) => {
+    res.json({ ok: true, templates: WORKFLOW_TEMPLATES });
+  });
+
+  app.get("/api/automation/schedules", requireAuthIfEnabled, (_req, res) => {
+    res.json({ ok: true, schedules: listAutomationSchedules() });
+  });
+
+  app.post("/api/automation/schedules", requireAuthIfEnabled, (req, res) => {
+    const body = (req.body ?? {}) as {
+      name?: string;
+      prompt?: string;
+      route?: AutomationRouteKind;
+      intervalMinutes?: number;
+      enabled?: boolean;
+    };
+    const name = String(body.name ?? "").trim();
+    const prompt = String(body.prompt ?? "").trim();
+    if (!name || !prompt) {
+      res.status(400).json({ ok: false, error: "name and prompt are required." });
+      return;
+    }
+    const schedule = createAutomationSchedule({
+      name,
+      prompt,
+      route: body.route,
+      intervalMinutes: Number(body.intervalMinutes ?? 60),
+      enabled: body.enabled,
+    });
+    res.status(201).json({ ok: true, schedule });
+  });
+
+  app.delete("/api/automation/schedules/:id", requireAuthIfEnabled, (req, res) => {
+    const deleted = deleteAutomationSchedule(String(req.params.id ?? ""));
+    if (!deleted) {
+      res.status(404).json({ ok: false, error: "Schedule not found." });
+      return;
+    }
+    res.json({ ok: true, deleted: true });
+  });
+
+  app.post("/api/automation/schedules/run-due", requireAuthIfEnabled, execLimiter, (_req, res) => {
+    const triggered = runDueSchedules();
+    res.json({ ok: true, triggered });
+  });
+
+  app.get("/api/automation/backup", requireAuthIfEnabled, (_req, res) => {
+    res.json(exportAutomationBackup());
+  });
+
+  app.post("/api/automation/backup/restore", requireAuthIfEnabled, (req, res) => {
+    try {
+      const body = (req.body ?? {}) as {
+        config?: Record<string, unknown>;
+        schedules?: unknown[];
+      };
+      const result = restoreAutomationBackup({
+        config: body.config as any,
+        schedules: Array.isArray(body.schedules) ? (body.schedules as any[]) : undefined,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : "Invalid backup payload." });
+    }
+  });
+
+  // ── Self-Contained Local Open-Source Engines (Node-RED, Aedes MQTT, Croner, Local Workflows) ──
+  app.get("/api/engines", requireAuthIfEnabled, async (_req, res) => {
+    try {
+      const data = await getAllLocalEngineStatuses();
+      res.json({ ok: true, ...data, nodeRed: getNodeRedStatus(), mqtt: getMqttEngineStatus() });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Failed to inspect local engines." });
+    }
+  });
+
+  app.get("/api/engines/manifest", requireAuthIfEnabled, async (_req, res) => {
+    try {
+      const manifest = await getEnginesManifest();
+      res.json({ ok: true, manifest });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Failed to load engine manifest." });
+    }
+  });
+
+  app.post("/api/engines/:id/toggle", requireAuthIfEnabled, async (req, res) => {
+    const enabled = Boolean((req.body as { enabled?: unknown })?.enabled);
+    const result = await toggleLocalEngine(String(req.params.id ?? ""), enabled);
+    if (!result.ok) {
+      res.status(400).json(result);
+      return;
+    }
+    res.json({ ok: true, ...(await getAllLocalEngineStatuses()) });
+  });
+
+  app.post("/api/engines/:id/verify", requireAuthIfEnabled, async (req, res) => {
+    const result = await verifyEngineIntegrity(String(req.params.id ?? ""));
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post("/api/engines/:id/repair", requireAuthIfEnabled, execLimiter, async (req, res) => {
+    const result = await repairLocalEngine(String(req.params.id ?? ""));
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post("/api/engines/:id/install", requireAuthIfEnabled, execLimiter, (req, res) => {
+    const acceptedLicense = Boolean((req.body as { acceptedLicense?: unknown })?.acceptedLicense);
+    const result = installOptionalEngine(String(req.params.id ?? ""), acceptedLicense);
+    if (!result.ok) {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  });
+
+  app.delete("/api/engines/:id/install", requireAuthIfEnabled, (req, res) => {
+    const result = uninstallOptionalEngine(String(req.params.id ?? ""));
+    if (!result.ok) {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  });
+
+  app.get("/api/engines/:id/logs", requireAuthIfEnabled, (req, res) => {
+    const limit = Number(req.query.limit ?? 50);
+    res.json({ ok: true, logs: getLocalEngineLogs(String(req.params.id ?? ""), Number.isFinite(limit) ? limit : 50) });
+  });
+
+  // ── Multi-Agent Specialist Orchestration (ONE Shared AETHER Central Brain) ──
+  app.get("/api/agents/specialists", requireAuthIfEnabled, (_req, res) => {
+    res.json({ ok: true, specialists: SPECIALIST_REGISTRY });
+  });
+
+  app.post("/api/agents/route", requireAuthIfEnabled, (req, res) => {
+    const body = (req.body ?? {}) as { prompt?: string; initiatedBy?: "aether" | "aeris" };
+    const prompt = String(body.prompt ?? "").trim();
+    if (!prompt) {
+      res.status(400).json({ ok: false, error: "prompt is required." });
+      return;
+    }
+    const decision = routeToSpecialists(prompt, body.initiatedBy === "aeris" ? "aeris" : "aether");
+    res.json({ ok: true, decision });
+  });
+
+  app.get("/api/agents/history", requireAuthIfEnabled, (req, res) => {
+    const limit = Number(req.query.limit ?? 40);
+    res.json({ ok: true, history: listSpecialistHistory(Number.isFinite(limit) ? limit : 40) });
+  });
+
+  // ── Unified Coding Agent & Local Git Manager ──
+  app.get("/api/coding/catalog", requireAuthIfEnabled, (_req, res) => {
+    res.json({ ok: true, catalog: listCodingEngineCatalog(), projects: getIdeProjectsSummary() });
+  });
+
+  app.get("/api/coding/repo-analysis", requireAuthIfEnabled, (req, res) => {
+    const projectId = typeof req.query.projectId === "string" ? req.query.projectId.trim() : undefined;
+    const report = analyzeRepositoryArchitecture(projectId || undefined);
+    res.status(report.ok ? 200 : 400).json(report);
+  });
+
+  app.get("/api/coding/git-status", requireAuthIfEnabled, async (req, res) => {
+    const projectId = typeof req.query.projectId === "string" ? req.query.projectId.trim() : undefined;
+    const report = await getGitRepositoryStatus(projectId || undefined);
+    res.status(report.ok ? 200 : 400).json(report);
+  });
+
+  app.get("/api/coding/git-diff", requireAuthIfEnabled, async (req, res) => {
+    const projectId = typeof req.query.projectId === "string" ? req.query.projectId.trim() : undefined;
+    const report = await getGitRepositoryDiff(projectId || undefined);
+    res.status(report.ok ? 200 : 400).json(report);
+  });
+
+  // ── Visual Computer Understanding (Local OCR, Sharp Metadata, Pixelmatch Diff) ──
+  const MAX_VISION_IMAGE_CHARS = 8_000_000;
+
+  app.post("/api/vision/metadata", requireAuthIfEnabled, async (req, res) => {
+    const image = String((req.body as { image?: unknown })?.image ?? "");
+    if (!image || image.length > MAX_VISION_IMAGE_CHARS) {
+      res.status(400).json({ ok: false, error: "Valid base64/data-URL image (<= 6 MB) is required." });
+      return;
+    }
+    const result = await inspectImageMetadata(image);
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post("/api/vision/diff", requireAuthIfEnabled, async (req, res) => {
+    const body = (req.body ?? {}) as { before?: unknown; after?: unknown; threshold?: number; minChangePct?: number };
+    const before = String(body.before ?? "");
+    const after = String(body.after ?? "");
+    if (!before || !after || before.length > MAX_VISION_IMAGE_CHARS || after.length > MAX_VISION_IMAGE_CHARS) {
+      res.status(400).json({ ok: false, error: "Valid before and after base64/data-URL images are required." });
+      return;
+    }
+    const result = await compareScreenshotsVisually(before, after, {
+      threshold: typeof body.threshold === "number" ? body.threshold : undefined,
+      minChangePct: typeof body.minChangePct === "number" ? body.minChangePct : undefined,
+    });
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post("/api/vision/ocr", requireAuthIfEnabled, execLimiter, async (req, res) => {
+    const body = (req.body ?? {}) as { image?: unknown; language?: string };
+    const image = String(body.image ?? "");
+    if (!image || image.length > MAX_VISION_IMAGE_CHARS) {
+      res.status(400).json({ ok: false, error: "Valid base64/data-URL image (<= 6 MB) is required." });
+      return;
+    }
+    const result = await extractTextWithOcr(image, typeof body.language === "string" ? body.language : "eng");
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post("/api/vision/observe", requireAuthIfEnabled, execLimiter, async (req, res) => {
+    const body = (req.body ?? {}) as {
+      hierarchyJson?: string;
+      screenshotDataUrl?: string;
+      currentGoal?: string;
+      runOcr?: boolean;
+    };
+    if (body.screenshotDataUrl && body.screenshotDataUrl.length > MAX_VISION_IMAGE_CHARS) {
+      res.status(400).json({ ok: false, error: "Screenshot payload too large." });
+      return;
+    }
+    const result = await observeAndUnderstandScreen({
+      hierarchyJson: typeof body.hierarchyJson === "string" ? body.hierarchyJson : undefined,
+      screenshotDataUrl: typeof body.screenshotDataUrl === "string" ? body.screenshotDataUrl : undefined,
+      currentGoal: typeof body.currentGoal === "string" ? body.currentGoal : undefined,
+      runOcr: Boolean(body.runOcr),
+    });
+    res.json({ ...result, ok: true });
+  });
+
+  app.post("/api/vision/detect-ui", requireAuthIfEnabled, async (req, res) => {
+    const body = (req.body ?? {}) as { image?: unknown; maxElements?: number };
+    const image = String(body.image ?? "");
+    if (!image || image.length > MAX_VISION_IMAGE_CHARS) {
+      res.status(400).json({ ok: false, error: "Valid base64/data-URL image (<= 6 MB) is required." });
+      return;
+    }
+    const result = await detectUiElementsFromScreenshot(image, {
+      maxElements: typeof body.maxElements === "number" ? body.maxElements : undefined,
+    });
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  // ── Real Multi-Agent Execution & Handoff ──
+  app.post("/api/agents/execute", requireAuthIfEnabled, execLimiter, async (req, res) => {
+    const body = (req.body ?? {}) as {
+      specialistId?: string;
+      prompt?: string;
+      initiatedBy?: "aether" | "aeris";
+      projectId?: string;
+      parallel?: boolean;
+    };
+    const initiatedBy: "aether" | "aeris" = body.initiatedBy === "aeris" ? "aeris" : "aether";
+    if (body.specialistId) {
+      const allowed = new Set(SPECIALIST_REGISTRY.map((s) => s.id));
+      if (!allowed.has(body.specialistId as SpecialistId)) {
+        res.status(400).json({ ok: false, error: `Unknown specialistId "${body.specialistId}".` });
+        return;
+      }
+      const run = await executeSpecialistAgent(body.specialistId as SpecialistId, {
+        prompt: typeof body.prompt === "string" ? body.prompt : "",
+        projectId: typeof body.projectId === "string" ? body.projectId : undefined,
+      });
+      res.json({ ok: run.ok, run });
+      return;
+    }
+    const prompt = String(body.prompt ?? "").trim();
+    if (!prompt) {
+      res.status(400).json({ ok: false, error: "prompt or specialistId is required." });
+      return;
+    }
+    const pipeline = await executeMultiAgentPipeline(prompt, initiatedBy, {
+      projectId: typeof body.projectId === "string" ? body.projectId : undefined,
+      runCollaboratorsInParallel: body.parallel !== false,
+    });
+    res.json(pipeline);
+  });
+
+  // ── Real Computer Telemetry & Clipboard ──
+  app.get("/api/computer/telemetry", requireAuthIfEnabled, async (_req, res) => {
+    try {
+      const telemetry = await getComputerTelemetry();
+      res.json(telemetry);
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Telemetry failed." });
+    }
+  });
+
+  app.get("/api/computer/clipboard", requireAuthIfEnabled, async (_req, res) => {
+    const result = await readHostClipboardSafe();
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  // ── Permanent Knowledge & Permissive Open-Source Datasets (SQLite FTS5 + Fuse.js) ──
+  app.get("/api/knowledge/persistence", requireAuthIfEnabled, (_req, res) => {
+    try {
+      res.json(getKnowledgePersistenceSummary());
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Failed to inspect KB persistence." });
+    }
+  });
+
+  app.get("/api/knowledge/curated-datasets", requireAuthIfEnabled, (_req, res) => {
+    res.json({ ok: true, datasets: CURATED_PERMISSIVE_DATASETS });
+  });
+
+  app.post("/api/knowledge/datasets/download", requireAuthIfEnabled, execLimiter, async (req, res) => {
+    if (isStrictOfflineModeNow()) {
+      res.status(409).json({ ok: false, error: "Offline Mode is active — remote GitHub downloads are paused. Switch mode to Auto or Prefer Online to download new datasets." });
+      return;
+    }
+    const datasetId = String((req.body as { datasetId?: unknown })?.datasetId ?? "").trim();
+    const curated = CURATED_PERMISSIVE_DATASETS.find((d) => d.id === datasetId);
+    if (!curated) {
+      res.status(400).json({ ok: false, error: "Select a valid curated permissive dataset ID." });
+      return;
+    }
+    try {
+      const result = await downloadAndIndexOpenDataset(curated);
+      res.status(result.ok ? 200 : 400).json(result);
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Dataset download failed." });
+    }
+  });
+
+  app.post("/api/knowledge/datasets/download-all", requireAuthIfEnabled, execLimiter, async (_req, res) => {
+    if (isStrictOfflineModeNow()) {
+      res.status(409).json({ ok: false, error: "Offline Mode is active — remote downloads are blocked." });
+      return;
+    }
+    try {
+      res.json(await downloadAllCuratedDatasets());
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Batch download failed." });
+    }
+  });
+
+  app.get("/api/knowledge/deep-catalog", requireAuthIfEnabled, (_req, res) => {
+    res.json({ ok: true, count: DEEP_TECH_KNOWLEDGE_CATALOG.length, docs: DEEP_TECH_KNOWLEDGE_CATALOG });
+  });
+
+  app.post("/api/knowledge/datasets/download-deep-tech", requireAuthIfEnabled, execLimiter, async (req, res) => {
+    if (isStrictOfflineModeNow()) {
+      res.status(409).json({ ok: false, error: "Offline Mode is active — remote downloads are blocked." });
+      return;
+    }
+    const force = Boolean((req.body as { force?: unknown })?.force);
+    try {
+      res.json(await downloadDeepTechCatalogBatch({ force }));
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Deep tech batch failed." });
+    }
+  });
+
+  // ── Complete Offline Knowledge Ecosystem (Internet ON/OFF, Multi-Doc Answer, Proof, Portable Export) ──
+  app.get("/api/offline/status", requireAuthIfEnabled, async (req, res) => {
+    const forceProbe = req.query.probe === "1";
+    try {
+      res.json(await getOfflineStatusSnapshot(forceProbe));
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Offline status check failed." });
+    }
+  });
+
+  app.post("/api/offline/mode", requireAuthIfEnabled, async (req, res) => {
+    const mode = String((req.body as { mode?: unknown })?.mode ?? "auto") as OfflineOperatingMode;
+    setOfflineMode(mode);
+    res.json(await getOfflineStatusSnapshot(false));
+  });
+
+  app.post("/api/offline/answer", requireAuthIfEnabled, (req, res) => {
+    const query = String((req.body as { query?: unknown })?.query ?? "").trim();
+    const ans = answerOfflineWithMultiDoc(query);
+    res.status(ans.ok ? 200 : 400).json(ans);
+  });
+
+  app.post("/api/offline/proof", requireAuthIfEnabled, (_req, res) => {
+    res.json(runZeroNetworkOfflineProof());
+  });
+
+  app.get("/api/offline/verify", requireAuthIfEnabled, (_req, res) => {
+    res.json(verifyPortableDatabaseIntegrity());
+  });
+
+  app.get("/api/offline/exports", requireAuthIfEnabled, (_req, res) => {
+    res.json({ ok: true, exports: listPortableExports() });
+  });
+
+  app.post("/api/offline/export", requireAuthIfEnabled, execLimiter, (_req, res) => {
+    const result = exportPortableKnowledgeBundle();
+    res.status(result.ok ? 200 : 500).json(result);
+  });
+
+  app.get("/api/knowledge/audit", requireAuthIfEnabled, (_req, res) => {
+    try {
+      res.json(getKnowledgeQualityAudit());
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Knowledge audit failed." });
+    }
+  });
+
+  app.get("/api/knowledge/backups", requireAuthIfEnabled, (_req, res) => {
+    res.json({ ok: true, backups: listSnapshotBackups() });
+  });
+
+  app.post("/api/knowledge/backups", requireAuthIfEnabled, execLimiter, (_req, res) => {
+    const result = createSnapshotBackup();
+    res.status(result.ok ? 200 : 500).json(result);
+  });
+
+  // ── 3D Mesh Validation & OBJ Export (preserves Three.js / GLB / GLTF) ──
+  app.post("/api/3d/validate", requireAuthIfEnabled, (req, res) => {
+    const body = (req.body ?? {}) as { base64?: unknown; text?: unknown; fileName?: unknown };
+    const fileName = String(body.fileName ?? "mesh.obj");
+    const buf =
+      typeof body.base64 === "string" && body.base64.length > 0
+        ? Buffer.from(body.base64.replace(/^data:[^;]+;base64,/, ""), "base64")
+        : typeof body.text === "string"
+        ? Buffer.from(body.text, "utf8")
+        : Buffer.alloc(0);
+    if (buf.length > 10 * 1024 * 1024) {
+      res.status(400).json({ ok: false, error: "3D mesh payload exceeds 10 MB limit." });
+      return;
+    }
+    const report = validate3DMeshBuffer(buf, fileName);
+    res.status(report.ok ? 200 : 400).json(report);
+  });
+
+  app.post("/api/3d/export-obj", requireAuthIfEnabled, (req, res) => {
+    const body = (req.body ?? {}) as {
+      name?: string;
+      vertices?: Array<[number, number, number]>;
+      faces?: Array<[number, number, number]>;
+    };
+    if (!Array.isArray(body.vertices) || !Array.isArray(body.faces) || body.vertices.length === 0) {
+      res.status(400).json({ ok: false, error: "vertices and faces arrays are required." });
+      return;
+    }
+    const objText = exportVerticesToObj({ name: body.name, vertices: body.vertices, faces: body.faces });
+    res.json({ ok: true, format: "obj", bytes: Buffer.byteLength(objText, "utf8"), objText });
+  });
+
+  app.post("/api/knowledge/datasets/sync-builtin", requireAuthIfEnabled, (_req, res) => {
+    try {
+      res.json(syncBuiltInKnowledgeToFts());
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "KB sync failed." });
+    }
+  });
+
+  app.get("/api/knowledge/unified-search", requireAuthIfEnabled, (req, res) => {
+    const q = String(req.query.q ?? "").trim();
+    const limit = Number(req.query.limit ?? 10);
+    res.json(searchDatasetAndKnowledgeFts({ query: q, limit: Number.isFinite(limit) ? limit : 10 }));
+  });
+
+  // ── Smart Resource Manager (CPU/RAM/Disk, Storage Breakdown, Engine Load State, Safe Cleanup) ──
+  app.get("/api/resources", requireAuthIfEnabled, async (_req, res) => {
+    try {
+      res.json(await getResourceManagerSnapshot());
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Resource snapshot failed." });
+    }
+  });
+
+  app.post("/api/resources/engine-state", requireAuthIfEnabled, (req, res) => {
+    const body = (req.body ?? {}) as { engineId?: unknown; loaded?: unknown };
+    const result = setEngineLoadedPreference(String(body.engineId ?? ""), Boolean(body.loaded));
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post("/api/resources/clean-cache", requireAuthIfEnabled, (_req, res) => {
+    res.json(cleanTemporaryCaches());
+  });
+
+  // ── Ecosystem Self-Repair Audit & Safe Rollback ──
+  app.get("/api/self-repair/audit", requireAuthIfEnabled, async (req, res) => {
+    const probe = req.query.probe !== "0";
+    try {
+      const audit = await runEcosystemSelfRepairAudit({ port: PORT, probeLocalApi: probe });
+      res.json(audit);
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Self-repair audit failed." });
+    }
+  });
+
+  app.post("/api/self-repair/rollback", requireAuthIfEnabled, (req, res) => {
+    const repairId = String((req.body as { repairId?: unknown })?.repairId ?? "").trim();
+    if (!repairId) {
+      res.status(400).json({ ok: false, error: "repairId is required." });
+      return;
+    }
+    const result = rollbackRepairCheckpoint(repairId);
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.get("/api/engines/node-red/flows", requireAuthIfEnabled, (_req, res) => {
+    res.json({ ok: true, status: getNodeRedStatus(), flows: listNodeRedFlows() });
+  });
+
+  app.post("/api/engines/node-red/trigger", requireAuthIfEnabled, execLimiter, async (req, res) => {
+    const body = (req.body ?? {}) as { path?: string; payload?: Record<string, unknown> };
+    const result = await triggerLocalNodeRedFlow(
+      String(body.path || "/aether-echo"),
+      body.payload && typeof body.payload === "object" && !Array.isArray(body.payload) ? body.payload : {},
+      PORT
+    );
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.get("/api/engines/smart-home/entities", requireAuthIfEnabled, (_req, res) => {
+    res.json({
+      ok: true,
+      mqtt: getMqttEngineStatus(),
+      entities: listSmartHomeEntities(),
+      scenes: listSmartHomeScenes(),
+    });
+  });
+
+  app.post("/api/engines/smart-home/entities", requireAuthIfEnabled, (req, res) => {
+    const body = (req.body ?? {}) as {
+      id?: string;
+      name?: string;
+      type?: "light" | "switch" | "sensor" | "fan" | "climate" | "scene";
+      room?: string;
+      topic?: string;
+      state?: string;
+    };
+    if (!body.name || !String(body.name).trim()) {
+      res.status(400).json({ ok: false, error: "name is required." });
+      return;
+    }
+    const entity = upsertSmartHomeEntity({
+      id: body.id,
+      name: String(body.name),
+      type: body.type || "switch",
+      room: body.room,
+      topic: body.topic,
+      state: body.state,
+    });
+    res.status(201).json({ ok: true, entity });
+  });
+
+  app.post("/api/engines/smart-home/entities/:id/toggle", requireAuthIfEnabled, async (req, res) => {
+    const desired = (req.body as { state?: string })?.state;
+    const result = await setSmartHomeEntityState(String(req.params.id ?? ""), desired);
+    if (!result.ok) {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  });
+
+  app.delete("/api/engines/smart-home/entities/:id", requireAuthIfEnabled, (req, res) => {
+    const ok = deleteSmartHomeEntity(String(req.params.id ?? ""));
+    if (!ok) {
+      res.status(404).json({ ok: false, error: "Entity not found." });
+      return;
+    }
+    res.json({ ok: true, deleted: true });
+  });
+
+  app.post("/api/engines/smart-home/scenes/:id/run", requireAuthIfEnabled, async (req, res) => {
+    const result = await runSmartHomeScene(String(req.params.id ?? ""));
+    if (!result.ok) {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  });
+
+  app.post("/api/engines/smart-home/mqtt/publish", requireAuthIfEnabled, async (req, res) => {
+    const body = (req.body ?? {}) as { topic?: string; payload?: string | Record<string, unknown> };
+    const result = await publishLocalMqtt(String(body.topic || ""), body.payload ?? "");
+    if (!result.ok) {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  });
+
+  app.get("/api/engines/workflows", requireAuthIfEnabled, (_req, res) => {
+    res.json({ ok: true, workflows: listLocalWorkflows(), runs: listLocalWorkflowRuns(30) });
+  });
+
+  app.post("/api/engines/workflows", requireAuthIfEnabled, (req, res) => {
+    try {
+      const body = (req.body ?? {}) as {
+        id?: string;
+        name?: string;
+        description?: string;
+        enabled?: boolean;
+        cronExpr?: string;
+        nodes?: any[];
+      };
+      if (!body.name || !Array.isArray(body.nodes) || body.nodes.length === 0) {
+        res.status(400).json({ ok: false, error: "name and at least one node are required." });
+        return;
+      }
+      const workflow = saveLocalWorkflow({
+        id: body.id,
+        name: String(body.name),
+        description: body.description,
+        enabled: body.enabled,
+        cronExpr: body.cronExpr,
+        nodes: body.nodes,
+      });
+      res.status(201).json({ ok: true, workflow });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : "Invalid workflow definition." });
+    }
+  });
+
+  app.delete("/api/engines/workflows/:id", requireAuthIfEnabled, (req, res) => {
+    const ok = deleteLocalWorkflow(String(req.params.id ?? ""));
+    if (!ok) {
+      res.status(404).json({ ok: false, error: "Workflow not found." });
+      return;
+    }
+    res.json({ ok: true, deleted: true });
+  });
+
+  app.post("/api/engines/workflows/:id/run", requireAuthIfEnabled, execLimiter, async (req, res) => {
+    try {
+      const run = await runLocalWorkflow(String(req.params.id ?? ""), {
+        trigger: "manual",
+        initialPayload: (req.body as { payload?: Record<string, unknown> })?.payload,
+      });
+      res.json({ ok: run.status === "completed", run });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : "Workflow run failed." });
+    }
+  });
+
+  app.get("/api/engines/workflows/runs", requireAuthIfEnabled, (req, res) => {
+    const limit = Number(req.query.limit ?? 30);
+    res.json({ ok: true, runs: listLocalWorkflowRuns(Number.isFinite(limit) ? limit : 30) });
   });
 
   app.post("/api/automation/execute", execLimiter, async (req, res) => {
@@ -7217,6 +8287,9 @@ async function createApp(): Promise<express.Express> {
   void recoverAcquisitionQueueOnStartup();
   void inspectAndIndexNewDownloadedDatasets().catch(() => {});
 
+  // Mount embedded local Node-RED Visual Flow Editor & API before Vite / static catch-all
+  mountNodeRedEngine(app, httpServer);
+
   if (IS_PROD) {
     const distDir = path.resolve(process.cwd(), "dist");
     app.use(express.static(distDir));
@@ -7234,10 +8307,14 @@ async function createApp(): Promise<express.Express> {
   return app;
 }
 
-createApp().then((app) => {
-  const httpServer = http.createServer(app);
-  attachLiveVoiceWebSocketServer(httpServer);
-  httpServer.listen(PORT, "0.0.0.0", () => {
+const expressApp = express();
+const sharedHttpServer = http.createServer(expressApp);
+createApp(expressApp, sharedHttpServer).then(() => {
+  attachLiveVoiceWebSocketServer(sharedHttpServer);
+  sharedHttpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`AETHER server running on http://0.0.0.0:${PORT} (live voice WS at /ws/live-voice)`);
+    void startEnabledEmbeddedEngines().catch((err) => {
+      console.warn("Embedded automation engine startup warning:", err);
+    });
   });
 });

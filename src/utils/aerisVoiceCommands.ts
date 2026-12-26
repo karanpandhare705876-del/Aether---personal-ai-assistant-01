@@ -141,22 +141,25 @@ export function classifyAutomationVoiceCommand(
     return { action: "manage_files", query: cleaned, requiresConfirmation: destructive };
   }
 
-  // Web search (EN/HI/Hinglish/MR/JA/KO)
+  // Search web / YouTube / Google (EN/HI/Hinglish/MR/JA/KO)
   if (
-    /\b(search\s+(?:the\s+)?(?:web|google|for)|look\s+up|google\s+pe\s+search|web\s+par\s+dhundo|search\s+karo|shodha)\b/i.test(
+    /\b(search\s+(?:the\s+)?(?:web|google|youtube|for)|look\s+up|google\s+(?:pe|par)\s+search|youtube\s+(?:pe|par)\s+.*search|web\s+par\s+dhundo|search\s+karo|shodha|dhoondo|dhundo)\b/i.test(
       lower
     ) ||
-    /(सर्च\s*कर|शोधा|検索して|검색해)/i.test(cleaned)
+    /(सर्च\s*कर|शोधा|検索して|검색해)/.test(cleaned)
   ) {
     return { action: "search_web", query: cleaned, requiresConfirmation: false };
   }
 
-  // Open apps (EN/HI/Hinglish/MR/JA/KO)
+  // Open apps & websites (EN/HI/Hinglish/MR/JA/KO)
   if (
-    /\b(open|launch|start|kholo|chalu\s+karo|ughad)\b\s+(vscode|vs\s*code|youtube|spotify|gmail|calendar|drive|sheets|n8n|chrome|settings|camera|notes|studio|calculator)\b/i.test(
+    /\b(open|launch|start|kholo|chalu\s+karo|ughad|jao)\b.*\b(vscode|vs\s*code|youtube|github|spotify|gmail|calendar|drive|sheets|n8n|chrome|browser|downloads|settings|camera|notes|studio|calculator|maps|whatsapp|login)\b/i.test(
       lower
     ) ||
-    /(खोलो|उघडा|を開いて|열어줘)/i.test(cleaned)
+    /\b(vscode|vs\s*code|youtube|github|spotify|gmail|chrome|browser|downloads|flashlight|torch|bluetooth|wifi|notifications?)\b.*\b(kholo|open|on\s*karo|off\s*karo|dikhao|batao|check\s*karo)\b/i.test(
+      lower
+    ) ||
+    /(खोलो|उघडा|を開いて|열어줘)/.test(cleaned)
   ) {
     return { action: "open_app", query: cleaned, requiresConfirmation: false };
   }

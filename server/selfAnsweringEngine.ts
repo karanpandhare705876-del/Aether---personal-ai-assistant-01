@@ -1712,14 +1712,14 @@ export async function answerWithSelfAnsweringEngine(params: {
       language: responseLanguage,
       maxSentences: 4,
     });
-    if (extRes.answered) {
+    if (extRes.answered && extRes.confidence >= 0.45) {
       return {
         answered: true,
         methodUsed: "knowledge_retrieval",
         queryType,
         responseLanguage,
         resolvedQuery: effectiveQuery,
-        answer: `${extRes.answer}\n\n_(AETHER Extractive Context QA · Verified Knowledge Entry)_`,
+        answer: extRes.answer,
         confidence: extRes.confidence,
         subjectId: subject.id,
         subjectName: subject.name,

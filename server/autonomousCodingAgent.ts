@@ -306,9 +306,12 @@ const leftBtn = document.getElementById("leftBtn");
 const rightBtn = document.getElementById("rightBtn");
 const fireBtn = document.getElementById("fireBtn");
 
+function safeGet(key) { try { return localStorage.getItem(key); } catch { return null; } }
+function safeSet(key, val) { try { localStorage.setItem(key, val); } catch {} }
+
 let running = false;
 let score = 0;
-let best = Number(localStorage.getItem("aether_game_best") || 0);
+let best = Number(safeGet("aether_game_best") || 0);
 let lives = 3;
 let player = { x: 210, y: 492, w: 34, h: 24 };
 let keys = { left: false, right: false };
@@ -357,7 +360,7 @@ function step() {
         lives -= 1; livesEl.textContent = String(Math.max(0, lives));
         if (lives <= 0) {
           running = false;
-          if (score > best) { best = score; localStorage.setItem("aether_game_best", String(best)); bestEl.textContent = String(best); }
+          if (score > best) { best = score; safeSet("aether_game_best", String(best)); bestEl.textContent = String(best); }
           overlayMsg.textContent = "Game over! Final score: " + score;
           startBtn.textContent = "Play Again";
           overlay.classList.remove("hidden");
@@ -467,12 +470,15 @@ const input = document.getElementById("taskInput");
 const list = document.getElementById("taskList");
 const emptyMsg = document.getElementById("emptyMsg");
 
-let items = [];
-try { items = JSON.parse(localStorage.getItem(KEY) || "[]"); } catch { items = []; }
+function safeGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
+function safeSet(k, v) { try { localStorage.setItem(k, v); } catch {} }
 
-function save() { localStorage.setItem(KEY, JSON.stringify(items)); }
+let items = [];
+try { items = JSON.parse(safeGet(KEY) || "[]"); } catch { items = []; }
+
+function save() { safeSet(KEY, JSON.stringify(items)); }
 function render() {
-  list.innerHTML = "";
+  list.textContent = "";
   emptyMsg.style.display = items.length ? "none" : "block";
   items.forEach((it, idx) => {
     const li = document.createElement("li");
@@ -703,8 +709,11 @@ const pauseBtn = document.getElementById("pauseBtn");
 const GRID = 18;
 const CELL = canvas.width / GRID;
 
+function safeGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
+function safeSet(k, v) { try { localStorage.setItem(k, v); } catch {} }
+
 let snake = [], dir = { x: 1, y: 0 }, nextDir = { x: 1, y: 0 }, food = { x: 9, y: 9 };
-let score = 0, best = Number(localStorage.getItem("aether_snake_best") || 0);
+let score = 0, best = Number(safeGet("aether_snake_best") || 0);
 let running = false, paused = false, timer = null;
 bestEl.textContent = String(best);
 
@@ -735,7 +744,7 @@ function tick() {
   const head = { x: snake[0].x + dir.x, y: snake[0].y + dir.y };
   if (head.x < 0 || head.y < 0 || head.x >= GRID || head.y >= GRID || snake.some((s) => s.x === head.x && s.y === head.y)) {
     running = false; clearInterval(timer);
-    if (score > best) { best = score; localStorage.setItem("aether_snake_best", String(best)); bestEl.textContent = String(best); }
+    if (score > best) { best = score; safeSet("aether_snake_best", String(best)); bestEl.textContent = String(best); }
     msgEl.textContent = "Game Over! Score: " + score;
     startBtn.textContent = "Play Again";
     overlay.classList.remove("hidden");
@@ -998,8 +1007,11 @@ button.primary { background: #22d3ee; color: #04101a; border: 0; padding: 10px 2
 const toggleBtn = document.getElementById("toggleBtn");
 const resetBtn = document.getElementById("resetBtn");
 const sessionsEl = document.getElementById("sessions");
+function safeGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
+function safeSet(k, v) { try { localStorage.setItem(k, v); } catch {} }
+
 let modeSeconds = 25 * 60, left = modeSeconds, running = false, timer = null;
-let sessions = Number(localStorage.getItem("aether_pomodoro_sessions") || 0);
+let sessions = Number(safeGet("aether_pomodoro_sessions") || 0);
 sessionsEl.textContent = String(sessions);
 
 function format(sec) {
@@ -1017,7 +1029,7 @@ toggleBtn.onclick = () => {
     left -= 1;
     if (left <= 0) {
       left = 0; render(); stop();
-      sessions += 1; localStorage.setItem("aether_pomodoro_sessions", String(sessions));
+      sessions += 1; safeSet("aether_pomodoro_sessions", String(sessions));
       sessionsEl.textContent = String(sessions);
       return;
     }
@@ -1110,10 +1122,13 @@ button { background: #0284c7; color: #fff; border: 0; border-radius: 10px; paddi
 const form = document.getElementById("txForm");
 const list = document.getElementById("list");
 const balEl = document.getElementById("balance"), incEl = document.getElementById("income"), expEl = document.getElementById("expense");
-let items = [];
-try { items = JSON.parse(localStorage.getItem(KEY) || "[]"); } catch { items = []; }
+function safeGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
+function safeSet(k, v) { try { localStorage.setItem(k, v); } catch {} }
 
-function save() { localStorage.setItem(KEY, JSON.stringify(items)); }
+let items = [];
+try { items = JSON.parse(safeGet(KEY) || "[]"); } catch { items = []; }
+
+function save() { safeSet(KEY, JSON.stringify(items)); }
 function render() {
   let inc = 0, exp = 0;
   list.textContent = "";
@@ -1518,10 +1533,77 @@ export async function runAutonomousCodingAgent(params: {
     }
 
     if (!turn || !Array.isArray(turn.toolCalls) || turn.toolCalls.length === 0) {
-      if (round === 1 && !errorFeedback) {
+      if (runMode === "fix" || Boolean(errorFeedback)) {
+        // Attempt deterministic auto-repair and STILL run full diagnostics + tests before scoring!
+        const fixRes = await verifyAndAutoFixIdeProject(safeId);
+        if (fixRes.fixesApplied.length > 0) {
+          for (const fx of fixRes.fixesApplied) {
+            const matchFile = fx.match(/\b([a-zA-Z0-9._/-]+\.(?:js|mjs|ts|json|md|py|html|css))\b/);
+            if (matchFile) {
+              appliedChanges.push({
+                path: matchFile[1],
+                action: fx.toLowerCase().includes("added") || fx.toLowerCase().includes("generated") ? "created" : "updated",
+                bytes: 0,
+              });
+            }
+          }
+        }
+        steps.push(
+          makeStep(
+            "fix",
+            round,
+            fixRes.fixesApplied.length > 0 ? "Applied deterministic auto-repairs" : "Auto-repair scan completed",
+            fixRes.fixesApplied.length
+              ? fixRes.fixesApplied.join(" | ")
+              : "No unsafe storage, JSON, empty innerHTML, or missing test issues needed patching.",
+            fixRes.ok,
+            "run_command"
+          )
+        );
+        const [diagRes, tRes] = await Promise.all([
+          runIdeCommand(safeId, { mode: "diagnostics" }),
+          runIdeCommand(safeId, { mode: "test" }),
+        ]);
+        diagnosticsResult = diagRes;
+        testResult = tRes;
+        steps.push(
+          makeStep(
+            "verify",
+            round,
+            `Diagnostics ${diagRes.ok ? "PASSED" : "FAILED"}`,
+            (diagRes.stdout || diagRes.stderr || "Syntax check complete.").slice(0, 600),
+            diagRes.ok,
+            "run_command",
+            diagRes.durationMs
+          )
+        );
+        steps.push(
+          makeStep(
+            "verify",
+            round,
+            `Tests ${tRes.ok ? "PASSED" : "FAILED"}`,
+            (tRes.stdout || tRes.stderr || "Test suite executed.").slice(0, 600),
+            tRes.ok,
+            "run_command",
+            tRes.durationMs
+          )
+        );
+        if (diagRes.ok && tRes.ok) {
+          summary =
+            fixRes.fixesApplied.length > 0
+              ? `Fixed ${fixRes.fixesApplied.length} issue(s) and verified all diagnostics & unit tests passed.`
+              : `Verified workspace: ${fixRes.diagnosticsSummary} All unit tests passed.`;
+          steps.push(
+            makeStep("done", round, "Build & tests passed", `Verified cleanly in ${round} round(s).`, true)
+          );
+          errorFeedback = "";
+        } else {
+          summary = fixRes.diagnosticsSummary || "Diagnostics or tests reported issues to review.";
+        }
+        break;
+      } else if (round === 1) {
         turn = buildOfflineScaffold(instruction, paths, runMode);
       } else {
-        // Attempt deterministic auto-repair when errors exist in offline mode
         const fixRes = await verifyAndAutoFixIdeProject(safeId);
         steps.push(
           makeStep(
@@ -1530,7 +1612,7 @@ export async function runAutonomousCodingAgent(params: {
             "Auto-repair check executed",
             fixRes.fixesApplied.length
               ? fixRes.fixesApplied.join(" | ")
-              : "No additional deterministic fixes available without an online coding LLM.",
+              : "No additional deterministic fixes needed.",
             fixRes.ok,
             "run_command"
           )

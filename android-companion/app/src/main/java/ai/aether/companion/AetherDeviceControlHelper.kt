@@ -341,15 +341,106 @@ class AetherDeviceControlHelper(private val context: Context) {
             context,
             Manifest.permission.CAMERA
         ) == PackageManager.PERMISSION_GRANTED
+        val pm = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+        val ignoringBattery = pm.isIgnoringBatteryOptimizations(context.packageName)
 
         return JSONObject().apply {
             put("androidNative", true)
             put("accessibilityEnabled", AetherAccessibilityService.isEnabled())
+            put("notificationListenerEnabled", AetherNotificationListenerService.isEnabled(context))
             put("overlayEnabled", Settings.canDrawOverlays(context))
+            put("batteryUnrestricted", ignoringBattery)
             put("hasFlashlight", hasFlash)
             put("hasMicPermission", hasMic)
             put("hasCameraPermission", hasCamera)
             put("sdkInt", Build.VERSION.SDK_INT)
+        }.toString()
+    }
+
+    fun addCalendarEvent(title: String, description: String, startTimeMs: Long): Boolean {
+        val intent = Intent(Intent.ACTION_INSERT).apply {
+            data = android.provider.CalendarContract.Events.CONTENT_URI
+            putExtra(android.provider.CalendarContract.Events.TITLE, title.ifBlank { "AETHER Event" })
+            putExtra(android.provider.CalendarContract.Events.DESCRIPTION, description)
+            putExtra(android.provider.CalendarContract.EXTRA_EVENT_BEGIN_TIME, startTimeMs)
+            putExtra(android.provider.CalendarContract.EXTRA_EVENT_END_TIME, startTimeMs + 3600_000L)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Execute -> Verify -> Retry -> Recover loop for multi-step Android UI plans.
+     */
+    fun executeMultiStepPlanJson(stepsJson: String): String {
+        val results = JSONArray()
+        var completed = 0
+        val steps = try {
+            JSONArray(stepsJson)
+        } catch (_: Exception) {
+            return JSONObject().put("ok", false).put("summary", "Invalid steps JSON.").toString()
+        }
+        for (i in 0 until steps.length().coerceAtMost(15)) {
+            val step = steps.optJSONObject(i) ?: continue
+            val action = step.optString("action", "")
+            val target = step.optString("target", "")
+            val expectedText = step.optString("verifyText", "")
+            val retries = step.optInt("retries", 1).coerceIn(0, 3)
+
+            var ok = false
+            var attempts = 0
+            while (attempts <= retries && !ok) {
+                attempts += 1
+                ok = when (action) {
+                    "launch_app" -> launchApp(target, step.optString("fallbackUrl", "")) || launchAppByLabel(target)
+                    "open_url" -> openUrl(target)
+                    "wait" -> {
+                        try {
+                            Thread.sleep(target.toLongOrNull()?.coerceIn(200L, 4000L) ?: 600L)
+                            true
+                        } catch (_: InterruptedException) {
+                            false
+                        }
+                    }
+                    else -> performAccessibilityAction(action, target)
+                }
+                if (ok && expectedText.isNotBlank()) {
+                    try { Thread.sleep(350L) } catch (_: InterruptedException) {}
+                    val dump = dumpScreenHierarchyJson()
+                    ok = dump.contains(expectedText, ignoreCase = true)
+                }
+                if (!ok && attempts <= retries) {
+                    try { Thread.sleep(400L * attempts) } catch (_: InterruptedException) {}
+                }
+            }
+            if (ok) completed += 1
+            results.put(JSONObject().apply {
+                put("step", i + 1)
+                put("action", action)
+                put("ok", ok)
+                put("attempts", attempts)
+            })
+            if (!ok && !step.optBoolean("optional", false)) {
+                return JSONObject().apply {
+                    put("ok", false)
+                    put("completed", completed)
+                    put("total", steps.length())
+                    put("summary", "Stopped at step ${i + 1} ($action) after $attempts attempt(s).")
+                    put("results", results)
+                }.toString()
+            }
+        }
+        return JSONObject().apply {
+            put("ok", true)
+            put("completed", completed)
+            put("total", steps.length())
+            put("summary", "Completed $completed/${steps.length()} Android automation steps.")
+            put("results", results)
         }.toString()
     }
 }

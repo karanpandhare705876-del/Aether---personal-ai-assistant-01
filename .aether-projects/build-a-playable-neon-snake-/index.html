@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>AETHER Neon Snake</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <main class="shell">
+    <header class="hud">
+      <span>Score: <strong id="score">0</strong></span>
+      <span>Best: <strong id="best">0</strong></span>
+      <button id="pauseBtn" type="button" class="mini">Pause</button>
+    </header>
+    <div class="board-wrap">
+      <canvas id="board" width="360" height="360" aria-label="Snake game board"></canvas>
+      <div id="overlay" class="overlay">
+        <h1>Neon Snake</h1>
+        <p id="msg">Use Arrow keys or the touch pad below.</p>
+        <button id="startBtn" type="button">Play Snake</button>
+      </div>
+    </div>
+    <div class="pad">
+      <div></div><button data-dir="up" type="button">▲</button><div></div>
+      <button data-dir="left" type="button">◀</button><button data-dir="down" type="button">▼</button><button data-dir="right" type="button">▶</button>
+    </div>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

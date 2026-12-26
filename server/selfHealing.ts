@@ -705,3 +705,168 @@ export async function runLiveTypecheckVerification(): Promise<VerificationRunSum
     return summary;
   }
 }
+
+export interface EcosystemSelfRepairAudit {
+  ok: boolean;
+  checkedAt: number;
+  overallStatus: HealthSeverity;
+  moduleDiagnostics: ReturnType<typeof runModuleHealthDiagnostics>;
+  database: {
+    connected: boolean;
+    schemaVersion: number;
+    integrityStatus: string;
+    ftsOk: boolean;
+    ftsRepaired: boolean;
+    tableCounts: Record<string, number>;
+  };
+  dependencies: {
+    declaredCount: number;
+    missingPackages: string[];
+  };
+  enginesManifest: {
+    total: number;
+    verified: number;
+    mismatched: string[];
+    excluded: string[];
+  };
+  apiProbes: Array<{
+    path: string;
+    status: number;
+    ok: boolean;
+    latencyMs: number;
+  }>;
+}
+
+export async function runEcosystemSelfRepairAudit(options?: {
+  port?: number;
+  probeLocalApi?: boolean;
+}): Promise<EcosystemSelfRepairAudit> {
+  const checkedAt = Date.now();
+  const moduleDiagnostics = runModuleHealthDiagnostics();
+  const { verifyAndRepairFts5Consistency } = await import("./database.ts");
+  const dbSnap = getDatabaseStatusSnapshot();
+  const fts = verifyAndRepairFts5Consistency();
+
+  // Check declared dependencies in package.json exist inside node_modules
+  const missingPackages: string[] = [];
+  let declaredCount = 0;
+  try {
+    const pkgJson = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), "package.json"), "utf8")
+    ) as { dependencies?: Record<string, string> };
+    const deps = Object.keys(pkgJson.dependencies || {});
+    declaredCount = deps.length;
+    for (const dep of deps) {
+      const modDir = path.resolve(process.cwd(), "node_modules", dep);
+      if (!fs.existsSync(modDir)) missingPackages.push(dep);
+    }
+  } catch {
+    // non-fatal
+  }
+
+  // Verify local engine SHA-256 manifest
+  const { getEnginesManifest } = await import("./localEngineManager.ts");
+  const manifest = await getEnginesManifest();
+  const manifestEntries = Object.values(manifest.engines);
+  const verified = manifestEntries.filter((e) => e.integrityStatus === "verified").length;
+  const mismatched = manifestEntries
+    .filter((e) => e.integrityStatus === "mismatch")
+    .map((e) => e.id);
+  const excluded = manifestEntries
+    .filter((e) => e.integrityStatus === "excluded")
+    .map((e) => e.id);
+
+  // Optional loopback health probe for core local API routes
+  const apiProbes: EcosystemSelfRepairAudit["apiProbes"] = [];
+  if (options?.probeLocalApi) {
+    const port = options.port || Number(process.env.PORT || 3000);
+    const routes = [
+      "/api/engines",
+      "/api/engines/manifest",
+      "/api/agents/specialists",
+      "/api/coding/catalog",
+    ];
+    for (const route of routes) {
+      const t0 = Date.now();
+      try {
+        const resp = await fetch(`http://127.0.0.1:${port}${route}`, {
+          signal: AbortSignal.timeout(4000),
+        });
+        apiProbes.push({
+          path: route,
+          status: resp.status,
+          ok: resp.status >= 200 && resp.status < 400,
+          latencyMs: Date.now() - t0,
+        });
+      } catch {
+        apiProbes.push({ path: route, status: 0, ok: false, latencyMs: Date.now() - t0 });
+      }
+    }
+  }
+
+  const hasCritical =
+    !dbSnap.connected ||
+    dbSnap.integrityStatus !== "ok" ||
+    missingPackages.length > 0 ||
+    moduleDiagnostics.overallStatus === "critical";
+  const hasDegraded =
+    !fts.ok ||
+    mismatched.length > 0 ||
+    apiProbes.some((p) => !p.ok) ||
+    moduleDiagnostics.overallStatus === "degraded";
+
+  return {
+    ok: !hasCritical,
+    checkedAt,
+    overallStatus: hasCritical ? "critical" : hasDegraded ? "degraded" : "healthy",
+    moduleDiagnostics,
+    database: {
+      connected: dbSnap.connected,
+      schemaVersion: dbSnap.schemaVersion,
+      integrityStatus: dbSnap.integrityStatus,
+      ftsOk: fts.ok,
+      ftsRepaired: fts.repaired,
+      tableCounts: dbSnap.tableCounts,
+    },
+    dependencies: {
+      declaredCount,
+      missingPackages,
+    },
+    enginesManifest: {
+      total: manifestEntries.length,
+      verified,
+      mismatched,
+      excluded,
+    },
+    apiProbes,
+  };
+}
+
+export function rollbackRepairCheckpoint(repairId: string): {
+  ok: boolean;
+  restoredFiles: string[];
+  error?: string;
+} {
+  const rec = healingState.repairs.find((r) => r.id === repairId);
+  if (!rec || !rec.checkpointPath) {
+    return { ok: false, restoredFiles: [], error: "Repair checkpoint not found." };
+  }
+  const resolvedCheckpoint = path.resolve(rec.checkpointPath);
+  if (!resolvedCheckpoint.startsWith(CHECKPOINT_DIR + path.sep) || !fs.existsSync(resolvedCheckpoint)) {
+    return { ok: false, restoredFiles: [], error: "Checkpoint directory is missing or invalid." };
+  }
+  const restoredFiles: string[] = [];
+  for (const entry of fs.readdirSync(resolvedCheckpoint)) {
+    if (!entry.endsWith(".json")) continue;
+    const src = path.join(resolvedCheckpoint, entry);
+    const dst = path.join(DATA_DIR, path.basename(entry));
+    if (!path.resolve(dst).startsWith(DATA_DIR + path.sep)) continue;
+    fs.copyFileSync(src, dst);
+    restoredFiles.push(entry);
+  }
+  rec.status = "rolled_back";
+  rec.resultDetail = `Rolled back ${restoredFiles.length} file(s) from checkpoint.`;
+  saveHealingState();
+  return { ok: true, restoredFiles };
+}
+

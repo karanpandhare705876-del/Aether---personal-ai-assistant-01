@@ -318,11 +318,13 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         pendingWebPermissionRequest?.deny()
         pendingWebPermissionRequest = null
+        bridgeClient.stopPolling()
         audioManager.release()
         super.onDestroy()
     }
 
     private val deviceControl by lazy { AetherDeviceControlHelper(this) }
+    private val bridgeClient by lazy { AetherBridgeClient(this, deviceControl) }
 
     inner class AetherAndroidBridge {
         @JavascriptInterface
@@ -574,6 +576,49 @@ class MainActivity : AppCompatActivity() {
                     webView.loadUrl(getSafeHostUrl())
                 }
             }
+            bridgeClient.startPolling()
         }
+
+        @JavascriptInterface
+        fun pairWithBridge(serverUrl: String, code: String, deviceName: String): String =
+            bridgeClient.pair(serverUrl, code, deviceName)
+
+        @JavascriptInterface
+        fun getBridgeStatus(): String = bridgeClient.getStatusJson()
+
+        @JavascriptInterface
+        fun disconnectBridge() {
+            bridgeClient.disconnect()
+        }
+
+        @JavascriptInterface
+        fun isNotificationListenerEnabled(): Boolean =
+            AetherNotificationListenerService.isEnabled(this@MainActivity)
+
+        @JavascriptInterface
+        fun openNotificationListenerSettings() {
+            runOnUiThread {
+                try {
+                    startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun getRecentNotifications(): String =
+            AetherNotificationListenerService.getRecentNotificationsJson()
+
+        @JavascriptInterface
+        fun replyToNotification(key: String, replyText: String): Boolean =
+            AetherNotificationListenerService.replyToNotification(key, replyText)
+
+        @JavascriptInterface
+        fun addCalendarEvent(title: String, description: String, startTimeMs: Long): Boolean =
+            deviceControl.addCalendarEvent(title, description, startTimeMs)
+
+        @JavascriptInterface
+        fun executeMultiStepPlan(stepsJson: String): String =
+            deviceControl.executeMultiStepPlanJson(stepsJson)
     }
 }

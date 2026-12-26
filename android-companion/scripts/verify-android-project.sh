@@ -19,6 +19,8 @@ required_files=(
   "app/src/main/java/ai/aether/companion/AetherOverlayService.kt"
   "app/src/main/java/ai/aether/companion/AerisOverlayService.kt"
   "app/src/main/java/ai/aether/companion/AetherAccessibilityService.kt"
+  "app/src/main/java/ai/aether/companion/AetherNotificationListenerService.kt"
+  "app/src/main/java/ai/aether/companion/AetherBridgeClient.kt"
   "app/src/main/java/ai/aether/companion/AetherDeviceControlHelper.kt"
   "app/src/main/java/ai/aether/companion/AetherQuickTileService.kt"
   "app/src/main/java/ai/aether/companion/AetherAudioManager.kt"

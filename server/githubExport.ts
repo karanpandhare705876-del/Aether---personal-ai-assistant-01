@@ -38,6 +38,8 @@ const ALLOWED_DIRECTORIES = [
   "public/assets",
   "android-companion",
   "desktop",
+  "laptop-agent",
+  "scripts",
   ".github",
 ];
 
@@ -162,6 +164,14 @@ export function buildGithubExportReadme(fileCount: number): string {
     '- Set `AETHER_ANDROID_HOST_URL` (or `APP_URL`) before running `./android-companion/scripts/build-apk.sh` so the APK points directly to your hosted AETHER backend.',
     '- API keys (`GEMINI_API_KEY`, `OPENAI_API_KEY`, etc.) remain server-only in `.env` or runtime `.aether-vault/` and are never exported in client bundles or GitHub ZIP archives.',
     "",
+    "## 6. Automation Ecosystem (Playwright + Laptop Agent + n8n)",
+    "```bash",
+    "npm run automation:doctor",
+    "cd laptop-agent && npm install && node setup.mjs",
+    "```",
+    "- Heavy desktop/browser tools remain isolated inside `laptop-agent/` and server workers — never bundled into the mobile UI.",
+    "- Run `node laptop-agent/aether-laptop-agent.mjs --server https://YOUR-AETHER-URL --pair XXXX-YYYY` once to pair your PC with persistent token storage.",
+    "",
   ].join("\n");
 }
 
@@ -216,7 +226,18 @@ export async function buildFullGithubSourceZipBuffer(
     runtime: "node>=22",
     exportedAt: new Date().toISOString(),
     fileCount: addedPaths.length + 2,
-    enginesSupported: ["aether-neural-core", "ollama", "llama_cpp", "gemini", "openai", "anthropic"],
+    enginesSupported: [
+      "aether-neural-core",
+      "playwright-browser-automation",
+      "device-bridge",
+      "laptop-agent",
+      "android-companion",
+      "ollama",
+      "llama_cpp",
+      "gemini",
+      "openai",
+      "anthropic",
+    ],
     secretsExcluded: true,
   };
 

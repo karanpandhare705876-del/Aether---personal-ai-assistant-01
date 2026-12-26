@@ -271,7 +271,7 @@ interface MainChatbotProps {
   onSendMessage: (
     text: string,
     attachments: ChatAttachment[],
-    options: { deepThinking: boolean; webSearch: boolean }
+    options: { deepThinking: boolean; webSearch: boolean; codingAgentMode?: boolean }
   ) => Promise<void> | void;
   onGenerateInlineImage: (prompt: string) => Promise<void>;
   onRegenerateResponse: (
@@ -555,9 +555,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
       } catch {
         // Ignore storage quota errors
       }
-      if (nextMode === "coding_agent") {
-        setWorkspaceTab("agent");
-      } else if (workspaceTab === "agent") {
+      if (nextMode === "normal" && workspaceTab === "agent") {
         setWorkspaceTab("chat");
       }
     },
@@ -2091,7 +2089,11 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     await onSendMessage(
       trimmed || "Analyze the attached content.",
       atts,
-      { deepThinking, webSearch: effectiveWebSearch }
+      {
+        deepThinking,
+        webSearch: effectiveWebSearch,
+        codingAgentMode: composerAgentMode === "coding_agent",
+      }
     );
   };
 
@@ -3884,10 +3886,10 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
 
                 <div className="flex w-full items-end">
                   {(() => {
+                    const isCodingAgentActive = composerAgentMode === "coding_agent";
                     const hasActiveTool =
-                      deepThinking || effectiveWebSearch || imageGenMode;
-                    const useStacked = true;
-                    const normalIdentityLabel = activeCompanion === "aether" ? "AETHER" : "AERIS";
+                      deepThinking || effectiveWebSearch || imageGenMode || isCodingAgentActive;
+                    const useStacked = hasActiveTool;
                     return (
                       <div
                         className={`relative flex flex-1 min-w-0 flex-wrap items-end rounded-[26px] border border-white/12 bg-[#212124] px-2.5 focus-within:border-white/28 transition-[border-color,box-shadow] duration-150 shadow-[0_8px_28px_rgba(0,0,0,0.65)] ${
@@ -3896,120 +3898,39 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                             : "gap-x-1 gap-y-0 py-1.5"
                         }`}
                       >
-                        {/* Blue-marked composer selection row: Agent Selector (Normal vs Coding Agent) + Active Tool Chips */}
-                        <div
-                          data-testid="active-tools-bar"
-                          className="order-0 basis-full flex flex-wrap items-center gap-1.5 px-1 pb-0.5"
-                        >
-                          <div ref={agentPickerRef} className="relative shrink-0">
-                            <button
-                              type="button"
-                              data-testid="composer-agent-selector"
-                              aria-haspopup="menu"
-                              aria-expanded={agentPickerOpen}
-                              onClick={() => setAgentPickerOpen((v) => !v)}
-                              className={`inline-flex items-center gap-2 rounded-full border pl-1.5 pr-2.5 py-1 text-[12.5px] font-medium whitespace-nowrap transition-all duration-150 cursor-pointer touch-manipulation ${
-                                composerAgentMode === "coding_agent"
-                                  ? "border-white/40 bg-white/[0.18] text-white shadow-[0_2px_12px_rgba(255,255,255,0.08)]"
-                                  : "border-white/22 bg-white/[0.1] text-white hover:bg-white/[0.16] hover:border-white/35"
-                              }`}
-                            >
-                              {composerAgentMode === "coding_agent" ? (
-                                <AgentCoreIcon className="h-[18px] w-[18px] shrink-0 grayscale brightness-[1.9] contrast-125" animated={false} />
-                              ) : (
-                                <AerisLogo className="h-[18px] w-[18px] shrink-0 ring-1 ring-white/30" />
-                              )}
-                              <span className="tracking-wide">
-                                {composerAgentMode === "coding_agent"
-                                  ? "Coding Agent"
-                                  : normalIdentityLabel}
-                              </span>
-                              <ChevronDown
-                                className={`h-3.5 w-3.5 text-white/75 transition-transform duration-150 ${
-                                  agentPickerOpen ? "rotate-180" : ""
-                                }`}
-                              />
-                            </button>
-
-                            {agentPickerOpen && (
-                              <div
-                                role="menu"
-                                data-testid="composer-agent-menu"
-                                className="aether-menu-enter absolute bottom-10 left-0 z-40 w-[248px] max-w-[80vw] rounded-2xl border border-white/15 bg-[#12141a]/98 backdrop-blur-xl p-1.5 shadow-[0_18px_48px_rgba(0,0,0,0.85)] space-y-1"
-                              >
+                        {hasActiveTool && (
+                          <div
+                            data-testid="active-tools-bar"
+                            className="order-0 basis-full flex flex-wrap items-center gap-1.5 px-1 pb-0.5"
+                          >
+                            {isCodingAgentActive && (
+                              <>
+                                <span
+                                  data-testid="active-tool-coding-agent"
+                                  className="inline-flex items-center gap-1.5 rounded-full border border-white/30 bg-white/[0.16] pl-1.5 pr-1.5 py-1 text-[12.5px] font-medium text-white shadow-[0_2px_10px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.18)] whitespace-nowrap shrink-0"
+                                >
+                                  <AgentCoreIcon className="h-[18px] w-[18px] shrink-0 grayscale brightness-[1.9] contrast-125" animated={false} />
+                                  <span>Coding Agent</span>
+                                  <button
+                                    type="button"
+                                    data-testid="deactivate-coding-agent-btn"
+                                    onClick={() => selectComposerAgentMode("normal")}
+                                    aria-label="Switch back to normal chat"
+                                    className="ml-0.5 flex h-[18px] w-[18px] items-center justify-center rounded-full bg-white/10 text-white/90 hover:bg-white/25 hover:text-white transition-colors cursor-pointer touch-manipulation"
+                                  >
+                                    <X className="h-3 w-3" />
+                                  </button>
+                                </span>
                                 <button
                                   type="button"
-                                  role="menuitemradio"
-                                  aria-checked={composerAgentMode === "normal"}
-                                  data-testid="agent-option-normal"
-                                  onClick={() => selectComposerAgentMode("normal")}
-                                  className={`w-full flex items-center justify-between gap-2.5 rounded-xl px-2.5 py-2.5 text-left transition-colors cursor-pointer touch-manipulation ${
-                                    composerAgentMode === "normal"
-                                      ? "bg-white/[0.12] border border-white/25 text-white"
-                                      : "border border-transparent text-neutral-200 hover:bg-white/[0.07]"
-                                  }`}
+                                  data-testid="open-coding-agent-workspace-pill"
+                                  onClick={() => setWorkspaceTab("agent")}
+                                  className="inline-flex items-center gap-1 rounded-full border border-white/25 bg-white text-black px-2.5 py-1 text-[11.5px] font-semibold hover:bg-neutral-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                                 >
-                                  <div className="flex items-center gap-2.5 min-w-0">
-                                    <AerisLogo className="h-7 w-7 shrink-0 ring-1 ring-white/25" />
-                                    <div className="min-w-0">
-                                      <div className="text-xs font-semibold text-white truncate">
-                                        {normalIdentityLabel} · Normal
-                                      </div>
-                                      <div className="text-[10.5px] text-neutral-400 truncate">
-                                        Chat, live web search &amp; reasoning
-                                      </div>
-                                    </div>
-                                  </div>
-                                  {composerAgentMode === "normal" && (
-                                    <Check className="h-4 w-4 shrink-0 text-white" />
-                                  )}
+                                  <span>Open Workspace</span>
                                 </button>
-
-                                <button
-                                  type="button"
-                                  role="menuitemradio"
-                                  aria-checked={composerAgentMode === "coding_agent"}
-                                  data-testid="agent-option-coding"
-                                  onClick={() => selectComposerAgentMode("coding_agent")}
-                                  className={`w-full flex items-center justify-between gap-2.5 rounded-xl px-2.5 py-2.5 text-left transition-colors cursor-pointer touch-manipulation ${
-                                    composerAgentMode === "coding_agent"
-                                      ? "bg-white/[0.12] border border-white/25 text-white"
-                                      : "border border-transparent text-neutral-200 hover:bg-white/[0.07]"
-                                  }`}
-                                >
-                                  <div className="flex items-center gap-2.5 min-w-0">
-                                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/20 bg-white/[0.08]">
-                                      <AgentCoreIcon className="h-5 w-5 grayscale brightness-[1.9] contrast-125" animated={false} />
-                                    </span>
-                                    <div className="min-w-0">
-                                      <div className="text-xs font-semibold text-white truncate">
-                                        Coding Agent
-                                      </div>
-                                      <div className="text-[10.5px] text-neutral-400 truncate">
-                                        Open autonomous builder &amp; sandbox
-                                      </div>
-                                    </div>
-                                  </div>
-                                  {composerAgentMode === "coding_agent" && (
-                                    <Check className="h-4 w-4 shrink-0 text-white" />
-                                  )}
-                                </button>
-                              </div>
+                              </>
                             )}
-                          </div>
-
-                          {composerAgentMode === "coding_agent" && (
-                            <button
-                              type="button"
-                              data-testid="open-coding-agent-workspace-pill"
-                              onClick={() => setWorkspaceTab("agent")}
-                              className="inline-flex items-center gap-1 rounded-full border border-white/25 bg-white text-black px-2.5 py-1 text-[11.5px] font-semibold hover:bg-neutral-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                            >
-                              <span>Open Workspace</span>
-                            </button>
-                          )}
-
-                          {hasActiveTool && (
                             <>
                               {deepThinking && (
                                 <span
@@ -4063,8 +3984,8 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                                 </span>
                               )}
                             </>
-                          )}
-                        </div>
+                          </div>
+                        )}
 
                         {/* Subtle top fade mask when scrolling inside a long message */}
                         {composerScrolledTop && useStacked && (
@@ -4331,17 +4252,51 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                               <button
                                 type="button"
                                 data-testid="plus-agent-btn"
+                                aria-pressed={composerAgentMode === "coding_agent"}
                                 onClick={() => {
+                                  const next = composerAgentMode === "coding_agent" ? "normal" : "coding_agent";
+                                  selectComposerAgentMode(next);
+                                  if (next === "coding_agent") {
+                                    setImageGenMode(false);
+                                  }
                                   setPlusSubmenu("root");
                                   setPlusOpen(false);
-                                  setWorkspaceTab("agent");
+                                  composerRef.current?.focus();
                                 }}
-                                className="flex w-full min-h-[48px] sm:min-h-[50px] items-center gap-3 rounded-[15px] px-2.5 py-1.5 text-[14.5px] font-medium text-white hover:bg-white/10 active:bg-white/15 transition-colors cursor-pointer touch-manipulation"
+                                className={`flex w-full min-h-[48px] sm:min-h-[50px] items-center justify-between gap-2 rounded-[15px] px-2.5 py-1.5 text-[14.5px] font-medium transition-colors cursor-pointer touch-manipulation ${
+                                  composerAgentMode === "coding_agent"
+                                    ? "border border-white/25 bg-white/[0.12] text-white hover:bg-white/[0.17]"
+                                    : "border border-transparent text-white hover:bg-white/10 active:bg-white/15"
+                                }`}
                               >
-                                <span className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full bg-[#35353a]">
-                                  <AgentCoreIcon className="h-[24px] w-[24px] grayscale brightness-[1.9] contrast-125" animated={false} />
+                                <span className="flex min-w-0 items-center gap-3">
+                                  <span
+                                    className={`flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full transition-colors ${
+                                      composerAgentMode === "coding_agent"
+                                        ? "bg-white text-black shadow-[0_2px_10px_rgba(255,255,255,0.2)]"
+                                        : "bg-[#35353a] text-white"
+                                    }`}
+                                  >
+                                    <AgentCoreIcon
+                                      className={`h-[24px] w-[24px] ${
+                                        composerAgentMode === "coding_agent"
+                                          ? "grayscale brightness-[0.2] contrast-150"
+                                          : "grayscale brightness-[1.9] contrast-125"
+                                      }`}
+                                      animated={false}
+                                    />
+                                  </span>
+                                  <span className="truncate">Coding Agent</span>
                                 </span>
-                                <span className="truncate">Coding Agent</span>
+                                <span
+                                  className={`shrink-0 pr-1 text-[11.5px] font-semibold ${
+                                    composerAgentMode === "coding_agent"
+                                      ? "text-white"
+                                      : "text-neutral-400"
+                                  }`}
+                                >
+                                  {composerAgentMode === "coding_agent" ? "ON" : "OFF"}
+                                </span>
                               </button>
 
                               <button

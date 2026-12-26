@@ -20,6 +20,11 @@ import {
   verifyAndAutoFixIdeProject,
 } from "./ideWorkspace.ts";
 import {
+  getCodingAgentStatus,
+  runAutonomousCodingAgent,
+  type AgentRunMode,
+} from "./autonomousCodingAgent.ts";
+import {
   classifyPromptCapabilities,
   orchestrateIntelligenceTurn,
   type OrchestratedPlan,
@@ -119,6 +124,7 @@ export interface AetherBrainTurnParams {
   forceOffline?: boolean;
   voiceIdentity?: VoiceIdentityId | string;
   activeCompanion?: "aether" | "aeris";
+  codingAgentMode?: boolean;
   signal?: AbortSignal;
   onState?: (state: BrainActivityStage) => void;
   onMeta?: (meta: {
@@ -1058,8 +1064,153 @@ export async function executeAetherBrainTurn(
     preComm.actionFollowUp?.type === "enable_web_search" &&
     Boolean(preComm.actionFollowUp.targetQuery);
 
+  const isExplicitCodingAgentRequest =
+    Boolean(params.codingAgentMode) ||
+    (/\b(build|create|make|generate|develop|banao|bana\s+do|banado|fix|debug|repair|upgrade|refactor|test)\b/i.test(
+      lastUserMsg
+    ) &&
+      /\b(snake|tic\s*tac\s*toe|todo|task\s*manager|pomodoro|focus\s*timer|budget|expense\s*tracker|calculator|space\s*shooter|arcade\s*game|2d\s*game|web\s*app|website|html\s*app|python\s*module|unit\s*test|app\.js|index\.html|styles\.css)\b/i.test(
+        lastUserMsg
+      ) &&
+      !/\b(what is|kya hai|kay he|explain|meaning|matlab|difference|compare|vs)\b/i.test(
+        lastUserMsg
+      ));
+
+  if (isExplicitCodingAgentRequest && lastUserMsg.trim().length >= 3) {
+    params.onState?.("thinking");
+    const runMode: AgentRunMode = /\b(fix|debug|repair|error|bug|crash)\b/i.test(lastUserMsg)
+      ? "fix"
+      : /\b(upgrade|improve|enhance|add feature|refactor|optimize)\b/i.test(lastUserMsg)
+      ? "upgrade"
+      : /\b(write test|add test|run test|unit test)\b/i.test(lastUserMsg)
+      ? "test"
+      : "build";
+    const isAetherComp = params.activeCompanion === "aether";
+    try {
+      const agentStatus = getCodingAgentStatus();
+      const agentRun = await runAutonomousCodingAgent({
+        instruction: lastUserMsg,
+        runMode,
+        maxIterations: 3,
+      });
+      const filesSummary =
+        agentRun.appliedChanges.length > 0
+          ? agentRun.appliedChanges.map((c) => `- \`${c.path}\` (${c.action})`).join("\n")
+          : "- Verified existing workspace files";
+      const diagLine = agentRun.diagnosticsResult?.ok
+        ? `PASSED (${agentRun.diagnosticsResult.stdout || "clean syntax & JSON"})`
+        : `ISSUES (${(agentRun.diagnosticsResult?.stderr || "check logs").slice(0, 180)})`;
+      const testLine = agentRun.testResult?.ok
+        ? `PASSED`
+        : `FAILED (${(agentRun.testResult?.stderr || "no passing tests").slice(0, 180)})`;
+      const intro = isAetherComp
+        ? `**Coding Agent Execution Complete** (\`${agentRun.runMode.toUpperCase()}\` · Project: \`${agentRun.projectId}\`)`
+        : `Done! Maine **Coding Agent** se yeh kaam complete kar diya hai (\`${agentRun.projectId}\`) 😄`;
+      const replyText = [
+        intro,
+        "",
+        agentRun.summary,
+        "",
+        `**Engine:** ${agentRun.modelLabel}${agentStatus.offlinePolicy ? " (Local Offline Sandbox)" : ""}`,
+        `**Quality Score:** ${agentRun.qualityScore}/100 (${agentRun.qualityNotes.join(", ")})`,
+        `**Diagnostics:** ${diagLine}`,
+        `**Unit Tests:** ${testLine}`,
+        "",
+        "**Changed Files:**",
+        filesSummary,
+        "",
+        `Tap **Open Workspace** in the Coding Agent bar to inspect code, run Live Preview, edit, or export ZIP.`,
+      ].join("\n");
+
+      const enginesUsed = [
+        "AETHER Central Brain",
+        "Autonomous Coding Agent",
+        "Sandbox Verifier",
+      ];
+      const inferenceStatus: BrainInferenceStatus =
+        agentRun.status === "completed"
+          ? agentRun.usedOnlineModel
+            ? "llm"
+            : "deterministic"
+          : "fallback";
+      params.onMeta?.({
+        providerMode: agentRun.usedOnlineModel ? "coding-agent-online" : "coding-agent-sandbox",
+        activeProvider: agentRun.usedOnlineModel ? "coding-agent" : "builtin",
+        activeProviderName: "Coding Agent",
+        activeModel: agentRun.modelLabel,
+        operatingMode: isStrictOffline ? "offline" : "auto",
+        usedFallback: !agentRun.usedOnlineModel,
+        inferenceStatus,
+        detectedLanguage: preComm.language,
+        enginesUsed,
+        reasoningMeta: {
+          layers: preCap.layers,
+          thinkingDepth: preCap.thinkingDepth,
+          confidenceScore: agentRun.qualityScore,
+          confidenceLabel:
+            agentRun.qualityScore >= 85
+              ? "High"
+              : agentRun.qualityScore >= 55
+              ? "Moderate"
+              : "Uncertain",
+          uncertaintyNotes: agentRun.usedOnlineModel
+            ? []
+            : ["Executed in local offline coding sandbox (no cloud LLM key active)."],
+          cycleSteps: agentRun.steps.slice(0, 6).map((s) => ({
+            step: s.phase,
+            detail: s.title,
+          })),
+          confirmationRequired: agentRun.pendingApprovals.some((a) => a.status === "pending"),
+          riskLevel: preCap.safetyEvaluation.riskLevel,
+        },
+        brainMemoriesUsed: brainMemories.length,
+      });
+      params.onChunk?.(replyText);
+      return {
+        ok: true,
+        reply: replyText,
+        providerMode: agentRun.usedOnlineModel ? "coding-agent-online" : "coding-agent-sandbox",
+        activeProvider: agentRun.usedOnlineModel ? "coding-agent" : "builtin",
+        activeProviderName: "Coding Agent",
+        activeModel: agentRun.modelLabel,
+        operatingMode: isStrictOffline ? "offline" : "auto",
+        usedFallback: !agentRun.usedOnlineModel,
+        inferenceStatus,
+        detectedLanguage: preComm.language,
+        enginesUsed,
+        webResults: [],
+      };
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : "Coding Agent run failed.";
+      const fallbackReply = isAetherComp
+        ? `Coding Agent could not complete the run: ${errMsg}`
+        : `Oops, Coding Agent run mein ek issue aa gaya: ${errMsg}`;
+      params.onChunk?.(fallbackReply);
+      return {
+        ok: true,
+        reply: fallbackReply,
+        providerMode: "coding-agent-error",
+        activeProvider: "builtin",
+        activeProviderName: "Coding Agent",
+        activeModel: "Offline Scaffold Engine",
+        operatingMode: isStrictOffline ? "offline" : "auto",
+        usedFallback: true,
+        fallbackReason: errMsg,
+        inferenceStatus: "error",
+        detectedLanguage: preComm.language,
+        enginesUsed: ["AETHER Central Brain", "Autonomous Coding Agent"],
+        webResults: [],
+      };
+    }
+  }
+
+  const isBasicChatbotDefinition =
+    /\b(chatbot|chat\s*bot)\b/i.test(lastUserMsg) &&
+    /\b(kya|kay|what|meaning|matlab|explain|define|hota|he|hai)\b/i.test(lastUserMsg);
+
   const willSearchWeb =
     !isStrictOffline &&
+    !isBasicChatbotDefinition &&
     (Boolean(params.forceWebSearch) || preCap.needsWebResearch || wantsPreFollowUpWebSearch) &&
     !preComm.isLanguageCoaching &&
     !preComm.isIdentityQuery &&

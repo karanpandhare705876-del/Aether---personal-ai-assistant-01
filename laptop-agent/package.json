@@ -1,0 +1,19 @@
+{
+  "name": "aether-laptop-agent",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Isolated AETHER Laptop / PC Automation Agent (Playwright + Desktop OS controls)",
+  "scripts": {
+    "start": "node aether-laptop-agent.mjs",
+    "doctor": "node aether-laptop-agent.mjs --doctor",
+    "setup": "node setup.mjs",
+    "install:browsers": "npx playwright install chromium"
+  },
+  "dependencies": {
+    "playwright": "^1.66.1"
+  },
+  "optionalDependencies": {
+    "@nut-tree-fork/nut-js": "^4.2.6"
+  }
+}

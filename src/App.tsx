@@ -3376,6 +3376,7 @@ export default function App() {
         deepThinking: boolean;
         webSearch: boolean;
         forceWebSearch?: boolean;
+        codingAgentMode?: boolean;
       },
       projectForContext?: ChatProject | null
     ) => {
@@ -3416,7 +3417,10 @@ export default function App() {
             query: promptWords.slice(0, 4).join(" "),
             libraryItems: libraryItemsRef.current,
             chatProjects: chatProjectsRef.current,
-            conversations: conversationsRef.current.slice(0, 12),
+            conversations: conversationsRef.current
+              .filter((c) => c.id !== convId)
+              .slice(0, 12),
+            excludeQueryEcho: lastPrompt,
           });
       const knowledgeContext =
         kbHits.length > 0
@@ -3643,6 +3647,7 @@ export default function App() {
             modelRouterPref: routerPref,
             voiceIdentity: voiceSettingsRef.current.activeVoice,
             activeCompanion: activeCompanionRef.current,
+            codingAgentMode: Boolean(options.codingAgentMode),
           }),
         });
 
@@ -3942,7 +3947,7 @@ export default function App() {
     async (
       text: string,
       attachments: ChatAttachment[],
-      options: { deepThinking: boolean; webSearch: boolean },
+      options: { deepThinking: boolean; webSearch: boolean; codingAgentMode?: boolean },
       targetConvId?: string
     ) => {
       const curActiveConv = activeConversationRef.current;

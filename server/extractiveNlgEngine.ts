@@ -577,16 +577,24 @@ export function parseContextBlocksForExtraction(params: {
   const sources: ExtractiveContextSource[] = [];
 
   if (params.knowledgeContext && params.knowledgeContext.trim()) {
-    const rawBlocks = params.knowledgeContext
-      .split(/\n{2,}|(?=^\[?\d+\]?\s+)/m)
+    const cleanedKb = params.knowledgeContext
+      .replace(/^Relevant Personal Knowledge Matches:\s*/gim, "")
+      .trim();
+    const rawBlocks = cleanedKb
+      .split(/\n{2,}|(?=^\[(?:Library|Project|Conversation|Dataset|Note|Document):)/gim)
       .map((b) => b.trim())
-      .filter((b) => b.length >= 25);
+      .filter((b) => b.length >= 40)
+      .filter((b) => !/^\[Conversation:/i.test(b));
     rawBlocks.slice(0, 8).forEach((block, i) => {
       const firstLine = block.split("\n")[0]?.slice(0, 90) || `Saved Knowledge #${i + 1}`;
+      const cleanTitle = firstLine
+        .replace(/^[-*#[\]0-9.\s]+/, "")
+        .replace(/^(?:Library|Project|Dataset|Note|Document):\s*/i, "")
+        .trim();
       sources.push({
-        title: firstLine.replace(/^[-*#[\]0-9.\s]+/, "").trim() || `Saved Knowledge #${i + 1}`,
+        title: cleanTitle || `Saved Knowledge #${i + 1}`,
         sourceType: "knowledge",
-        text: block,
+        text: block.replace(/^\[[^\]]+\]\s*/, ""),
         reliabilityScore: 90,
       });
     });
@@ -596,7 +604,12 @@ export function parseContextBlocksForExtraction(params: {
     const memLines = params.memoryContext
       .split(/\n+/)
       .map((l) => l.trim())
-      .filter((l) => l.length >= 16 && !/^\[?(?:AETHER|USER|MEMORY)\b/i.test(l));
+      .filter(
+        (l) =>
+          l.length >= 20 &&
+          !/^\[?(?:AETHER|USER|MEMORY|Conversation)\b/i.test(l) &&
+          !/^Relevant Personal Knowledge Matches/i.test(l)
+      );
     if (memLines.length > 0) {
       sources.push({
         title: "Personal Memory & Project Context",

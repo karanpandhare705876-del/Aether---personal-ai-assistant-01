@@ -588,12 +588,12 @@ export function analyzeHumanCommunication(params: {
   const requestedStepNumber = parseRequestedStepNumber(lower);
 
   const isBareCasualCall =
-    /^(bro+|bhai+|yaar+|dost+|buddy|mate|aeris|aether|hey bro|hi bro|hello bro|hello bhai|hi bhai|hi buddy|suno|oye|oyo?)[?!.,\s]*$/i.test(
+    /^(bro+|bhai+|yaar+|dost+|buddy|mate|aeris|aerish|arise|aris|aether|hey bro|hi bro|hello bro|hello bhai|hi bhai|hi buddy|suno|oye|oyo?)[?!.,\s]*$/i.test(
       lower
     );
 
   const isCasualCheckIn =
-    /\b(kya kar rahi ho|kya kar rahe ho|kya kr rahi ho|what are you doing|kya chal raha|what'?s going on|whats going on|sab badhiya|kaisa chal raha|kaise ja raha)\b/i.test(
+    /\b(kya haal hai|kya haal|kaise ho|kaisi ho|how are you|how'?s it going|hows it going|kya kar rahi ho|kya kar rahe ho|kya kr rahi ho|what are you doing|kya chal raha|what'?s going on|whats going on|sab badhiya|kaisa chal raha|kaise ja raha)\b/i.test(
       lower
     );
 
@@ -2005,10 +2005,17 @@ function buildKnowledgeGroundedTeachingReply(
   }
 
   // Reject weak hits where only a generic single filler word overlapped or a 1-word partial coincidence scored low
+  const queryWords = topicQuery.trim().split(/\s+/).filter(Boolean);
   const nonGenericOverlap = top.matchedTerms.filter(
-    (term) => !/^(language|work|time|data|help|good|best|make|basic|learn|right|price|corp|live)$/i.test(term)
+    (term) => !/^(language|work|time|data|help|good|best|make|basic|learn|right|price|corp|live|arise)$/i.test(term)
   );
-  if ((nonGenericOverlap.length === 0 && top.score < 0.35) || (nonGenericOverlap.length === 1 && top.score < 0.28)) {
+  if (
+    (nonGenericOverlap.length === 0 && top.score < 0.45) ||
+    (nonGenericOverlap.length === 1 && top.score < 0.28) ||
+    (queryWords.length === 1 &&
+      !top.entry.title.toLowerCase().includes(queryWords[0].toLowerCase()) &&
+      top.score < 0.55)
+  ) {
     return null;
   }
 
@@ -2975,19 +2982,56 @@ function buildDraftCommunicationReply(params: {
     };
   }
 
-  // 7. Language & Grammar Coaching
+  // 7. Language & Grammar Coaching / English Learning Companion
   if (analysis.isLanguageCoaching) {
+    const isAetherComp = analysis.activeCompanion === "aether";
+    if (/\b(english\s+sikhao|teach\s+me\s+english|learn\s+english|english\s+practice|improve\s+my\s+english|english\s+sikhni|english\s+seekhni)\b/i.test(normLower)) {
+      return {
+        content: isHin
+          ? isAetherComp
+            ? [
+                "Bilkul. Chalo structured aur simple English conversation se start karte hain:",
+                "",
+                "**Step 1 — Daily Intro Pattern:**",
+                "- *\"Hi, how is your day going?\"* — Hello, aaj ka din kaisa chal raha hai?",
+                "- *\"I am learning English step by step.\"* — Main dheere-dheere English seekh raha/rahi hoon.",
+                "- *\"Could you explain this more simply?\"* — Kya aap ise thoda simple samjha sakte hain?",
+                "",
+                "Ab tum ek simple sentence English mein try karo — main uska grammar aur phrasing refine kar dunga.",
+              ].join("\n")
+            : [
+                "Bilkul! 😄 Aaj hum simple aur natural English conversation se shuru karte hain:",
+                "",
+                "- *\"Hey! How is your day going?\"* — Aaj ka din kaisa chal raha hai?",
+                "- *\"I am practicing English every day.\"* — Main roz English ki practice kar raha/rahi hoon.",
+                "- *\"Can we talk in simple English?\"* — Kya hum simple English mein baat kar sakte hain?",
+                "",
+                "Bolo, ek chhota sa sentence English mein likh ke bhejo — main pyar se help aur correct karungi!",
+              ].join("\n")
+          : isAetherComp
+          ? "Gladly. Let's start with a clean practical exercise: write 1–2 short sentences about your day or what you're working on, and I'll refine the grammar, phrasing, and vocabulary step by step."
+          : "I'd love to help you practice English! 😊 Let's keep it super easy — tell me 1 or 2 sentences about your day, and we'll chat naturally while gently improving your grammar and phrasing.",
+        usedKb: false,
+        usedWeb: false,
+        replyOrigin: "deterministic_tool",
+      };
+    }
     const coaching = checkGrammarAndSuggestCorrection(params.prompt, analysis.language);
     if (coaching) {
       return { content: coaching, usedKb: false, usedWeb: false, replyOrigin: "deterministic_tool" };
     }
   }
 
-  // 8. Emotional / Supportive / Casual Human Chat (no fake human emotions or scripted boilerplate)
+  // 8. Emotional / Supportive / Casual Human Chat (distinct AETHER vs AERIS personality)
+  const isAetherPersonality = analysis.activeCompanion === "aether";
   if (analysis.emotionalCue === "tired") {
     return {
       content: isHin
-        ? "Samajh sakti hoon yaar — lagatar kaam ya screen dekhne se dimaag thak jaata hai. Thoda 5–10 minute break le lo, paani piyo; jab mann kare tab aaram se dobara shuru karenge."
+        ? isAetherPersonality
+          ? "Lagatar screen aur focus se fatigue normal hai. 5–10 minute break le lo, paani piyo; ready hone par hum calm pace mein continue karenge."
+          : "Samajh sakti hoon yaar — lagatar kaam ya screen dekhne se dimaag thak jaata hai. Thoda 5–10 minute break le lo, paani piyo; jab mann kare tab aaram se dobara shuru karenge."
+        : isAetherPersonality
+        ? "Mental fatigue after extended focus is expected. Take a brief 5–10 minute break, reset, and we can resume systematically when ready."
         : "That makes sense — staring at a screen for hours drains focus fast. Take a quick 5–10 minute breather if you can, and whenever you're ready we can take it one small step at a time.",
       usedKb: false,
       usedWeb: false,
@@ -2998,7 +3042,11 @@ function buildDraftCommunicationReply(params: {
   if (analysis.emotionalCue === "frustrated" && !analysis.resolvedTopic) {
     return {
       content: isHin
-        ? "Haan bro, jab koi error ya kaam atak jaata hai toh sach mein irritating lagta hai. Batao exact kya dikkat aa rahi hai, milke solve karte hain."
+        ? isAetherPersonality
+          ? "Samajh raha hoon — blockers frustrating hote hain. Exact error ya issue share karo, step-by-step diagnose karke solve karte hain."
+          : "Haan yaar, jab koi error ya kaam atak jaata hai toh sach mein irritating lagta hai. Batao exact kya dikkat aa rahi hai, milke solve karte hain."
+        : isAetherPersonality
+        ? "Persistent issues are frustrating. Share the exact behavior or error output and I'll help isolate the root cause cleanly."
         : "Being stuck on a stubborn issue is genuinely frustrating. Share what's going wrong here and we'll sort it out step by step.",
       usedKb: false,
       usedWeb: false,
@@ -3009,8 +3057,12 @@ function buildDraftCommunicationReply(params: {
   if (analysis.emotionalCue === "bored") {
     return {
       content: isHin
-        ? "Arey bro! 😄 Chalo kuch interesting karte hain. Tumse aise hi baat karein, koi mazedar topic explore karein, ya koi nayi cheez seekhein?"
-        : "Let's fix that! 😄 Want to chat, explore a cool topic, try a quick coding or trivia challenge, or learn something new?",
+        ? isAetherPersonality
+          ? "Chalo kuch productive ya interesting pick karte hain — koi coding mini-project, science/tech concept, logic puzzle, ya English practice?"
+          : "Arey yaar! 😄 Chalo kuch interesting karte hain. Aise hi baat karein, koi mazedar topic explore karein, game banayein, ya English practice karein?"
+        : isAetherPersonality
+        ? "Let's change that. Would you like to explore a concept, build a quick mini-app, or try a logic puzzle?"
+        : "Let's fix that! 😄 Want to chat, explore a cool topic, build a quick game, or learn something new?",
       usedKb: false,
       usedWeb: false,
       replyOrigin: "deterministic_tool",
@@ -3020,7 +3072,11 @@ function buildDraftCommunicationReply(params: {
   if (analysis.emotionalCue === "happy_excited") {
     return {
       content: isHin
-        ? "Arey wah bro! 🎉 Great! Mehnat rang layi — kaisa feel ho raha hai ab?"
+        ? isAetherPersonality
+          ? "Bahut badhiya result. Achhi progress hai — next step kya plan hai?"
+          : "Arey wah! 🎉 Bahut achha laga sunke! Mehnat rang layi — ab next kya karne ka plan hai?"
+        : isAetherPersonality
+        ? "Solid achievement — glad to hear it paid off. What's the next milestone?"
         : "Awesome news, congrats!! 🎉 That must feel really good — what are you up to next?",
       usedKb: false,
       usedWeb: false,
@@ -3031,8 +3087,12 @@ function buildDraftCommunicationReply(params: {
   if (analysis.emotionalCue === "sad_low") {
     return {
       content: isHin
-        ? "Kya hua bro? Agar batana chaho toh batao. Main yahin hoon aur dhyan se sun rahi hoon."
-        : "What happened? If you feel like sharing, I'm right here and listening.",
+        ? isAetherPersonality
+          ? "Sun raha hoon. Agar share karna chaho to batao kya hua — chahe solve karna ho ya bas baat karni ho."
+          : "Koi baat nahi, agar tum baat karna chaho to main yahin hoon aur dhyan se sun rahi hoon. Batao kya hua?"
+        : isAetherPersonality
+        ? "I'm here if you'd like to talk it through — whether you want practical perspective or just a calm space to vent."
+        : "I'm sorry you're feeling low. If you feel like sharing what happened, I'm right here and listening.",
       usedKb: false,
       usedWeb: false,
       replyOrigin: "deterministic_tool",
@@ -3042,7 +3102,11 @@ function buildDraftCommunicationReply(params: {
   if (analysis.emotionalCue === "seeking_help") {
     return {
       content: isHin
-        ? "Haan bilkul bro! Batao, kya problem hai? Main samajhne aur solve karne mein help karti hoon."
+        ? isAetherPersonality
+          ? "Bilkul. Problem ya goal clear batao — main structured tareeke se madad karunga."
+          : "Haan bilkul! Batao kya problem hai, milke aaram se samajhte aur solve karte hain."
+        : isAetherPersonality
+        ? "Of course. State the issue or objective clearly and we'll work through it systematically."
         : "Of course! Tell me what's going on and we'll figure it out together.",
       usedKb: false,
       usedWeb: false,
@@ -3050,55 +3114,109 @@ function buildDraftCommunicationReply(params: {
     };
   }
 
+  // Direct natural answer for "Chatbot kya hai?" / "Chatbot kay he?" / "What is a chatbot?"
+  if (/\b(chatbot|chat\s*bot)\b/i.test(normLower) && /\b(kya|kay|what|meaning|matlab|explain|define|hota|he|hai|kaise)\b/i.test(normLower)) {
+    return {
+      content: isHin
+        ? isAetherPersonality
+          ? "**Chatbot** ek software program hai jo insaanon ke saath text ya voice ke through natural conversation karta hai. Yeh sawaal samajhkar relevant information deta hai, tasks automate karta hai, customer support, learning aur coding jaise kaamon mein madad karta hai. Example: main (AETHER) aur AERIS — hum AI-powered conversational assistants hain."
+          : "**Chatbot** ek smart software hai jo insaanon ki tarah text ya voice mein baat karta hai! 😄 Yeh tumhare sawaal samajhta hai, jawab deta hai, aur customer support, padhai, reminders, ya coding jaise kaamon mein help karta hai — jaise main (AERIS) tumse abhi baat kar rahi hoon!"
+        : isAetherPersonality
+        ? "A **chatbot** is a software application designed to converse with people through text or voice. Modern chatbots interpret user intent, retrieve relevant knowledge, automate workflows, and assist with tasks like support, learning, and development."
+        : "A **chatbot** is a friendly software app that can chat with you over text or voice — just like we're doing right now! 😊 It understands your questions and helps with things like answers, learning, reminders, customer support, or coding.",
+      usedKb: false,
+      usedWeb: false,
+      replyOrigin: "knowledge_lesson",
+    };
+  }
+
   if (analysis.intent === "casual_chat") {
+    if (/\b(kya haal hai|kya haal|kaise ho|kaisi ho|how are you|how'?s it going|hows it going)\b/i.test(normLower)) {
+      return {
+        content: isHin
+          ? isAetherPersonality
+            ? "Main bilkul theek hoon. Tum batao, aaj kya chal raha hai ya kis cheez pe help chahiye?"
+            : "Main achhi hoon! 😄 Tum batao, aaj kya chal raha hai?"
+          : isHi
+          ? isAetherPersonality
+            ? "मैं बिल्कुल ठीक हूँ। बताओ, आज किस विषय या काम पर ध्यान दें?"
+            : "मैं अच्छी हूँ! 😄 तुम बताओ, आज क्या चल रहा है?"
+          : isAetherPersonality
+          ? "I'm doing well and ready to assist. How is your day going?"
+          : "I'm doing great! 😊 How about you — how's your day going?",
+        usedKb: false,
+        usedWeb: false,
+        replyOrigin: "deterministic_tool",
+      };
+    }
     if (/\b(kya kar rahi|kya kar rahe|what are you doing|kya chal raha|what'?s going on|whats going on)\b/i.test(normLower)) {
       return {
         content: isHin
-          ? "Kuch khaas nahi bro, tumse baat kar rahi hoon! 😄 Tum batao, kya chal raha hai?"
+          ? isAetherPersonality
+            ? "Ready hoon aur tumhari query ya task ke liye standby par. Tum batao, kis cheez par kaam kar rahe ho?"
+            : "Bas yahin hoon, tumse baat karne ke liye ready! 😄 Tum batao, aaj kya chal raha hai?"
           : isHi
-          ? "कुछ खास नहीं दोस्त, बस तुमसे बात करने के लिए यहीं हूँ! बताओ आज क्या चल रहा है?"
+          ? "बस यहीं हूँ, तुमसे बात करने के लिए तैयार! बताओ आज क्या चल रहा है?"
+          : isAetherPersonality
+          ? "Standing by and ready to assist with analysis, coding, or conversation. What's on your agenda today?"
           : "Just right here hanging out and talking with you! 😄 How's everything going on your side?",
         usedKb: false,
         usedWeb: false,
         replyOrigin: "deterministic_tool",
       };
     }
-    if (/^(bro+|bhai+|yaar+|dost+|buddy|mate|aeris|aether|hey bro|hi bro|hello bro|hello bhai|hi bhai|hi buddy|suno|oye|oyo?)[?!.,\s]*$/i.test(normLower)) {
+    if (/^(bro+|bhai+|yaar+|dost+|buddy|mate|aeris|aerish|arise|aris|aether|hey bro|hi bro|hello bro|hello bhai|hi bhai|hi buddy|suno|oye|oyo?)[?!.,\s]*$/i.test(normLower)) {
       return {
         content: isHin
-          ? "Haan bro! Bolo, kya haal hai? 😄 Kya baat karni hai ya kis cheez mein help chahiye?"
+          ? isAetherPersonality
+            ? "Haan, main AETHER hoon — ready. Batao kis sawaal, topic, ya project pe kaam karna hai?"
+            : "Hey! Haan bolo, main sun rahi hoon 😄 Kya haal hai? Aaj kya baat karni hai?"
           : isHi
-          ? "हाँ दोस्त, बोलो! क्या हाल है? आज किस बारे में बात करें?"
-          : "Hey bro! What's up? What's on your mind today?",
+          ? "हाँ, बोलो! मैं सुन रही हूँ। क्या हाल है? आज किस बारे में बात करें?"
+          : isAetherPersonality
+          ? "I'm here — calm and ready. What would you like to explore or work on?"
+          : "Hey! I'm right here 😄 What's up? What's on your mind today?",
         usedKb: false,
         usedWeb: false,
         replyOrigin: "deterministic_tool",
       };
     }
-    if (/^(thanks+|thank you+|shukriya+|dhanyawad+)(?:\s+(?:bro|bhai|yaar|dost|aeris))?[?!.,\s]*$/i.test(normLower)) {
+    if (/^(thanks+|thank you+|shukriya+|dhanyawad+)(?:\s+(?:bro|bhai|yaar|dost|aeris|aether))?[?!.,\s]*$/i.test(normLower)) {
       return {
         content: isHin
-          ? "Anytime bro! 😄 Aur koi baat ya sawaal ho toh bina jhijhak poochna."
+          ? isAetherPersonality
+            ? "You're welcome. Jab bhi next task ya question ho, bata dena."
+            : "Anytime! 😄 Aur koi baat ya sawaal ho toh bina jhijhak poochna."
+          : isAetherPersonality
+          ? "You're welcome. Reach out anytime you need further help."
           : "Anytime! Always happy to help whenever you need anything.",
         usedKb: false,
         usedWeb: false,
         replyOrigin: "deterministic_tool",
       };
     }
-    if (/^(bye+|good bye|goodbye|see you)(?:\s+(?:bro|bhai|yaar|dost|aeris))?[?!.,\s]*$/i.test(normLower)) {
+    if (/^(bye+|good bye|goodbye|see you)(?:\s+(?:bro|bhai|yaar|dost|aeris|aether))?[?!.,\s]*$/i.test(normLower)) {
       return {
         content: isHin
-          ? "Bye bro! Apna khayal rakhna — jab bhi baat karni ho wapas aa jaana."
+          ? isAetherPersonality
+            ? "Take care. Ready rahunga jab bhi wapas aao."
+            : "Bye! Apna khayal rakhna — jab bhi baat karni ho wapas aa jaana."
+          : isAetherPersonality
+          ? "Take care. I'll be ready whenever you return."
           : "Catch you later! Take care and ping me anytime you're back.",
         usedKb: false,
         usedWeb: false,
         replyOrigin: "deterministic_tool",
       };
     }
-    if (/^(ok+|okay+|acha+|achha+|theek hai|thik hai|sahi hai|nice+|cool+|great+|awesome+|superb+|haha+|hehe+|lol+|hmm+|haan+|bilkul+)(?:\s+(?:bro|bhai|yaar|dost|aeris))?[?!.,\s]*$/i.test(normLower)) {
+    if (/^(ok+|okay+|acha+|achha+|theek hai|thik hai|sahi hai|nice+|cool+|great+|awesome+|superb+|haha+|hehe+|lol+|hmm+|haan+|bilkul+)(?:\s+(?:bro|bhai|yaar|dost|aeris|aether))?[?!.,\s]*$/i.test(normLower)) {
       return {
         content: isHin
-          ? "Bilkul bro! 👍 Aage kuch aur poochna ya karna ho toh batao."
+          ? isAetherPersonality
+            ? "Understood. Aage koi topic, calculation, ya project task ho toh batao."
+            : "Bilkul! 👍 Aage kuch aur poochna ya baat karni ho toh batao."
+          : isAetherPersonality
+          ? "Noted. Let me know whenever you want to continue."
           : "Got it! Let me know whenever you want to dive into something next.",
         usedKb: false,
         usedWeb: false,
@@ -3228,7 +3346,7 @@ function buildDraftCommunicationReply(params: {
       if (extAnswer.answered && extAnswer.confidence >= 0.62) {
         const srcLabels = extAnswer.usedSources.map((s) => s.title).slice(0, 3).join(", ");
         return {
-          content: `${extAnswer.answer}\n\n_(AETHER Extractive Context Synthesis · Sources: ${srcLabels} · Verified Knowledge Entry)_`,
+          content: srcLabels ? `${extAnswer.answer}\n\n_(Source: ${srcLabels})_` : extAnswer.answer,
           usedKb: true,
           usedWeb: false,
           replyOrigin: "knowledge_lesson",
@@ -3319,10 +3437,10 @@ function buildDraftCommunicationReply(params: {
         language: analysis.language === "mr" ? "mr" : analysis.language === "hi" ? "hi" : analysis.language === "hinglish" ? "hinglish" : "en",
         maxSentences: 4,
       });
-      if (extAnswer.answered) {
+      if (extAnswer.answered && extAnswer.confidence >= 0.48) {
         const srcLabels = extAnswer.usedSources.map((s) => s.title).slice(0, 3).join(", ");
         return {
-          content: `${extAnswer.answer}\n\n_(AETHER Extractive Context Synthesis · Sources: ${srcLabels} · Verified Knowledge Entry)_`,
+          content: srcLabels ? `${extAnswer.answer}\n\n_(Source: ${srcLabels})_` : extAnswer.answer,
           usedKb: true,
           usedWeb: false,
           replyOrigin: "knowledge_lesson",

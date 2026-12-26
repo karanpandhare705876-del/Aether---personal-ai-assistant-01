@@ -133,6 +133,50 @@ function injectConsoleBridge(srcDoc: string, token: string): string {
   const safeToken = JSON.stringify(token);
   const bridgeScript = `<script>
 (function () {
+  function createMemoryStorage() {
+    var map = Object.create(null);
+    return {
+      getItem: function (k) {
+        var key = String(k);
+        return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : null;
+      },
+      setItem: function (k, v) { map[String(k)] = String(v); },
+      removeItem: function (k) { delete map[String(k)]; },
+      clear: function () { map = Object.create(null); },
+      key: function (i) { var keys = Object.keys(map); return keys[i] || null; },
+      get length() { return Object.keys(map).length; }
+    };
+  }
+  ["localStorage", "sessionStorage"].forEach(function (name) {
+    var needsShim = false;
+    try {
+      var probe = window[name];
+      if (!probe) needsShim = true;
+      else probe.getItem("__aether_probe__");
+    } catch (_) {
+      needsShim = true;
+    }
+    if (needsShim) {
+      var mem = createMemoryStorage();
+      try {
+        Object.defineProperty(window, name, {
+          configurable: true,
+          enumerable: true,
+          get: function () { return mem; }
+        });
+      } catch (_) {
+        try {
+          if (typeof Window !== "undefined" && Window.prototype) {
+            Object.defineProperty(Window.prototype, name, {
+              configurable: true,
+              enumerable: true,
+              get: function () { return mem; }
+            });
+          }
+        } catch (__) {}
+      }
+    }
+  });
   var CHANNEL = "aether-ide-preview-console";
   var TOKEN = ${safeToken};
   function serialize(val) {

@@ -1199,28 +1199,87 @@ export async function verifyAndAutoFixIdeProject(projectId: string): Promise<Ide
     fixesApplied.push("Generated missing README.md documentation.");
   }
 
-  // Auto-fix 2: Repair malformed package.json if present
+  // Auto-fix 2: Repair malformed package.json if present (try trailing-comma repair first)
   const pkgPath = path.join(projectRoot, "package.json");
   if (fs.existsSync(pkgPath)) {
+    const rawPkg = fs.readFileSync(pkgPath, "utf8");
     try {
-      JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+      JSON.parse(rawPkg);
     } catch {
-      writeIdeFile(
-        safeId,
-        "package.json",
-        JSON.stringify(
-          {
-            name: safeId,
-            version: "1.0.0",
-            private: true,
-            type: "module",
-            scripts: { test: "node --test" },
-          },
-          null,
-          2
-        )
-      );
-      fixesApplied.push("Repaired malformed package.json.");
+      const cleanedPkg = rawPkg.replace(/,\s*([}\]])/g, "$1");
+      try {
+        JSON.parse(cleanedPkg);
+        writeIdeFile(safeId, "package.json", cleanedPkg);
+        fixesApplied.push("Removed trailing comma(s) in package.json.");
+      } catch {
+        writeIdeFile(
+          safeId,
+          "package.json",
+          JSON.stringify(
+            {
+              name: safeId,
+              version: "1.0.0",
+              private: true,
+              type: "module",
+              scripts: { test: "node --test" },
+            },
+            null,
+            2
+          )
+        );
+        fixesApplied.push("Repaired malformed package.json.");
+      }
+    }
+  }
+
+  // Auto-fix 2b: Guard unguarded localStorage/sessionStorage access in browser JS files (prevents sandbox SecurityError crashes)
+  const SAFE_STORAGE_SHIM_MARKER = "__AETHER_SAFE_STORAGE_SHIM__";
+  const SAFE_STORAGE_SHIM_CODE = [
+    `/* ${SAFE_STORAGE_SHIM_MARKER} */`,
+    "const __aetherSafeStorage = (() => {",
+    "  const mem = Object.create(null);",
+    "  const wrap = (name) => {",
+    "    try {",
+    "      const s = typeof globalThis !== 'undefined' ? globalThis[name] : null;",
+    "      if (s) { s.getItem('__probe__'); return s; }",
+    "    } catch {}",
+    "    return {",
+    "      getItem: (k) => (Object.prototype.hasOwnProperty.call(mem, String(k)) ? mem[String(k)] : null),",
+    "      setItem: (k, v) => { mem[String(k)] = String(v); },",
+    "      removeItem: (k) => { delete mem[String(k)]; },",
+    "      clear: () => { for (const k of Object.keys(mem)) delete mem[k]; },",
+    "    };",
+    "  };",
+    "  return { local: wrap('localStorage'), session: wrap('sessionStorage') };",
+    "})();",
+    "",
+  ].join("\n");
+
+  for (const file of files) {
+    if (!/\.(js|mjs)$/i.test(file.path) || /\.test\.(js|mjs)$/i.test(file.path)) continue;
+    let content = fs.readFileSync(path.join(projectRoot, file.path), "utf8");
+    let modified = false;
+    const usesLocal = /\blocalStorage\.(getItem|setItem|removeItem|clear)\b/.test(content);
+    const usesSession = /\bsessionStorage\.(getItem|setItem|removeItem|clear)\b/.test(content);
+    if ((usesLocal || usesSession) && !content.includes(SAFE_STORAGE_SHIM_MARKER)) {
+      let patched = content;
+      if (usesLocal) {
+        patched = patched.replace(/\blocalStorage\.(getItem|setItem|removeItem|clear)\b/g, "__aetherSafeStorage.local.$1");
+      }
+      if (usesSession) {
+        patched = patched.replace(/\bsessionStorage\.(getItem|setItem|removeItem|clear)\b/g, "__aetherSafeStorage.session.$1");
+      }
+      content = `${SAFE_STORAGE_SHIM_CODE}\n${patched}`;
+      modified = true;
+      fixesApplied.push(`Hardened Web Storage access in ${file.path} with sandbox-safe fallback.`);
+    }
+    if (/\.innerHTML\s*=\s*(?:""|'')/.test(content)) {
+      content = content.replace(/\.innerHTML\s*=\s*(?:""|'')/g, '.textContent = ""');
+      modified = true;
+      fixesApplied.push(`Replaced empty innerHTML assignment with textContent in ${file.path}.`);
+    }
+    if (modified) {
+      writeIdeFile(safeId, file.path, content);
     }
   }
 
